@@ -98,6 +98,7 @@ import PyAPS
 from PyAPS.aps_utils import resolve_rvs_template_lib, APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class,l1_fileinfo, gen_targlist, add_extra_columns, makeR_from_fwhm_array
 from PyAPS.aps_common_args import build_common_parser, resolve_common_args
 from PyAPS import aps_constants
+from PyAPS import aps_stellar_err_cal
 from PyAPS.apsPlot.rvs import make_rvs_plot
 APSVERS = PyAPS.__version__
 C_KMS = 299792.458
@@ -207,6 +208,7 @@ History:
 23 Jan 2026: Full implementation of the Resolution matrix in  spec_fit (ResolMatrix)
 02 Feb 2026: Use fmode_unit to generate templates names (like MOS, MIFU, LIFU) instead of mode
 02 Aug 2026: make_rvs_plot moved to PyAPS.apsPlot.rvs (Plotly), built on the same spectrum_overlay_figure shared with aps_rr - part of the new cross-module PyAPS.apsPlot platform. Same output convention and layout (2 arms x 2 halves), verified against the legacy matplotlib output on OB 5011 APS_ID=319.
+30 Nov 2026: calibrated errors (Thomas Hajnik): RVS_TABLE gets VRAD_ERR_CAL, TEFF/LOGG/FEH/ALPHA_ERR_CAL_RVS and ERR_CAL_FLAG_RVS (aps_stellar_err_cal, configs/err_cal; option --err_cal_method_rvs) and the header cards ECALMRV/ECALFRV/ECALVRV. APS_RV_V 2.1
 
 """
 #################################################
@@ -822,9 +824,13 @@ proc_weave_wrapper.__doc__ = proc_weave.__doc__
 #################################################################################################
 
 def rvs_write_fits(tabs, infiles, param_fits, spec_fits=None, join_arms=False,
-                   match_table=None, linemask=None, uselinemasks=False):
+                   match_table=None, linemask=None, uselinemasks=False, err_cal=None):
     """
     Generates outputs for rvspecfit
+
+    err_cal : None or aps_stellar_err_cal.ErrCal (from aps_stellar_err_cal.prepare); adds the calibrated error columns
+        (VRAD_ERR_CAL, *_ERR_CAL_RVS), ERR_CAL_FLAG_RVS and the header cards ECALMRV/ECALFRV/ECALVRV to RVS_TABLE
+        only. None (default): no calibration columns.
     """
 
     tabs.sort('APS_ID')
@@ -856,6 +862,9 @@ def rvs_write_fits(tabs, infiles, param_fits, spec_fits=None, join_arms=False,
 
     RVS_TABLE.sort('APS_ID')
 
+    # Calibrated errors (RVS_TABLE only; tabs, and so RVS_SPEC, is not touched)
+    if err_cal is not None:
+        aps_stellar_err_cal.apply(RVS_TABLE, err_cal, infiles)
 
     # header = fits.Header()
     hx = fits.HDUList()
@@ -900,10 +909,12 @@ def proc_rvs(infiles, classfile , param_fits, figdir=None, spec_fits=None, aps_i
     wlranges=None , config= None, nthreads=None, overwrite=None, sens_corr=None,
     mask_gaps = True,safe_mask_gaps=True, tellurics= True, vacuum=False, fill_gap=True,
     arms_ratio=None, join_arms=False, match_table=None, catdir=None, caldir=None, configdir=None,
-    linemask=None, uselinemasks=False, maskbalmer=False):
+    linemask=None, uselinemasks=False, maskbalmer=False, err_cal=None):
 
     """
     Process many spectral infiles
+
+    err_cal : None or aps_stellar_err_cal.ErrCal, passed to rvs_write_fits (None: no calibrated error columns).
     """
 
     ###########################################################################################
@@ -972,7 +983,7 @@ def proc_rvs(infiles, classfile , param_fits, figdir=None, spec_fits=None, aps_i
         tabs = vstack(tabs)
         ## GENERARE RVS OUTPUT TABLES
         rvs_write_fits(tabs, infiles, param_fits, spec_fits=spec_fits, join_arms=join_arms,
-                   match_table=match_table, linemask=linemask, uselinemasks=uselinemasks)
+                   match_table=match_table, linemask=linemask, uselinemasks=uselinemasks, err_cal=err_cal)
 
     else:
         tabs=proc_weave_wrapper(infiles, classfile, aps_ids,targsrvy, targclass, mask_aps_ids,area, mask_areas, wlranges, figdir,
@@ -982,7 +993,7 @@ def proc_rvs(infiles, classfile , param_fits, figdir=None, spec_fits=None, aps_i
         if tabs is not None:
             ## GENERARE RVS OUTPUT TABLES
             rvs_write_fits(tabs, infiles, param_fits, spec_fits=spec_fits, join_arms=join_arms,
-                           match_table=match_table, linemask=linemask, uselinemasks=uselinemasks)
+                           match_table=match_table, linemask=linemask, uselinemasks=uselinemasks, err_cal=err_cal)
 
 
     if parallel:
@@ -1033,6 +1044,10 @@ def rvsweave(options=None):
                                     help="Use rest-frame linemasks in a two-pass RVS fit")),
               (('--maskbalmer',), dict(type=str2bool, default=False,
                                     help="Exclude H-alpha, H-beta, and H-gamma regions from the RVS fit")),
+              (('--err_cal_method_rvs',), dict(type=str, default=None, choices=aps_stellar_err_cal.CHOICES,
+                                    help="Method of the calibrated errors (VRAD_ERR_CAL, *_ERR_CAL_RVS): "
+                                         "constant_f_floor, fsnr_floor, snr_minimum or none; default: "
+                                         "default_method in configs/err_cal/err_cal.yaml")),
         ],
     )
 
@@ -1055,6 +1070,9 @@ def rvsweave(options=None):
     ### own docstring. However, we had similar test done by APSOB.
     resolved = resolve_common_args(args)
     wlranges, arms_ratio = resolved.wlranges, resolved.arms_ratio
+
+    # Error calibration: read and check the config now, so a bad config stops the run before any fit
+    err_cal = aps_stellar_err_cal.prepare('rvs', args.err_cal_method_rvs)
 
     # Resolve the actual --device choice now (forced, not setdefault --
     # overrides the module-load-time 'cpu' default above) and still well
@@ -1107,7 +1125,7 @@ def rvsweave(options=None):
         fill_gap=args.fill_gap, arms_ratio=arms_ratio, join_arms=args.join_arms, match_table=None,
         catdir=args.catdir, caldir=args.caldir, configdir=args.configdir,
         linemask=args.linemask, uselinemasks=args.uselinemasks,
-        maskbalmer=args.maskbalmer)
+        maskbalmer=args.maskbalmer, err_cal=err_cal)
 
 #################################################################################################
 

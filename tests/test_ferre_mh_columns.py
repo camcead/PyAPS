@@ -48,8 +48,9 @@ def _outdict(n=2):
     return t
 
 
-def test_ferre_wrapper_version_is_2_1():
-    assert float(aps_constants.__aps_ferre_version__) == pytest.approx(2.1)
+def test_ferre_wrapper_version_is_at_least_2_1():
+    # MH / MH_ERR exist from 2.1 on (2.2: calibrated error columns, aps_stellar_err_cal)
+    assert float(aps_constants.__aps_ferre_version__) >= 2.1
 
 
 def test_aps_ferre_has_no_feh_column_names():
@@ -88,7 +89,7 @@ def test_fr_table_header_has_mh_columns(tmp_path):
         j = names.index("LOGG") + 1
         assert hdr.get(f"TUNIT{i}") == hdr.get(f"TUNIT{j}")
         assert hdr.get(f"TUNIT{i + 1}") == hdr.get(f"TUNIT{j + 1}")
-        assert float(hdr["APS_FR_V"]) == pytest.approx(2.1)
+        assert float(hdr["APS_FR_V"]) >= 2.1
         np.testing.assert_allclose(h[1].data["MH"], 0.5)
 
     with fits.open(spec_file) as h:

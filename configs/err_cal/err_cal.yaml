@@ -1,0 +1,26 @@
+# Calibrated FERRE and RVSpecFit errors (py/PyAPS/aps_stellar_err_cal.py).
+#
+# coefficients   : the JSON of the error calibration, in this directory, in the format written by the standalone
+#                  error calibration (aps_error_calibration), named fr_rvs_err_cal_v<NNN>.json here. Its file name
+#                  is written to the header keyword ECALFFR / ECALFRV and its "label" to ECALVFR / ECALVRV.
+#                  To use a new calibration: copy its JSON into this directory as the next fr_rvs_err_cal_v<NNN>.json
+#                  and change this line.
+# default_method : per product, the method used when --err_cal_method_fr / --err_cal_method_rvs is not given
+#                  (constant_f_floor, fsnr_floor, snr_minimum, or none = no calibration)
+#
+# Formulas (e = pipeline error of the stacked spectrum, S = its S/N, SNR_FR or SNR_RVS):
+#   constant_f_floor  sigma = sqrt((f e)^2 + s^2)
+#   fsnr_floor        sigma = sqrt((f_inf S / sqrt(S^2 + S0^2) e)^2 + s^2)
+#   snr_minimum       sigma = max(a e + b, c1 exp(-c2 S) + c3)
+# Coefficients per setup (blue1 = HR BLUE1+RED, blue2 = HR BLUE2+RED, lr = LR BLUE+RED) and column, fitted on stars
+# observed in two or more different OBs. fr_rvs_err_cal_v001.json (label v001): standalone error
+# calibration of 2026-12-01 on the 63 calibration stacks; HR FERRE fits with the production line mask fr_lm_v001,
+# LR FERRE (no line mask) and RVSpecFit as in the calibrations of 2026-11-13 / 2026-11-23.
+
+coefficients: fr_rvs_err_cal_v001.json
+
+ferre:
+  default_method: fsnr_floor
+
+rvs:
+  default_method: fsnr_floor

@@ -22,6 +22,7 @@ import PyAPS
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class,l1_fileinfo, gen_targlist, overlap_finder, add_extra_columns, index_in_class, check_and_fix_overlap, vectorized_snr_calculation
 from PyAPS.aps_common_args import build_common_parser, resolve_common_args
 from PyAPS import aps_constants
+from PyAPS import aps_stellar_err_cal
 from PyAPS.apsPlot.ferre import make_fr_plot
 import shutil
 from multiprocessing.pool import ThreadPool
@@ -58,6 +59,7 @@ versions:
  4.3 By Thomas Hajnik (CASU, Nov 2026) - SNR_FR is now the median S/N over the pixels FERRE actually fits (masked/invalid pixels excluded) instead of FERRE's median over all pixels; CHISQ_TOT is renormalised to the fitted pixels
  4.4 By Thomas Hajnik (CASU, Nov 2026) - The metallicity columns FEH/FEH_ERR are renamed MH/MH_ERR (FR_TABLE and, through aps_L2merge, the L2 STAR_TABLE): the FERRE grid dimension METALS is the overall metallicity [M/H], not [Fe/H]. APS_FR_V 2.1
  4.5 By Thomas Hajnik (CASU, Nov 2026) - New option --wd_nomask: white dwarfs (WD catalogue: TARGSRVY WD or TARGCLASS STAR_WD; Redrock rank-0 WD only if TARGCLASS is empty/UNKNOWN) are fitted without the Balmer mask and the linemask; all other stars are unchanged
+ 4.6 By Thomas Hajnik (CASU, Nov 2026) - Calibrated errors: FR_TABLE gets TEFF/LOGG/MH/ALPHA/MICRO_ERR_CAL and ERR_CAL_FLAG_FR (aps_stellar_err_cal, configs/err_cal; option --err_cal_method_fr) and the header cards ECALMFR/ECALFFR/ECALVFR. APS_FR_V 2.2
 """
 
 #################################################
@@ -1556,9 +1558,13 @@ def ferre_outdict(pixel, targs_info, targs_setups, grid_prefix='n', path=None,
 
 def ferre_write_fits(outdict, infiles, setups, join_arms, units_str, param_file,
                      spec_file=None, match_table=None, merge_metadata=None,
-                     linemask=None, uselinemasks=None, wd_nomask_info=None):
+                     linemask=None, uselinemasks=None, wd_nomask_info=None, err_cal=None):
     """
     Write FERRE outputs to FITS files with enhanced metadata tracking.
+
+    err_cal : None or aps_stellar_err_cal.ErrCal (from aps_stellar_err_cal.prepare); adds the calibrated error columns
+        (*_ERR_CAL), ERR_CAL_FLAG_FR and the header cards ECALMFR/ECALFFR/ECALVFR to FR_TABLE only.
+        None (default, e.g. FESWI's own FERRE run): no calibration columns.
 
     wd_nomask_info : None or dict with 'n_catalogue' and 'n_redrock' (only when --wd_nomask is on);
         adds the header cards WDNOMASK, NWDCAT and NWDRR to FR_TABLE and FR_SPEC.
@@ -1615,6 +1621,10 @@ def ferre_write_fits(outdict, infiles, setups, join_arms, units_str, param_file,
                                      'Seconds waited for FERRE outputs')
         FR_param.meta['OPFMERGE'] = (merge_metadata['success'],
                                      'OPFMERGE success status')
+
+    # Calibrated errors (FR_TABLE only; outdict, and so FR_SPEC, is not touched)
+    if err_cal is not None:
+        aps_stellar_err_cal.apply(FR_param, err_cal, infiles)
 
     # Write parameter file
     hx = fits.HDUList()
@@ -1697,9 +1707,11 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
                vacuum=None, fill_gap=None, arms_ratio=None, join_arms=None, split_arms=None,
                nthreads=None, ferre=None, match_table=None, catdir=None, caldir=None,
                configdir=None, min_grids_required=2, maskbalmer=None, linemask=None,
-               uselinemasks=None, wd_nomask=False):
+               uselinemasks=None, wd_nomask=False, err_cal=None):
     """
     Main FERRE processing function with enhanced error handling and grid tracking.
+
+    err_cal : None or aps_stellar_err_cal.ErrCal, passed to ferre_write_fits (None: no calibrated error columns).
 
     Additional parameters:
     wd_nomask : bool
@@ -2286,7 +2298,7 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
     ferre_write_fits(outdict, targs_infiles, targs_setups, targs_join_arms, units_str,
                     param_fits, spec_file=spec_fits, match_table=match_table,
                     merge_metadata=merge_result, linemask=linemask, uselinemasks=uselinemasks,
-                    wd_nomask_info=wd_nomask_info)
+                    wd_nomask_info=wd_nomask_info, err_cal=err_cal)
 
 
 
@@ -2340,6 +2352,10 @@ def ferre_weave(options=None):
                                      help="Fit white dwarfs without the Balmer mask and the linemask (WD catalogue: "
                                           "TARGSRVY WD or TARGCLASS STAR_WD; Redrock rank-0 WD only if TARGCLASS is "
                                           "empty/UNKNOWN). All other targets are unchanged")),
+            (("--err_cal_method_fr",), dict(type=str, default=None, required=False, choices=aps_stellar_err_cal.CHOICES,
+                                             help="Method of the calibrated errors (*_ERR_CAL columns): "
+                                                  "constant_f_floor, fsnr_floor, snr_minimum or none; default: "
+                                                  "default_method in configs/err_cal/err_cal.yaml")),
         ],
     )
 
@@ -2360,6 +2376,9 @@ def ferre_weave(options=None):
     ### own docstring. However, we had similar test done by APSOB.
     resolved = resolve_common_args(args)
     wlranges, arms_ratio = resolved.wlranges, resolved.arms_ratio
+
+    # Error calibration: read and check the config now, so a bad config stops the run before FERRE starts
+    err_cal = aps_stellar_err_cal.prepare('ferre', args.err_cal_method_fr)
 
     # split_arms has no equivalent in any other script, so it stays local
     # rather than living in the shared resolve function -- same <2-infiles
@@ -2451,7 +2470,7 @@ def ferre_weave(options=None):
         tellurics=args.tellurics, vacuum=args.vacuum, fill_gap=args.fill_gap, arms_ratio=arms_ratio,
         join_arms=args.join_arms, split_arms=args.split_arms, nthreads=args.mp, ferre=args.ferre_exe, match_table=None,
         catdir=args.catdir, caldir=args.caldir, configdir=args.configdir, maskbalmer=args.maskbalmer,
-        linemask=args.linemask, uselinemasks=args.uselinemasks, wd_nomask=args.wd_nomask)
+        linemask=args.linemask, uselinemasks=args.uselinemasks, wd_nomask=args.wd_nomask, err_cal=err_cal)
 
 
 #################################################################################################

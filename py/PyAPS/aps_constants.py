@@ -58,8 +58,8 @@ cr_wing_length = 1 # length of wing in each side of CR to be dealt with [followi
 ##########################################################
 __aps_version__            = '%10s' %(2.0) # 29 September 2026
 __aps_rr_version__         = '%10s' %(2.0) # 29 September 2026
-__aps_rvs_version__        = '%10s' %(2.0) # 29 September 2026
-__aps_ferre_version__      = '%10s' %(2.1) # 12 November 2026: FERRE FEH/FEH_ERR renamed MH/MH_ERR
+__aps_rvs_version__        = '%10s' %(2.1) # 30 November 2026: calibrated errors (*_ERR_CAL columns, aps_stellar_err_cal)
+__aps_ferre_version__      = '%10s' %(2.2) # 30 November 2026: calibrated errors (*_ERR_CAL columns, aps_stellar_err_cal); 2.1 (12 Nov 2026): FEH/FEH_ERR renamed MH/MH_ERR
 __aps_mosgal_version__     = '%10s' %(2.0) # 29 September 2026
 __aps_mosExGal_version__   = '%10s' %(2.0) # 29 September 2026
 __aps_L2_merge_version__   = '%10s' %(2.0) # 29 September 2026
