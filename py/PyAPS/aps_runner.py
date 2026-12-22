@@ -2033,7 +2033,8 @@ def cs_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=Non
         ' --vacuum '+conf['FESWI_vacuum']+' --fill_gap '+conf['FESWI_fill_gap']+' --arms_ratio '+str(arms_ratio_str) +' --feswi_run_ferre '+ str(conf['FESWI_run_ferre'])+ ' --feswi_path '+  str(conf['FESWI_path']) + \
         ' --feswi_spectral_windows '+ str(conf['FESWI_spectral_windows']) + ' --feswi_cold_blue_grid '+   str(conf['FESWI_cold_blue_grid']) + ' --feswi_cold_red_grid '+  str(conf['FESWI_cold_red_grid']) + \
         ' --feswi_hot_blue_grid '+  str(conf['FESWI_hot_blue_grid']) + ' --feswi_hot_red_grid '+  str(conf['FESWI_hot_red_grid']) + ' --feswi_ferre_ndim '+   str(conf['FESWI_ferre_ndim']) + \
-        ' --feswi_ferre_f_format '+  str(conf['FESWI_ferre_f_format']) + ' --feswi_ferre_f_access '+  str(conf['FESWI_ferre_f_access']) + ' --feswi_ferre_nthreads '+  str(conf['FESWI_ferre_nthreads'])
+        ' --feswi_ferre_f_format '+  str(conf['FESWI_ferre_f_format']) + ' --feswi_ferre_f_access '+  str(conf['FESWI_ferre_f_access']) + ' --feswi_ferre_nthreads '+  str(conf['FESWI_ferre_nthreads']) + \
+        ' --feswi_fr_err '+ str(conf.get('FESWI_fr_err', 'raw'))   # optional key: older configs keep 'raw'
 
 
 

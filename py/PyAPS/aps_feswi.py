@@ -96,8 +96,9 @@ def feswi_v2_zero_points(windows_file):
 def _call_feswi_v2(proc_args):
     """FESWI v2 (HR only) on the FR products of this stack. Grid folder = folder of --feswi_cold_blue_grid (FESWI v2
     picks the blue or green grid from the setup); solar zero-points from the window file's provenance. FESWI v2 reads
-    the MH / MH_ERR columns of aps_ferre itself (no FEH copy needed). Returns the output file, or None for a
-    non-HR stack."""
+    the MH / MH_ERR columns of aps_ferre itself (no FEH copy needed). --feswi_fr_err is passed as fr_err: 'raw' =
+    FERRE's FR covariance, 'cal' = covariance rescaled to the calibrated *_ERR_CAL of the FR table (FESWI v2 stops if
+    the table has none, i.e. aps_ferre < 2.2). Returns the output file, or None for a non-HR stack."""
     import feswi_v2
     try:
         feswi_v2.read_setup(proc_args.infiles)
@@ -105,8 +106,8 @@ def _call_feswi_v2(proc_args):
         logging.warning('FESWI v2 runs on HR stacks only (%s): nothing done', e)
         return None
     zp = feswi_v2_zero_points(proc_args.feswi_spectral_windows)
-    logging.info('FESWI v2: windows %s, solar zero-points %s, grids %s', proc_args.feswi_spectral_windows, zp,
-                 os.path.dirname(os.path.abspath(proc_args.feswi_cold_blue_grid)))
+    logging.info('FESWI v2: windows %s, solar zero-points %s, grids %s, FR errors %s', proc_args.feswi_spectral_windows,
+                 zp, os.path.dirname(os.path.abspath(proc_args.feswi_cold_blue_grid)), proc_args.feswi_fr_err)
     return feswi_v2.feswi(
         proc_args.param_fits, proc_args.spec_fits, proc_args.infiles,
         spectral_windows_file=proc_args.feswi_spectral_windows,
@@ -117,7 +118,8 @@ def _call_feswi_v2(proc_args):
         ferre_cmd=proc_args.ferre_exe,
         ferre_nthreads=max(1, int(proc_args.feswi_ferre_nthreads)),
         ferre_max_workers=2,                                # the two FERRE jobs of a class run together (validated)
-        overwrite=proc_args.overwrite)
+        overwrite=proc_args.overwrite,
+        fr_err=proc_args.feswi_fr_err)
 
 
 ################################################################################
@@ -346,7 +348,14 @@ def _get_feswi_parser():
     parser.add_argument(
         '--feswi_ferre_nthreads', default=1, type=int,
         help='number of threads for parallel processing (0 for all the cores)')
-    
+
+    parser.add_argument(
+        '--feswi_fr_err', default='raw', choices=['raw', 'cal'],
+        help="FESWI v2 only: FR errors propagated into the abundance errors. raw (default): FERRE's FR covariance "
+             "COVAR. cal: COVAR rescaled to the calibrated errors <P>_ERR_CAL of the FR table (needs aps_ferre >= 2.2, "
+             "APS_FR_V 2.2; FESWI v2 stops otherwise); stars without them (S/N_FR <= 5) keep the raw COVAR. "
+             "FESWI v1 ignores it")
+
     return parser
 
 

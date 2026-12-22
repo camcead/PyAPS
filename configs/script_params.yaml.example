@@ -296,6 +296,9 @@ FESWI_ferre_ndim: '0'
 FESWI_ferre_f_format: '0'
 FESWI_ferre_f_access: '0'
 FESWI_ferre_nthreads: '1'
+# FESWI v2: FR errors propagated into the abundance errors. 'raw' = FERRE's FR covariance (default; also used when the
+# key is missing), 'cal' = covariance rescaled to the calibrated *_ERR_CAL of FR_TABLE (needs aps_ferre >= 2.2).
+FESWI_fr_err: 'raw'
 
 
 ## SP_Ace
