@@ -306,7 +306,7 @@ fit), PyAPS fits all grids and selects the best result for each target.
 ```python
 opfmerge(pixel, grid_ids, grid_prefix, path,
          min_grids_required=5,
-         wait_time=10, max_wait=300, cooldown=5)
+         wait_time=10, max_wait=300, cooldown=5, keep_failed=False)
 ```
 
 **Waiting for output files**
@@ -329,6 +329,12 @@ grid output files and selects the grid with the lowest χ² per degree of freedo
 Temperature thresholds are applied: if a target's best-fit temperature from grid k
 falls outside the valid range for that grid, the next-best grid is used instead.
 
+A grid whose fit failed is never selected (since APS_FR_V 2.3): FERRE writes log10(χ²) = −Infinity when no pixel
+is valid and −999.999 when the fit status failed, and both used to win the χ² minimum (only exactly −1000 was
+excluded). If every grid failed, the target is skipped (default, IFU) or, with `keep_failed=True` (MOS
+`aps_ferre`), keeps the first grid's lines so that it still gets a row; `aps_ferre` then sets `FLAG_FR` bit 1 and
+NaN values.
+
 **Output files**
 
 The merged results are written to:
@@ -338,9 +344,10 @@ The merged results are written to:
 
 ### 8.2 Grid tracking metadata
 
-`opfmerge` writes a metadata file recording which grid was selected for each target.
-This is stored in the output FITS file and allows post-processing analysis of which
-stellar population grid was most appropriate for each observation.
+`opfmerge` writes `<pixel>_opfmerge_metadata.txt` (grids requested, successful and failed; the FR_TABLE header
+cards `NGRIDS`, `GRIDSUSED`, `GRIDSFAIL`) and, since APS_FR_V 2.3, `<pixel>.grd` with the grid chosen for each
+target (one line: ID, grid ID; `0` = every grid failed). The chosen grid is also returned as
+`result['chosen_grid']`; `aps_ferre` uses it for the grid-edge bits of `FLAG_FR`.
 
 ---
 
@@ -486,19 +493,33 @@ IFU Galactic mode (`aps_ifu_ferre.py`, `<head>_P####_FERRE.fits`, extension `FER
 | `FERRE_WARN` | — | Warning bitmask (see below) |
 | `RV_INPUT` | km/s | Radial velocity used for de-redshifting (from RVS) |
 
-### FERRE_WARN bitmask
+### FLAG_FR bitmask (APS_FR_V ≥ 2.3)
 
-> **Note:** The flags below reflect the current implementation. Whether all bits are actively set and their thresholds are appropriate should be reviewed as the pipeline evolves.
+`FLAG_FR` (FR_TABLE and, through `aps_L2merge`, the L2 STAR_TABLE; 64-bit integer) is a bitmask, **0 = no remark**.
+Before APS_FR_V 2.3 it was 1 when CHISQ_TOT < 1 and SNR_FR > 5 and 0 otherwise; that value mostly selected
+S/N 5–10 and should not be used.
 
-| Bit | Value | Meaning |
-|---|---|---|
-| 0 | 1 | No RVS result available; RV=0 used |
-| 1 | 2 | IEEE warnings in FERRE stderr |
-| 2 | 4 | Fewer than `min_grids_required` grids succeeded |
-| 3 | 8 | Best-fit parameters at grid boundary |
-| 4 | 16 | χ² > threshold; fit quality poor |
-| 5 | 32 | SNR below minimum threshold |
-| 6 | 64 | White dwarf grid selected |
+| Bit | Value | Name | Set when |
+|---|---|---|---|
+| 0 | 1 | FIT_FAILED | every grid failed (log10 χ² not finite or ≤ −999) or no pixel was fitted (SNR_FR not finite). TEFF, LOGG, MH, ALPHA, MICRO, their `_ERR`, COVAR and CHISQ_TOT are NaN; only bit 2 can be set as well |
+| 1 | 2 | NO_SIGNAL | SNR_FR ≤ 0 (median S/N over the fitted pixels) |
+| 2 | 4 | ERR_BAD | an error of a fitted parameter is not finite, ≤ 0 (FERRE writes −1000 when it cannot compute it) or larger than that parameter's range in the chosen grid. The `_ERR` values are kept as FERRE wrote them; the calibrated `*_ERR_CAL` of that parameter is NaN |
+| 3 | 8 | TEFF_EDGE | TEFF within 0.5 % of the chosen grid's Teff range of its lower or upper limit |
+| 4 | 16 | LOGG_EDGE | the same for LOGG |
+| 5 | 32 | MH_EDGE | the same for MH (3-D and 5-D grids) |
+| 6 | 64 | ALPHA_EDGE | the same for ALPHA (5-D grids) |
+| 7 | 128 | MICRO_EDGE | the same for MICRO (log10 vmicro, 5-D grids) |
+
+The edge test uses the limits of the grid that `opfmerge` chose for the star (white-dwarf grids: Teff and logg
+only), with the same tolerance as FESWI v2 (`FR_EDGE_TOL = 0.005` of the range). The bit meanings are also written
+as COMMENT cards to the FR_TABLE header.
+
+```python
+flag = tab["FLAG_FR"]
+no_value = (flag & 1) != 0                     # nothing to use
+good = flag == 0                               # no remark at all
+teff_logg_ok = (flag & (1 | 2 | 4 | 8 | 16)) == 0   # ignore [M/H], [alpha/M] and vmicro edges
+```
 
 ### HDU 2 — `FERRE_SPEC` (binary table)
 
@@ -693,9 +714,10 @@ proc_ferre(nthreads, infiles, outdir, configdir, rootname, configs,
 # Returns: None (writes ferre_<rootname>.fits to outdir)
 
 opfmerge(pixel, grid_ids, grid_prefix, path,
-         min_grids_required=5, wait_time=10, max_wait=300, cooldown=5)
-# Merge FERRE outputs from multiple grids; select best grid per target.
-# Returns: dict with keys success, n_grids_used, grid_selection, failed_grids
+         min_grids_required=5, wait_time=10, max_wait=300, cooldown=5, keep_failed=False)
+# Merge FERRE outputs from multiple grids; select best grid per target (failed grids are never selected).
+# Returns: dict with keys success, grids_used, grids_failed, num_grids_used, output_files, wait_time_elapsed,
+#          chosen_grid ({target ID: grid ID, '0' = every grid failed}); also writes <pixel>.grd
 
 ferre_exe_worker(cmdstr)
 # Execute FERRE as a subprocess.

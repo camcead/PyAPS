@@ -60,7 +60,76 @@ versions:
  4.4 By Thomas Hajnik (CASU, Nov 2026) - The metallicity columns FEH/FEH_ERR are renamed MH/MH_ERR (FR_TABLE and, through aps_L2merge, the L2 STAR_TABLE): the FERRE grid dimension METALS is the overall metallicity [M/H], not [Fe/H]. APS_FR_V 2.1
  4.5 By Thomas Hajnik (CASU, Nov 2026) - New option --wd_nomask: white dwarfs (WD catalogue: TARGSRVY WD or TARGCLASS STAR_WD; Redrock rank-0 WD only if TARGCLASS is empty/UNKNOWN) are fitted without the Balmer mask and the linemask; all other stars are unchanged
  4.6 By Thomas Hajnik (CASU, Nov 2026) - Calibrated errors: FR_TABLE gets TEFF/LOGG/MH/ALPHA/MICRO_ERR_CAL and ERR_CAL_FLAG_FR (aps_stellar_err_cal, configs/err_cal; option --err_cal_method_fr) and the header cards ECALMFR/ECALFFR/ECALVFR. APS_FR_V 2.2
+ 4.7 By Thomas Hajnik (CASU, Dec 2026) - FLAG_FR is a bitmask, 0 = no remark (was 1 = CHISQ_TOT < 1 and SNR_FR > 5): 1 fit failed (values NaN), 2 SNR_FR <= 0, 4 bad error, 8/16/32/64/128 TEFF/LOGG/MH/ALPHA/MICRO within 0.5 % of the chosen grid's range of a limit. opfmerge: a failed grid (lchi not finite or <= -999, e.g. -Infinity when no pixel is valid) no longer wins the chi2 minimum; MOS keeps a star whose grids all failed (FLAG_FR 1), IFU skips such a bin; the chosen grid per object goes to <pixel>.grd. *_ERR_CAL is NaN where the parameter's error is bad. APS_FR_V 2.3
 """
+
+#################################################
+
+# FLAG_FR bits (APS_FR_V 2.3); 0 = no remark
+FLAG_FR_FIT_FAILED = 1   # every grid failed or no fitted pixel: parameters, errors, COVAR and CHISQ_TOT are NaN
+FLAG_FR_NO_SIGNAL = 2    # SNR_FR <= 0 (median S/N over the fitted pixels)
+FLAG_FR_ERR_BAD = 4      # an error of a fitted parameter is not finite, <= 0 (FERRE writes -1000) or larger than its grid range
+FLAG_FR_EDGE = OrderedDict([('TEFF', 8), ('LOGG', 16), ('MH', 32), ('ALPHA', 64), ('MICRO', 128)])
+FR_EDGE_TOL = 5.0e-3     # fraction of the chosen grid's range counted as "at a limit" (as FESWI v2 EDGE_TOL)
+FR_LCHI_FAILED = -999.0  # FERRE writes lchi = -999.999 (fit status failed) or -Infinity (no valid pixel)
+FR_PARAMS = ('TEFF', 'LOGG', 'MH', 'ALPHA', 'MICRO')
+# FR_TABLE column of each grid dimension, in the order of the grid (and of the .opf columns), by number of dimensions
+FR_GRID_COLUMNS = {2: ('TEFF', 'LOGG'), 3: ('MH', 'TEFF', 'LOGG'), 5: ('MH', 'ALPHA', 'MICRO', 'TEFF', 'LOGG')}
+FLAG_FR_COMMENTS = [                    # FITS COMMENT cards: at most 72 characters each
+    "FLAG_FR bits (0 = no remark): 1 fit failed (every grid failed or no",
+    "fitted pixel; parameters, errors, COVAR, CHISQ_TOT NaN), 2 SNR_FR <= 0,",
+    "4 an error not finite, <= 0 (FERRE -1000) or larger than its grid range,",
+    "8/16/32/64/128 TEFF/LOGG/MH/ALPHA/MICRO within 0.5 % of the chosen",
+    "grid's range of a grid limit.",
+]
+
+
+def _lchi_failed(lchi):
+    """True for a FERRE log10(chi2) that marks a failed fit (not finite, or FERRE's -999.999)."""
+    return (not np.isfinite(lchi)) or lchi <= FR_LCHI_FAILED
+
+
+def _grid_limits(header):
+    """(lower, upper) limit arrays of a FERRE grid, in the order of its dimensions, from a head_synth() header."""
+    lo = np.array(header['LLIMITS'].split(), dtype=float)
+    steps = np.array(header['STEPS'].split(), dtype=float)
+    n_p = np.array(header['N_P'].split(), dtype=float)
+    if not (len(lo) == len(steps) == len(n_p) == int(header['N_OF_DIM'])):
+        raise ValueError('FERRE grid header: LLIMITS/STEPS/N_P do not match N_OF_DIM')
+    return lo, lo + steps * (n_p - 1)
+
+
+def _flag_fr(names, params, errors, snr, lchi, limits=None, merge_failed=False):
+    """FLAG_FR of one fit and the per-parameter bad-error marks.
+
+    names: FR_TABLE columns of the grid dimensions (FR_GRID_COLUMNS); params, errors: values in that order;
+    snr: SNR_FR as written; lchi: FERRE log10(chi2) of the chosen grid; limits: (lower, upper) of the chosen grid,
+    or None (no edge test, no grid-range test of the errors); merge_failed: opfmerge found no usable grid.
+    Returns (flag, {name: True if that error is bad}); a failed fit marks every error bad."""
+    params = np.asarray(params, dtype=float)
+    errors = np.asarray(errors, dtype=float)
+    flag = 0
+    if np.isfinite(snr) and snr <= 0:
+        flag |= FLAG_FR_NO_SIGNAL
+    if merge_failed or _lchi_failed(lchi) or not np.isfinite(snr):
+        return flag | FLAG_FR_FIT_FAILED, {n: True for n in names}
+    lo = rng = None
+    if limits is not None:
+        lo, hi = (np.asarray(x, dtype=float) for x in limits)
+        if lo.shape != params.shape:
+            raise ValueError(f'grid has {lo.size} dimensions, the fit {params.size}')
+        rng = hi - lo
+    bad = {}
+    for k, n in enumerate(names):
+        e = errors[k]
+        bad[n] = bool((not np.isfinite(e)) or e <= 0 or (rng is not None and e > rng[k]))
+        if bad[n]:
+            flag |= FLAG_FR_ERR_BAD
+        if rng is not None and rng[k] > 0:
+            x = (params[k] - lo[k]) / rng[k]
+            if x < FR_EDGE_TOL or x > 1.0 - FR_EDGE_TOL:
+                flag |= FLAG_FR_EDGE[n]
+    return flag, bad
 
 #################################################
 
@@ -520,9 +589,12 @@ def mknml(synthfiles, path, pixel, k, order, nthreads=1, setups=None):
 #################################################################################################
 
 def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
-             min_grids_required=5, wait_time=10, max_wait=300, cooldown=2):
+             min_grids_required=5, wait_time=10, max_wait=300, cooldown=2, keep_failed=False):
     """
     Merge FERRE output files from multiple grids with robust error handling.
+
+    Per object the grid with the lowest chi2 is kept. A grid whose fit failed (log10(chi2) not finite, e.g.
+    -Infinity when no pixel is valid, or <= -999, FERRE's -999.999) is never chosen.
 
     Parameters:
     -----------
@@ -544,6 +616,9 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
         Maximum seconds to wait for files (default: 300 = 5 minutes)
     cooldown : int
         Seconds to wait after files are found before processing (default: 2)
+    keep_failed : bool
+        An object whose grids all failed: False (default, IFU) skips it; True (MOS aps_ferre) writes the first
+        grid's lines, so every object keeps its row (aps_ferre sets FLAG_FR bit 1 and NaN values).
 
     Returns:
     --------
@@ -554,6 +629,8 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
         - 'num_grids_used': number of grids used
         - 'output_files': list of created output files
         - 'wait_time_elapsed': seconds waited for files
+        - 'chosen_grid': {object ID (str): grid ID chosen, '0' = every grid failed (only with keep_failed)};
+          also written to <pixel>.grd (one line per object: ID, grid ID)
     """
 
     if path is None:
@@ -637,7 +714,8 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
         'grids_failed': [],
         'num_grids_used': 0,
         'output_files': [],
-        'wait_time_elapsed': elapsed_total
+        'wait_time_elapsed': elapsed_total,
+        'chosen_grid': OrderedDict()
     }
 
     print("\n" + "="*80)
@@ -820,6 +898,7 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
             min_oline = None
             min_mline = None
             min_nline = None
+            min_grid  = None
 
             # Process first grid
             try:
@@ -831,11 +910,12 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
             mline_first = mf[first_grid].readline()
             nline_first = nf[first_grid].readline() if len(n) > 0 else None
 
-            # Only consider first grid if chi is valid and not -1000
-            if chi_first is not None and chi_first != -1000.0:
+            # Only consider first grid if its fit did not fail (chi2 not finite or <= -999)
+            if chi_first is not None and not _lchi_failed(chi_first):
                 min_chi   = chi_first
                 min_oline = line
                 min_mline = mline_first
+                min_grid  = first_grid
                 if len(n) > 0:
                     min_nline = nline_first
 
@@ -861,8 +941,8 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
                     print(f"Warning: Error parsing grid {grid_id} line {line_count}: {e}")
                     continue
 
-                # Exclude this grid if chi2 == -1000
-                if chi == -1000.0:
+                # Exclude this grid if its fit failed (chi2 not finite or <= -999)
+                if _lchi_failed(chi):
                     continue
 
                 # Apply Teff cutoff for this grid
@@ -874,13 +954,22 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
                     min_chi   = chi
                     min_oline = oline
                     min_mline = mline
+                    min_grid  = grid_id
                     if len(n) > 0:
                         min_nline = nline
 
-            # If no valid solution found, skip this object
+            # If no valid solution found, skip this object (keep_failed: keep the first grid's lines, grid '0')
             if min_oline is None:
-                print(f"Warning: No valid solution for object on line {line_count}, skipping")
-                continue
+                if not keep_failed:
+                    print(f"Warning: No valid solution for object on line {line_count}, skipping")
+                    continue
+                print(f"Warning: No valid solution for object on line {line_count}, kept as failed fit")
+                min_oline = line
+                min_mline = mline_first
+                min_nline = nline_first
+                min_grid  = '0'
+
+            return_info['chosen_grid'][line.split()[0]] = min_grid
 
             # Write the best fit to output
             oo.write(min_oline)
@@ -910,6 +999,11 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
             mo.close()
         if no is not None and hasattr(no, 'close'):
             no.close()
+
+    # Chosen grid per object
+    with open(str(root) + '.grd', 'w') as gf:
+        for obj_id, grid_id in return_info['chosen_grid'].items():
+            gf.write(f"{obj_id} {grid_id}\n")
 
     print("\n" + "="*80)
     print(f"OPFMERGE COMPLETED SUCCESSFULLY")
@@ -1155,7 +1249,16 @@ def ferre_execute(cmd, path=None, return_err=False):
 #################################################################################################
 def ferre_outdict(pixel, targs_info, targs_setups, grid_prefix='n', path=None,
                   output_error_by_id=None, invalid_mask_by_id=None,
-                  fit_stats_by_id=None):
+                  fit_stats_by_id=None, chosen_grid=None, grid_limits=None):
+    """
+    Read the merged FERRE outputs (<pixel>.opf/.mdl/.nrd) into a Table (FR_TABLE and FR_SPEC columns).
+
+    chosen_grid : None or {object ID (str): grid ID} from opfmerge ('0' = every grid failed)
+    grid_limits : None or {grid ID: (lower, upper)} limit arrays of each grid (_grid_limits)
+        With both, FLAG_FR gets the grid-edge bits and the grid-range test of the errors; without them only the
+        fit-failed, no-signal and error (not finite / <= 0) bits. The internal column '_ERR_BAD' (bool per
+        FR_PARAMS) marks bad errors for the error calibration; ferre_write_fits drops it.
+    """
 
     if path is None:
         path = "./"
@@ -1194,7 +1297,7 @@ def ferre_outdict(pixel, targs_info, targs_setups, grid_prefix='n', path=None,
     columns = [
         'APS_ID', 'TARGID', 'CNAME', 'TEFF', 'TEFF_ERR', 'LOGG', 'LOGG_ERR',
         'MH', 'MH_ERR', 'ALPHA', 'ALPHA_ERR', 'MICRO', 'MICRO_ERR',
-        'COVAR', 'ELEM', 'ELEM_ERR', 'SNR_FR', 'CHISQ_TOT', 'FLAG_FR'
+        'COVAR', 'ELEM', 'ELEM_ERR', 'SNR_FR', 'CHISQ_TOT', 'FLAG_FR', '_ERR_BAD'
     ]
 
     ## here we use original targs_setups as it is used to create the columns in the output fits/tables
@@ -1510,18 +1613,9 @@ def ferre_outdict(pixel, targs_info, targs_setups, grid_prefix='n', path=None,
                 )
                 outdict['COVAR'].append(cov)
 
-        # chi**2<10 and S/N>5
-        if (
-            outdict['CHISQ_TOT'][-1] < 1.
-            and outdict['SNR_FR'][-1] > 5.
-        ):
-            outdict['FLAG_FR'].append(1)
-        else:
-            outdict['FLAG_FR'].append(0)
-
         # Replace FERRE's median S/N (which also counts masked pixels, S/N ~ 0)
         # by the median S/N over the fitted pixels, and renormalise CHISQ_TOT
-        # to the fitted pixels. FLAG_FR above is still based on FERRE's values.
+        # to the fitted pixels.
         if fit_stats_by_id is not None and m_cells in (19, 39, 12):
             if int(aps_id) not in fit_stats_by_id:
                 raise KeyError(
@@ -1533,6 +1627,28 @@ def ferre_outdict(pixel, targs_info, targs_setups, grid_prefix='n', path=None,
                 outdict['CHISQ_TOT'][-1], ndim, stats['n_all'],
                 stats['n_pos'], stats['n_fitpos']
             ))
+
+        # FLAG_FR (bitmask, 0 = no remark), judged against the grid opfmerge chose; a failed fit gets NaN values
+        names = FR_GRID_COLUMNS.get(ndim)
+        if names is None or m_cells not in (19, 39, 12):
+            raise ValueError(f'Unexpected FERRE output line for APS_ID {cells[0]}: {m_cells} columns')
+        grid_id = chosen_grid.get(cells[0]) if chosen_grid is not None else None
+        limits = None
+        if grid_limits is not None and grid_id not in (None, '0'):
+            limits = grid_limits[grid_id]
+        flag, bad = _flag_fr(names,
+                             np.array(cells[1:1 + ndim], dtype=float),
+                             np.array(cells[1 + ndim:1 + 2 * ndim], dtype=float),
+                             outdict['SNR_FR'][-1], float(cells[3 + 2 * ndim]),
+                             limits=limits, merge_failed=(grid_id == '0'))
+        outdict['FLAG_FR'].append(flag)
+        outdict['_ERR_BAD'].append(np.array([bad.get(p, False) for p in FR_PARAMS], dtype=bool))
+        if flag & FLAG_FR_FIT_FAILED:
+            for p in FR_PARAMS:
+                outdict[p][-1] = np.nan
+                outdict[p + '_ERR'][-1] = np.nan
+            outdict['COVAR'][-1] = np.full(np.shape(outdict['COVAR'][-1]), np.nan)
+            outdict['CHISQ_TOT'][-1] = np.nan
 
     out_param.close()
 
@@ -1568,6 +1684,9 @@ def ferre_write_fits(outdict, infiles, setups, join_arms, units_str, param_file,
 
     wd_nomask_info : None or dict with 'n_catalogue' and 'n_redrock' (only when --wd_nomask is on);
         adds the header cards WDNOMASK, NWDCAT and NWDRR to FR_TABLE and FR_SPEC.
+
+    The internal column '_ERR_BAD' of ferre_outdict (if present) is removed from outdict and passed to the error
+    calibration: *_ERR_CAL is NaN where the parameter's error is bad (FLAG_FR bit 4 rule).
     """
     wd_cards = []
     if wd_nomask_info is not None:
@@ -1579,6 +1698,13 @@ def ferre_write_fits(outdict, infiles, setups, join_arms, units_str, param_file,
 
     ## GENERATE FERRE OUTPUT TABLES (params only)
     outdict.sort('APS_ID')
+
+    # Per-parameter bad-error marks from ferre_outdict (internal column, never written)
+    bad_err = None
+    if '_ERR_BAD' in outdict.colnames:
+        bad_arr = np.asarray(outdict['_ERR_BAD'], dtype=bool).reshape(len(outdict), len(FR_PARAMS))
+        bad_err = {p: bad_arr[:, k] for k, p in enumerate(FR_PARAMS)}
+        outdict.remove_column('_ERR_BAD')
 
     FR_param = Table(outdict['APS_ID', 'TARGID', 'CNAME', 'TEFF', 'TEFF_ERR', 'LOGG',
                              'LOGG_ERR', 'MH', 'MH_ERR', 'ALPHA', 'ALPHA_ERR', 'MICRO',
@@ -1599,6 +1725,7 @@ def ferre_write_fits(outdict, infiles, setups, join_arms, units_str, param_file,
     FR_param.meta['APSVERS'] = (APSVERS, 'PyAPS version')
     FR_param.meta['APS_FR_V'] = (aps_constants.__aps_ferre_version__, 'PYAPS FERRE wrapper version')
     FR_param.meta['CSB_FR'] = (join_arms, 'Combines Spectral Bands Status for FERRE')
+    FR_param.meta['comments'] = list(FLAG_FR_COMMENTS)
 
     linemask_used = int(bool(uselinemasks)) and linemask is not None
     linemask_name = Path(linemask).name if linemask_used else "None"
@@ -1624,7 +1751,7 @@ def ferre_write_fits(outdict, infiles, setups, join_arms, units_str, param_file,
 
     # Calibrated errors (FR_TABLE only; outdict, and so FR_SPEC, is not touched)
     if err_cal is not None:
-        aps_stellar_err_cal.apply(FR_param, err_cal, infiles)
+        aps_stellar_err_cal.apply(FR_param, err_cal, infiles, bad_err=bad_err)
 
     # Write parameter file
     hx = fits.HDUList()
@@ -1928,6 +2055,7 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
     grid_wave_map = {}
     pixel_step_map = {}
     fwhm_mod_map = {}
+    grid_limits = {}   # grid ID -> (lower, upper) limits of its dimensions, for FLAG_FR
 
     # Loop over all grids to extract their specific wavelength parameters
     for grid_idx, grid in enumerate(grids):
@@ -1947,6 +2075,13 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
             # Parse header and extract wavelength array
             header = head_synth(synthfile)
             wave_arr = lambda_synth(synthfile)
+
+            # Parameter limits of the grid (the same in every setup's header)
+            limits = _grid_limits(header)
+            if grid_id not in grid_limits:
+                grid_limits[grid_id] = limits
+            elif not all(np.allclose(a, b) for a, b in zip(grid_limits[grid_id], limits)):
+                sys.exit(f'ERROR: grid {grid_id}: parameter limits differ between setups ({synthfile})')
             pixel_step = float(header['WAVE'].split()[1])
 
             # Search through COMMENT headers to find FWHM value
@@ -2252,7 +2387,8 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
             min_grids_required=min_grids_required,
             wait_time=10,      # Check every 10 seconds
             max_wait=300,      # Wait up to 5 minutes
-            cooldown=2         # 2 second cooldown
+            cooldown=2,        # 2 second cooldown
+            keep_failed=True   # every star keeps its row; failed fits get FLAG_FR bit 1
         )
 
         if merge_result['success']:
@@ -2280,6 +2416,8 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
         output_error_by_id=output_error_by_id,
         invalid_mask_by_id=invalid_mask_by_id,
         fit_stats_by_id=fit_stats_by_id,
+        chosen_grid=merge_result['chosen_grid'],
+        grid_limits=grid_limits,
     )
 
     ## GENERATE PLOTS

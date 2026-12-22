@@ -831,7 +831,7 @@ Stellar atmospheric parameters from RVSPECFIT and FERRE:
 | **ELEM_ERR** | float[NELEM] | dex | Errors in abundances | 0.01 to 0.5 |
 | **SNR_FR** | float | - | FERRE S/N | 1 to 1000 |
 | **CHISQ_TOT_FR** | float | - | Total chi^2 (FERRE) | 0 to 1e6 |
-| **FLAG_FR** | int | - | Quality flag (1=good, 0=bad) | 0 or 1 |
+| **FLAG_FR** | int | - | Quality bitmask, 0 = no remark (APS_FR_V ≥ 2.3): 1 fit failed (values NaN), 2 SNR_FR ≤ 0, 4 bad error (not finite, ≤ 0 or larger than the grid range), 8/16/32/64/128 TEFF/LOGG/MH/ALPHA/MICRO within 0.5 % of the chosen grid's range of a limit. Before 2.3: 1 = CHISQ_TOT < 1 and SNR_FR > 5 | 0–255 |
 
 ### GALAXY_TABLE (HDU#3) — Complete Structure
 

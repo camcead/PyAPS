@@ -18,6 +18,9 @@ standalone error calibration (aps_error_calibration;
 Which rows get a value
     rows of single-OB stacks (stacking level 1) with S/N > 5; for FERRE only 5-D fits (finite ALPHA_ERR and
     MICRO_ERR). Single exposures, S/N <= 5 and non-5-D FERRE rows get NaN without a flag.
+    FERRE only: a column is also NaN where its pipeline error is bad: not finite or <= 0 (FERRE writes -1000 when
+    it cannot compute an error), or marked bad by aps_ferre (``bad_err``; also errors larger than the grid range,
+    the FLAG_FR bit 4 rule). The rest of the row is calibrated as usual.
 
 Flag column (``ERR_CAL_FLAG_FR`` / ``ERR_CAL_FLAG_RVS``, int16 bitmask)
     1  S/N > 100 (the row has a value)
@@ -203,8 +206,9 @@ def header_cards(ec: ErrCal) -> list:
             (kv, (ec.version, f"error calibration version ({lab})"))]
 
 
-def calibrate(table, ec: ErrCal, setup: str | None, level: int):
+def calibrate(table, ec: ErrCal, setup: str | None, level: int, bad_err: dict | None = None):
     """Calibrated error columns and flag column for the rows of table (columns as written by aps_ferre/aps_rvs).
+    bad_err (FERRE only): {value column, e.g. 'TEFF': bool array}, True where aps_ferre found that error bad.
     Returns ({calibrated column: float array}, int16 flag array)."""
     spec = PRODUCTS[ec.product]
     n = len(table)
@@ -225,22 +229,31 @@ def calibrate(table, ec: ErrCal, setup: str | None, level: int):
     for col, err, cal in spec["columns"]:
         if (setup, col) not in ec.coefs:                 # listed in ec.missing, warned in prepare()
             continue
-        v = sigma(ec.method, ec.coefs[(setup, col)], np.asarray(table[err], float), snr)
-        cols[cal][ok] = v[ok]
+        e = np.asarray(table[err], float)
+        v = sigma(ec.method, ec.coefs[(setup, col)], e, snr)
+        good = ok.copy()
+        if ec.product == "ferre":                         # bad pipeline error: no calibrated error
+            with np.errstate(invalid="ignore"):
+                good &= np.isfinite(e) & (e > 0)
+            if bad_err is not None and col in bad_err:
+                good &= ~np.asarray(bad_err[col], dtype=bool)
+        cols[cal][good] = v[good]
     flag[ok & (snr > SNR_HIGH)] |= FLAG_HIGH_SNR
     if ec.product == "rvs":
         flag[ok & (np.asarray(table["RVS_WARN"]) != 0)] |= FLAG_RVS_WARN
     return cols, flag
 
 
-def apply(table, ec: ErrCal, infiles, setup: str | None = None, level: int | None = None):
+def apply(table, ec: ErrCal, infiles, setup: str | None = None, level: int | None = None,
+          bad_err: dict | None = None):
     """Add the calibrated error columns (dtype and unit of the pipeline error column), the flag column and the
-    header cards to an astropy Table, in place. setup/level are found from infiles unless given."""
+    header cards to an astropy Table, in place. setup/level are found from infiles unless given.
+    bad_err: see calibrate (FERRE only; None = only the not-finite / <= 0 test)."""
     spec = PRODUCTS[ec.product]
     if ec.method != NONE:
         setup = setup_key(infiles) if setup is None else setup
         level = stacking_level(infiles) if level is None else level
-    cols, flag = calibrate(table, ec, setup, level if level is not None else 0)
+    cols, flag = calibrate(table, ec, setup, level if level is not None else 0, bad_err=bad_err)
     for _, err, cal in spec["columns"]:
         dt = table[err].dtype if table[err].dtype.kind == "f" else np.float64
         table[cal] = cols[cal].astype(dt)
