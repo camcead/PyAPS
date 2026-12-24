@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """tools: what the PyAPS standalone MCP server can do, as plain functions that return dictionaries (the server only wraps them).
 
-PyAPS is public (github.com/camcead/PyAPS, MIT licence). Who may install which branch:
+PyAPS is public (github.com/camcead/PyAPS, MIT licence). Which branch is installed (changed 2026-11-17: the tool is for every CAMSPER user, so there is no member/admin level any more):
 
-* member (the default): the branch `casper` only: the stable public version (always the latest prod commit that is running and has passed its tests; see CASPER_BRANCH.md).
-* admin (set in the person's own config, see docs/ACCESS.md): any branch or tag that exists on the remote, for instance `main` (the frozen branch of the paper), `prod` and `dev`.
+* by default the branch `camsper`: the stable public version (always the latest prod commit that is running and has passed its tests; see CAMSPER_BRANCH.md);
+* any other branch or tag that exists on the remote (`main` the frozen branch of the paper, `prod`, `dev`, a feature branch, a tag) only after a PLAN that names it and says what kind of branch it is
+  (operational or unreleased: it can break and is not supported), and only with the second, confirmed call.
 
-The access level is a rule of THIS tool, read from the person's own config file; it is not a lock. The branches `dev` and `prod` of the PyAPS GitHub repository are
-readable by anyone, so nothing here can hide them; the rule keeps members on the released code and keeps the dev branch for the people who run it.
-The private operator layer PyAPS_admin is NOT handled here at all.
+This is a safety default of THIS tool, not a lock: the branches `dev` and `prod` of the PyAPS GitHub repository are readable by anyone, so nothing here can hide them. An `access` key in an old config file
+is still read (so an old file stays valid) and is ignored. The private operator layer PyAPS_admin is NOT handled here at all.
 """
 import glob
 import os
@@ -26,7 +26,7 @@ DEFAULTS = {
     "remote": "https://github.com/camcead/PyAPS.git",
     "python": None,
 }
-PUBLIC_REF = "casper"
+PUBLIC_REF = "camsper"
 PROFILES = {"explorer": ("the interactive explorer and the viewers: open and inspect products", "."),
             "pipeline": ("the processing pipeline as well (aps_runner and the science modules; a large install: torch, redrock, ...)", ".[pipeline]")}
 # What `pyaps_run` may start: the console commands of the installed package, and the scripts below the checkout's bin/ folder.
@@ -45,16 +45,22 @@ def venv_bin(cfg, name):
     return os.path.join(cfg["home"], "venv", "bin", name)
 
 
-def allowed_refs(cfg):
-    return [PUBLIC_REF] if cfg["access"] == "member" else None      # None = any ref the remote has
-
-
 def check_ref(cfg, ref):
     core.check_ref_syntax(ref)
-    if cfg["access"] == "member" and ref != PUBLIC_REF:
-        raise StandaloneError("Your access level here is 'member': you can install the stable public version, the branch 'casper', only. The operational branches (prod, dev) are for the people who "
-                              "run the WEAVE pipeline: ask a WEAVE project administrator if you need one.")
     return ref
+
+
+def ref_label(ref):
+    """What kind of branch or tag this is, in words that go into the plan and into pyaps_refs."""
+    if ref == PUBLIC_REF:
+        return "stable: the latest prod commit that has proved itself (the default)"
+    if ref in ("prod",) or ref.startswith("prod/"):
+        return "operational: what the WEAVE pipeline runs now; not a release"
+    if ref in ("dev",) or ref.startswith("dev/"):
+        return "operational: the next version on trial; not a release"
+    if ref == "main":
+        return "frozen: the branch of the PyAPS paper; may be old"
+    return "unreleased: not promoted by the WEAVE team; it can break"
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------- read-only tools
@@ -65,8 +71,8 @@ def status():
     gs = core.git_state(tr)
     py = core.find_python((3, 12), cfg.get("python"))
     out = {
-        "access": cfg["access"], "config": cfg["_source"], "home": cfg["home"], "remote": cfg["remote"],
-        "may_install": "the branch 'casper' only (the stable public version)" if cfg["access"] == "member" else "any branch or tag of the remote (for example casper, prod, dev, main)",
+        "config": cfg["_source"], "home": cfg["home"], "remote": cfg["remote"], "default_ref": PUBLIC_REF,
+        "may_install": "the branch 'camsper' (the stable public version) by default; any other branch or tag of the remote after a plan that names it and warns about it",
         "python_3_12_or_newer": py or "NOT FOUND: PyAPS needs Python 3.12 or newer (set \"python\" in the config file, or install one)",
         "git": shutil.which("git") or "NOT FOUND",
         "installed": bool(gs and os.path.isfile(venv_bin(cfg, "python"))),
@@ -80,12 +86,13 @@ def status():
 
 def refs():
     cfg = config()
-    if cfg["access"] == "member":
-        return {"access": "member", "installable": [PUBLIC_REF], "note": "Members install the stable public version (the branch casper). A WEAVE administrator can enable other branches for you."}
-    r = core.remote_refs(cfg["remote"])
-    return {"access": "admin", "branches": r["heads"], "tags": r["tags"][-20:],
-            "operational": [b for b in ("prod", "dev") if b in r["heads"]],
-            "note": "prod is what runs the WEAVE pipeline now, dev is the next release on trial; casper is the latest prod that has proved itself (what members get); main is the frozen branch of the PyAPS paper."}
+    base = {"default": PUBLIC_REF, "note": "camsper is the stable public version (the latest prod that has proved itself). Any other branch or tag can be installed after a plan that names it and warns: prod is what runs the WEAVE pipeline now, dev is the next version on trial, main is the frozen branch of the PyAPS paper."}
+    try:
+        r = core.remote_refs(cfg["remote"])
+    except StandaloneError as e:
+        return dict(base, installable=[PUBLIC_REF], remote_unreachable=str(e))
+    return dict(base, branches=r["heads"], tags=r["tags"][-20:], operational=[b for b in ("prod", "dev") if b in r["heads"]],
+                labels={n: ref_label(n) for n in r["heads"] + r["tags"][-20:]})
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------- install and update
@@ -125,7 +132,11 @@ def _install_plan(cfg, ref, profile, update):
     warn = []
     if ref in ("dev", "prod") or ref.startswith("dev/") or ref.startswith("prod/"):
         warn.append("'%s' is an operational branch: it is what the WEAVE team runs or tries next, not a release. Use it to reproduce or test, not to publish." % ref)
-    return {"action": "update" if update else "install", "ref": ref, "profile": profile, "profile_means": PROFILES[profile][0], "remote": cfg["remote"], "folder": cfg["home"],
+    elif ref != PUBLIC_REF:
+        warn.append("'%s' is NOT the stable version (%s). It can break and is not supported. The stable version is '%s'; if you are unsure, use that." % (ref, ref_label(ref), PUBLIC_REF))
+    if profile == "pipeline":
+        warn.append("The pipeline profile installs ppxf and PowerBin (free for non-commercial use only, never to be passed on), PyQt5 (GPL) and sep (LGPL) into this environment: check that this is acceptable where you work.")
+    return {"action": "update" if update else "install", "ref": ref, "channel": "stable" if ref == PUBLIC_REF else "other: " + ref_label(ref), "profile": profile, "profile_means": PROFILES[profile][0], "remote": cfg["remote"], "folder": cfg["home"],
             "steps": [s["name"] for s in steps], "warnings": warn, "runs_in_background": "yes: a job; follow it with pyaps_job_status / pyaps_job_log",
             "_steps": steps}
 
@@ -133,7 +144,7 @@ def _install_plan(cfg, ref, profile, update):
 def install(ref=PUBLIC_REF, profile="explorer", confirm=None, update=False):
     cfg = config()
     check_ref(cfg, ref)
-    if cfg["access"] == "admin":
+    if ref != PUBLIC_REF:                               # the stable branch is cloned directly; anything else must exist on the remote before a plan is offered
         avail = core.remote_refs(cfg["remote"])
         if ref not in avail["heads"] + avail["tags"]:
             raise StandaloneError("The remote has no branch or tag '%s'. Use pyaps_refs to see what exists." % ref)

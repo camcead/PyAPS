@@ -1,13 +1,15 @@
-# Who may install what (pyaps-standalone)
+# Which branch gets installed (pyaps-standalone)
 
-| Access level | Set how | May install |
-|---|---|---|
-| `member` (default) | nothing to do | the branch `casper` of `github.com/camcead/PyAPS`: the stable public version (see `CASPER_BRANCH.md`) |
-| `admin` | `python -m pyaps_standalone.cli set-access admin` (writes `~/.config/casper-pyaps-standalone/config.json`) | any branch or tag the remote has, e.g. `casper`, `prod`, `dev`, `main` (the frozen branch of the PyAPS paper); `pyaps_refs` lists them |
+Changed 2026-11-17 (version 1.1.0): there is **no member/admin level** for PyAPS any more. The tool is for every CAMSPER user and PyAPS is public code.
 
-Use `admin` only if you are an administrator of the WEAVE project. CASPER's setup skill for WEAVE administrators does it for them; members are never told how.
+| You ask for | What happens |
+|---|---|
+| nothing special, or `--ref camsper` | the stable public version: the branch `camsper` of `github.com/camcead/PyAPS` (see `CAMSPER_BRANCH.md`). The plan has no warning |
+| another branch or tag: `main`, `prod`, `dev`, a feature branch, a tag | the tool first checks that the remote has it, then returns a **plan that names it, says what kind it is and warns**: `prod` is what the WEAVE pipeline runs now and `dev` is the next version on trial (operational); `main` is the frozen branch of the PyAPS paper; anything else is unreleased. They can break and are not supported. You install it only with the second, confirmed call |
 
-**What this rule is and is not.** The GitHub repository `camcead/PyAPS` is public, and so are its `dev` and `prod` branches (checked 2026-11-15 with the unauthenticated GitHub API: both answer 200). Nothing can hide them, so the member rule does not protect secrets; it keeps members on released code and keeps the operational branches for the people who run them. A member who edits the config file or runs `git` by hand can install any branch; that is allowed by the licence and not a breach.
+`pyaps_refs` (or `... cli refs`) lists every branch and the latest tags with those labels.
+
+**What this is and is not.** The GitHub repository `camcead/PyAPS` is public, and so are its `dev` and `prod` branches (checked 2026-11-15 and 2026-11-17 with the unauthenticated GitHub API). Nothing can hide them, so the choice of branch protects no secret; it keeps you on released code unless you decide otherwise, and the warning says so. Anyone who runs `git` by hand can fetch any branch, which the licence allows.
 The private operator layer `PyAPS_admin` is **not** handled by this tool at all.
 
-Operational branches carry a warning in the plan (`prod` is what the pipeline runs now, `dev` is the next release on trial).
+**Old configuration.** An `access` key (`member` or `admin`) in `~/.config/camsper-pyaps-standalone/config.json` from version 1.0.0 is still read, so an old file stays valid, and is ignored. `cli set-access` is accepted and changes nothing. (weavedr-standalone is a different tool: it is private code and keeps its own access level, see its `docs/ACCESS.md`.)

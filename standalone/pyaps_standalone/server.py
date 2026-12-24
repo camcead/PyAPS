@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
-"""server: the PyAPS standalone tools as a LOCAL MCP server (stdio). No CASPER token or sign-in is read or needed; the access level comes only from the local config file."""
+"""server: the PyAPS standalone tools as a LOCAL MCP server (stdio). No CAMSPER token or sign-in is read or needed; nothing about the person's rights is decided here: every install or run is a plan first and a second confirmed call."""
 from . import tools
 from .core import StandaloneError
 
 INSTRUCTIONS = ("PyAPS (the WEAVE Advanced Processing System, public code) on THIS machine. Start with pyaps_status. Anything that installs or runs something first returns a plan and a "
-                "confirm token; show the plan to the person and call again with confirm only after they agree. Members install the stable public version (branch casper); administrators may choose "
-                "other branches (see pyaps_refs).")
+                "confirm token; show the plan to the person and call again with confirm only after they agree. The default is the stable public version (branch camsper); any other branch or tag is installed only after a plan that names and warns about it, and a second confirmed call (see pyaps_refs).")
 
 
 def _guard(fn, *a, **k):
@@ -22,18 +21,18 @@ def build():
         from mcp.server.mcpserver import MCPServer
     except ImportError:
         from mcp.server.fastmcp import FastMCP as MCPServer
-    srv = MCPServer("casper-pyaps-standalone", instructions=INSTRUCTIONS)
+    srv = MCPServer("camsper-pyaps-standalone", instructions=INSTRUCTIONS)
 
-    @srv.tool(name="pyaps_status", description="What this machine has: your access level here, whether PyAPS is installed (branch, commit, profile), whether Python 3.12+ and git exist, the latest jobs. Read-only. Call this first.")
+    @srv.tool(name="pyaps_status", description="What this machine has: whether PyAPS is installed (branch, commit, profile), whether Python 3.12+ and git exist, the latest jobs. Read-only. Call this first.")
     def pyaps_status():
         return _guard(tools.status)
 
-    @srv.tool(name="pyaps_refs", description="Which branches can be installed. Members: casper (the stable public version). Administrators: every branch and the latest tags of the remote (reads the remote with git ls-remote).")
+    @srv.tool(name="pyaps_refs", description="Which branches and tags can be installed: camsper is the stable public version (the default); the other branches and the latest tags of the remote are listed with a label (reads the remote with git ls-remote); any of them is installed only after a plan that names and warns about it.")
     def pyaps_refs():
         return _guard(tools.refs)
 
-    @srv.tool(name="pyaps_install", description="Install PyAPS into your own folder (clone, virtual environment, packages, environment check). profile 'explorer' = viewers and the explorer; 'pipeline' = also the processing pipeline (large). ref 'casper' = stable public version; other refs need administrator access. First call returns the plan and a confirm token; nothing is done until you call again with confirm.")
-    def pyaps_install(ref: str = "casper", profile: str = "explorer", confirm: str = ""):
+    @srv.tool(name="pyaps_install", description="Install PyAPS into your own folder (clone, virtual environment, packages, environment check). profile 'explorer' = viewers and the explorer; 'pipeline' = also the processing pipeline (large). ref 'camsper' (default) = stable public version; any other branch or tag only after a plan that names it and warns. First call returns the plan and a confirm token; nothing is done until you call again with confirm.")
+    def pyaps_install(ref: str = "camsper", profile: str = "explorer", confirm: str = ""):
         return _guard(tools.install, ref, profile, confirm or None)
 
     @srv.tool(name="pyaps_update", description="Update the installed PyAPS to the newest commit of the same branch (or switch ref/profile). Same two-step confirmation. Refuses if the checkout has local changes.")

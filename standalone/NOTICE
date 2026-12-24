@@ -1,0 +1,22 @@
+pyaps-standalone
+Copyright (c) 2026 CamCEAD, Institute of Astronomy, University of Cambridge
+
+The files of this unit are licensed under the MIT License (see LICENSE).
+
+Third-party software: installed separately, not bundled
+----------------------------------------------------------
+This unit contains our own code only. It does not contain, copy or redistribute any third-party package named below. When a user asks for it, the tools install or call
+these packages from their original sources (pip, conda or git), into the user's own environment, under the licences their authors chose. The MIT licence of this unit does not
+change those licences, and the act of installing them is the user's own. Never copy any of them into this repository, a wheel or a download bundle. Model weights and data
+are fetched by the user's process from the host that publishes them and are never mirrored by us.
+
+| Package | Licence as the package declares it | How it reaches the machine, and what to watch |
+|---|---|---|
+| PyAPS | MIT (github.com/camcead/PyAPS) | cloned by the tool from the public repository into the user's own folder |
+| ppxf (PyAPS pipeline extra) | non-commercial, redistribution not allowed (the author's own licence) | installed from PyPI at the user's own request; never bundled |
+| PowerBin (PyAPS pipeline extra) | non-commercial, redistribution not allowed (the author's own licence) | installed from PyPI at the user's own request; never bundled |
+| PyQt5 (PyAPS pipeline extra) | GPL v3 (or a commercial licence from Riverbank) | installed from PyPI at the user's own request; copyleft |
+| sep (PyAPS pipeline extra) | LGPL-3.0-or-later | installed from PyPI at the user's own request; weak copyleft |
+
+The licence statements are those the packages declare (read 2026-11-17, CAMSPER licence report). They are not legal advice: check a package's own licence file before you rely on one,
+and ask your institution about any use that is commercial or that passes an installed environment on to others.

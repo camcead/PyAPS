@@ -2,8 +2,9 @@
 
 Install and use **PyAPS** (the WEAVE Advanced Processing System) on your own machine through Claude, with a local MCP server. Public code: it carries no secret and installs only public PyAPS.
 
-* Members of the WEAVE project install the branch **`casper`** of `github.com/camcead/PyAPS`: the latest prod commit that is running and has passed its tests (`docs/CASPER_BRANCH.md`).
-* Administrators of the WEAVE project may choose any branch or tag (`prod`, `dev`, `main`, ...), see `docs/ACCESS.md`.
+* The default is the branch **`camsper`** of `github.com/camcead/PyAPS`: the latest prod commit that is running and has passed its tests (`docs/CAMSPER_BRANCH.md`). Anyone may use this tool; no project and no account are needed.
+* Any other branch or tag (`prod`, `dev`, `main`, ...) can be installed after a plan that names it and warns that it is not the stable version, see `docs/ACCESS.md`.
+* Licence: MIT (`LICENSE`); the third-party packages it installs keep their own licences and are installed by your own pip, never bundled (`NOTICE`).
 * Every install is a plan first and a second confirmed call; long steps run as background jobs.
 
-This folder is `standalone/` on the `casper` branch. Install: `docs/INSTALL.md`. Tests: `python -m pytest tests`.
+This folder is `standalone/` on the `camsper` branch. Install: `docs/INSTALL.md`. Tests: `python -m pytest tests`.

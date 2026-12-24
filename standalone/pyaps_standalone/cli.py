@@ -33,7 +33,7 @@ def doctor():
         line(False, "the MCP library is missing: pip install mcp   (in the environment that runs `serve`)")
     try:
         cfg = tools.config()
-        line(True, "config: %s; access level: %s; folder: %s" % (cfg["_source"], cfg["access"], cfg["home"]))
+        line(True, "config: %s; default branch: %s; folder: %s" % (cfg["_source"], tools.PUBLIC_REF, cfg["home"]))
         py = core.find_python((3, 12), cfg.get("python"))
         line(bool(py), "Python 3.12 or newer for PyAPS itself: %s" % (py or "not found"))
         line(bool(shutil.which("git")), "git: %s" % (shutil.which("git") or "not found"))
@@ -57,7 +57,7 @@ def main(argv=None):
     i.add_argument("--yes", action="store_true", help="skip the plan question (the plan is still printed)")
     u = sp.add_parser("update")
     u.add_argument("--yes", action="store_true")
-    s = sp.add_parser("set-access", help="member (default) or admin: which branches this tool will install; see docs/ACCESS.md")
+    s = sp.add_parser("set-access", help="no longer used (since 2026-11-17 any branch can be installed after a warning plan); accepted and ignored so old instructions do not fail; see docs/ACCESS.md")
     s.add_argument("level", choices=core.ACCESS_LEVELS)
     h = sp.add_parser("_run_plan")
     h.add_argument("plan_file")
@@ -91,15 +91,13 @@ def main(argv=None):
                     return 1
                 _print(tools.install(a.ref, a.profile, res["confirm_with"]) if a.cmd == "install" else tools.update(res["confirm_with"]))
         elif a.cmd == "set-access":
-            cfg = tools.config()
-            cfg["access"] = a.level
-            print("written: " + core.save_config(tools.NAME, cfg, ["access"]))
+            print("set-access is no longer needed and changed nothing: every branch or tag can be installed after a plan that names it and warns about it (docs/ACCESS.md).")
         elif a.cmd == "serve":
             from . import server
             server.run_stdio()
         elif a.cmd == "mcp-config":
             here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            print("claude mcp add casper-pyaps-standalone -- env PYTHONPATH=%s %s -m pyaps_standalone.cli serve" % (here, sys.executable))
+            print("claude mcp add camsper-pyaps-standalone -- env PYTHONPATH=%s %s -m pyaps_standalone.cli serve" % (here, sys.executable))
         return 0
     except StandaloneError as e:
         print("ERROR: %s" % e, file=sys.stderr)

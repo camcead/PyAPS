@@ -8,7 +8,7 @@ because a package folder must work on its own.
 * the two-step confirmation (a plan, and a token that is only valid for exactly that plan)
 * a small job runner (a detached process that survives the end of a Claude session; status and log are files)
 * git helpers that never use a shell
-No secret is read, written or printed. Nothing here talks to CASPER.
+No secret is read, written or printed. Nothing here talks to CAMSPER.
 """
 import hashlib
 import json
@@ -30,7 +30,7 @@ class StandaloneError(Exception):
 
 # ---------------------------------------------------------------------------------------------------------------------------------- configuration
 def config_path(name):
-    return os.path.join(os.path.expanduser("~"), ".config", "casper-" + name, "config.json")
+    return os.path.join(os.path.expanduser("~"), ".config", "camsper-" + name, "config.json")
 
 
 def load_config(name, defaults):
