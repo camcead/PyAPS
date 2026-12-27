@@ -12,6 +12,9 @@ All notable changes to PyAPS are documented here. The format follows
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
+### Added (IFU products say when the patch redshift has a redrock warning, 2026-12-28)
+- A patch is analysed at the first of its redrock solutions, also when that solution has `ZWARN` > 0, and nothing in the product said so. New primary header card `APSZWARN` in the IFU ExGal and Gal patch products: the `ZWARN` of the redshift used (0 none, -1 unknown). The pipeline log prints a warning for such a patch. Which redshift is used does not change; tables and columns are unchanged.
+
 ### Fixed (IFU 3D detection loads the measured ivar of each arm, 2026-12-27)
 - The `seg3d` cube load still rescaled the two arms' ivar to equal chi-square before joining them. It now keeps the measured ivars, as the Gal and ExGal loads do. Where the arms overlap, the joined flux is weighted by the measured noise.
 

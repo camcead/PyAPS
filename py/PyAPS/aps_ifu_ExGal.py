@@ -1256,7 +1256,7 @@ def ifu_ExGal(
                     for m in mask_rows
                 ]
 
-        z, zerr, _ = first_valid_z(trgs)
+        z, zerr, zwarn = first_valid_z(trgs)
         if np.isnan(z):
             print("** ExGAL: skip — NaN redshift  id=%d. "
                   "Use class_patch=True or provide Z in patch_array."
@@ -1264,8 +1264,12 @@ def ifu_ExGal(
             proper_targets -= 1
             continue
 
+        if zwarn > 0:
+            print("** ExGAL: WARNING: id=%d is analysed at Z=%.5f, which has ZWARN=%d (card APSZWARN)"
+                  % (trgs["id"], z, zwarn))
+
         tasks.append({
-            "id": int(trgs["id"]), "z": z, "zerr": zerr, "class_value": class_value,
+            "id": int(trgs["id"]), "z": z, "zerr": zerr, "zwarn": zwarn, "class_value": class_value,
             "patch_area": patch_area, "mask_patch_area": mask_patch_area,
             "cost": pool.estimate_bins(patch_area[2], patch_area[3]),
         })
@@ -1399,7 +1403,7 @@ def _run_exgal_patch(task, inner, ctx):
             infiles, outpath, patch_headname,
             wlranges=ctx["wlranges"], outfile_suffix="_APS",
             EMIPPXF_LEVEL="BIN", LS_RES="ADAPTED",
-            patch_area=patch_area, patch_id=patch_id,
+            patch_area=patch_area, patch_id=patch_id, zwarn=task.get("zwarn"),
             UAPSID=ctx["UAPSID"], no_spec_ext=ctx["no_spec_ext"])
         answer["outcome"] = "written"
 
