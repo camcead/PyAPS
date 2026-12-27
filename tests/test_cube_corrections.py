@@ -152,3 +152,91 @@ def test_line_strength_reads_espec_as_a_standard_deviation(tmp_path, monkeypatch
         IFUExGalLS.runModule_LINESTRENGTH(1, "ORIGINAL", 1, {}, 50.0, None, str(tmp_path) + "/", "", "", "", "x")
     # the log-to-linear rebinning keeps the level of a flat array (the last pixel is left empty)
     assert np.median(seen["espec"][:, 1:-1]) == pytest.approx(sigma, rel=0.02)
+
+
+def write_cube(path, blob_xy=(27.0, 14.0), nx=40, ny=36, nwave=4, mode="LIFU"):
+    """A small file with the layout of a CPS stackcube (extensions 0, 1 and 6 carry what is read here)."""
+    header = cube_header(nx, ny)
+    header["RADESYS"] = "ICRS"
+    header["CUNIT1"] = header["CUNIT2"] = "deg"
+    flat = header.copy()
+    for key in ("NAXIS3", "CTYPE3", "CRPIX3", "CRVAL3", "CD3_3"):
+        del flat[key]
+    flat["NAXIS"] = 2
+    head = primary(mode)
+    head["CCNAME1"], head["BUNDLEID"] = "TEST", 0
+    head["SRVY1"] = "TEST"
+    yy, xx = np.mgrid[:ny, :nx]
+    image = 1000.0 * np.exp(-0.5 * ((xx - blob_xy[0]) ** 2 + (yy - blob_xy[1]) ** 2) / 2.0 ** 2)
+    image += np.random.default_rng(3).normal(10.0, 1.0, image.shape)
+    hdus = [fits.PrimaryHDU(header=head), fits.ImageHDU(np.zeros((nwave, ny, nx), "f4"), header)]
+    hdus += [fits.ImageHDU() for _ in range(4)]
+    hdus += [fits.ImageHDU(image.astype("f4"), flat), fits.ImageHDU(np.ones_like(image, "f4"), flat)]
+    fits.HDUList(hdus).writeto(path, overwrite=True)
+    return str(path)
+
+
+def spaxel_centroid(cube, row, nx=40):
+    """mean pixel position of the spaxels APSOB selects for one patch row"""
+    from PyAPS.aps_utils import gen_targlist
+
+    area = [float(row["RA_icrs"]), float(row["DEC_icrs"]), float(row["A_world"]) * 3600.0,
+            float(row["B_world"]) * 3600.0, float(row["angle"])]
+    ids = np.asarray(gen_targlist(cube, "LIFU", area=area)[0]).astype(int) - 1
+    assert len(ids) > 4
+    return np.mean(ids % nx), np.mean(ids // nx)
+
+
+@pytest.mark.parametrize("switch", ["", "0"])
+def test_patch_from_a_detection_selects_the_spaxels_around_it(tmp_path, monkeypatch, switch):
+    """Detection (white image), patch table and spaxel selection use one position grid, with or without the fix."""
+    from PyAPS import aps_ifu_prepare
+
+    monkeypatch.setenv("APS_CUBE_WCS_FIX", switch)
+    pixel = (27.0, 14.0)
+    cube = write_cube(tmp_path / "stackcube_1.fit", pixel)
+    seg = aps_ifu_prepare.ifu_seg2d([cube], "x", str(tmp_path / "out"), white_src="WEAVE", search_gaia=False,
+                                    mask_stars=False, ext_thresh=5.0, minarea=10, radii_factor=4.0)
+    table = seg.get_patch_table()
+    found = table[[str(t).strip() == "T" for t in table["type"]]]
+    assert len(found) == 1
+    cx, cy = spaxel_centroid(cube, found[0])
+    assert cx == pytest.approx(pixel[0], abs=0.3)
+    assert cy == pytest.approx(pixel[1], abs=0.3)
+    marker = fits.getheader(tmp_path / "out" / "x_white.fits").get("APSWCSFX", False)
+    assert bool(marker) == (switch == "")
+
+
+def test_files_already_corrected_by_aps_are_not_corrected_again(tmp_path):
+    header = cc.corrected_header(cube_header(), primary())
+    header["APSFSCAL"] = 0.047
+    assert cc.wcs_offset(header, primary()) == (0.0, 0.0)
+    assert cc.cube_flux_scale(header, primary()) == 1.0
+    cube = write_cube(tmp_path / "c.fit")
+    once = cc.file_header(cube, 1)
+    assert cc.corrected_header(once, primary())["CRPIX1"] == once["CRPIX1"]
+    assert once["CRPIX1"] == pytest.approx(cube_header()["CRPIX1"] + 0.87)
+
+
+def test_3d_detection_uses_the_corrected_header(tmp_path, monkeypatch):
+    from PyAPS import aps_ifu_seg3d
+
+    cube = write_cube(tmp_path / "c.fit")
+
+    class Loaded:
+        def infiles(self):
+            return [cube]
+
+        def wavelist(self):
+            return [np.arange(4) + 5000.0]
+
+        def idfx(self):
+            return {}
+
+        def data(self):
+            return []
+
+    monkeypatch.setattr(aps_ifu_seg3d, "APSOB", lambda *a, **k: Loaded())
+    monkeypatch.setattr(aps_ifu_seg3d, "_native_wave_range", lambda name: (4000.0, 6000.0))
+    loaded = aps_ifu_seg3d.load_wavelength_range([cube], 5000.0, 5003.0)
+    assert loaded.header["CRPIX1"] == pytest.approx(cube_header()["CRPIX1"] + 0.87)

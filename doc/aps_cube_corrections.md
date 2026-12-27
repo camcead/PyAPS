@@ -48,9 +48,19 @@ the two arms equal weight.
 ## 3. Position
 
 The overlap weights of `weave_cube` place the light of a fibre about +0.87 (x) and +0.71 (y) pixel from where the
-WCS of the cube says (LIFU). APS adds these to `CRPIX1`, `CRPIX2` when it reads a cube: `gen_targlist` and `APSOB`
-use `cube_wcs()`. Code that reads a cube header directly (white-light images, 3D detection) must use
-`cube_wcs()` or `corrected_header()` too, or its positions differ by one pixel from the patch spaxels.
+WCS of the cube says (LIFU). APS adds these to `CRPIX1`, `CRPIX2` when it reads a cube. Every position taken from
+a cube goes through the helper, so that detections, patches and selected spaxels are on one grid:
+
+| Reader | How |
+|---|---|
+| `gen_targlist`, `APSOB` (spaxel positions, patch selection, extinction) | `cube_wcs()` |
+| white-light image of `aps_ifu_prepare` (each arm), field footprint, single-target patch | `file_header()` |
+| 3D detection (`aps_ifu_seg3d`), region plot, field extinction of ExGal | `file_header()` |
+| `aps_make_joint_cube` | writes the corrected grid |
+
+A header moved this way carries `APSWCSFX` and is never moved again; the white-light image and the segmentation
+map keep the card. Cubes written by APS carry `APSFSCAL` too and their flux is not scaled again. New code that
+takes a sky position from a cube or from an image built from one must use `cube_wcs()` or `file_header()`.
 `bin_error_factors()` uses the unchanged header, the grid on which CPS built the cube.
 
 ## 4. Header cards in IFU products

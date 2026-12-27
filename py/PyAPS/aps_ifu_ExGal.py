@@ -562,8 +562,9 @@ def ifu_ExGal_prepare(
     if extinction_kwargs['extinction_corr'] and \
             extinction_kwargs['extinction_ebv_fixed'] is None:
         from astropy.wcs import WCS as _WCS
+        from PyAPS.aps_cube_corrections import file_header as _file_header
         from PyAPS.aps_utils import get_sfd_ebv as _get_sfd_ebv
-        _wcs_h1 = _WCS(fits.getheader(infiles[0], 1))
+        _wcs_h1 = _WCS(_file_header(infiles[0], 1))
         _patch_ra, _patch_dec = _wcs_h1.wcs.crval[0], _wcs_h1.wcs.crval[1]
         extinction_kwargs['extinction_ebv_fixed'] = float(
             _get_sfd_ebv(_patch_ra, _patch_dec))

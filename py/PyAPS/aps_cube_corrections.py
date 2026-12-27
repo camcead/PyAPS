@@ -69,6 +69,8 @@ def cube_flux_scale(header, primary_header, mode=None):
 
     1.0 when the mode is not known to be a CPS cube, or the correction is switched off.
     """
+    if header.get("APSFSCAL") or (primary_header or {}).get("APSFSCAL"):
+        return 1.0      # the file was written by APS from spaxels that are already scaled
     instrument = ifu_mode(primary_header, mode)
     diameter = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get(instrument)
     if diameter is None or _switched_off("APS_CUBE_FLUX_SCALE") or _fixed_by_cps("flux", primary_header):
@@ -95,6 +97,12 @@ def corrected_header(header, primary_header, mode=None):
         out["CRPIX2"] = out["CRPIX2"] + dy
         out["APSWCSFX"] = (True, "CRPIX moved by APS for the CPS light offset")
     return out
+
+
+def file_header(path, ext, mode=None):
+    """The header of one extension of a cube or image file, with the position offset applied if it is a cube
+    that needs it. Use this (or ``cube_wcs``) wherever a sky position is taken from such a file."""
+    return corrected_header(fits.getheader(path, ext), fits.getheader(path, 0), mode)
 
 
 def cube_wcs(header, primary_header, mode=None):
