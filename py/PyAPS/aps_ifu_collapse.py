@@ -32,6 +32,7 @@ _CPS_COLLAPSE_EXT = 6   # only its WCS is used
 _SAMPLE_SPAXELS = 2000  # spaxels used for the median variance of each channel
 _CHUNK = 2048
 FULL_COVERAGE_FILL = 0.9   # footprint / filled footprint; below it the cube is a fibre lattice
+SIZE_BAND = (5500.0, 7000.0)  # A; image for isophotal sizes (mean flux per Angstrom)
 
 
 class WhiteImage(NamedTuple):
@@ -113,6 +114,16 @@ def collapse_spectra(arms, weighting: str = "common",
     return WhiteImage(image, error, coverage)
 
 
+def band_image(arms, band=SIZE_BAND, min_coverage: float = DEFAULT_MIN_COVERAGE):
+    """WhiteImage of one wavelength band (equal weight per Angstrom), or None when no arm covers it."""
+    cut = []
+    for wave, flux, ivar in arms:
+        inside = (np.asarray(wave) >= band[0]) & (np.asarray(wave) <= band[1])
+        if inside.sum() > 1:
+            cut.append((np.asarray(wave)[inside], flux[:, inside], ivar[:, inside]))
+    return collapse_spectra(cut, weighting="uniform", min_coverage=min_coverage) if cut else None
+
+
 def to_grid(values: np.ndarray, aps_ids: np.ndarray, shape: tuple[int, int], fill=np.nan) -> np.ndarray:
     """Per-spaxel values to an (ny, nx) image; IFU cubes number spaxels APS_ID = 1 + iy*nx + ix."""
     ny, nx = shape
@@ -172,7 +183,7 @@ def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:
 
 
 def write_white(white: WhiteImage, aps_ids, shape, header: fits.Header, outfile, maps_file,
-                weighting: str, min_coverage: float) -> None:
+                weighting: str, min_coverage: float, band: WhiteImage | None = None) -> None:
     hdr = header.copy()
     hdr["APSWHITE"] = ("APS", "white image built by APS from calibrated spectra")
     hdr["APSCOLW"] = (weighting, "wavelength weighting of the collapse")
@@ -183,6 +194,8 @@ def write_white(white: WhiteImage, aps_ids, shape, header: fits.Header, outfile,
             fits.ImageHDU(to_grid(white.error, aps_ids, shape).astype(np.float32), hdr, name="ERROR"),
             fits.ImageHDU(to_grid(white.coverage, aps_ids, shape, fill=0.0).astype(np.float32),
                           header, name="COVERAGE")]
+    if band is not None:
+        hdus.append(fits.ImageHDU(to_grid(band.image, aps_ids, shape).astype(np.float32), hdr, name="SIZEBAND"))
     fits.HDUList(hdus).writeto(maps_file, overwrite=True)
 
 
@@ -195,7 +208,8 @@ def build_white(infiles, headname, outpath, *, weighting: str = "common",
     white = collapse_spectra(arms, weighting=weighting, min_coverage=min_coverage)
     outfile = Path(outpath) / f"{headname}_white.fits"
     maps_file = Path(outpath) / f"{headname}_white_maps.fits"
-    write_white(white, aps_ids, shape, header, outfile, maps_file, weighting, min_coverage)
+    write_white(white, aps_ids, shape, header, outfile, maps_file, weighting, min_coverage,
+                band=band_image(arms, min_coverage=min_coverage))
     ranges = ", ".join(f"{w[0]:.0f}-{w[-1]:.0f}" for w, _f, _i in arms)
     print(f"APS white image: {len(arms)} arm(s) [{ranges}] A, weighting={weighting}, "
           f"{int(np.isfinite(white.image).sum())} of {shape[0] * shape[1]} pixels filled -> {outfile}")

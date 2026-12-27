@@ -20,4 +20,9 @@ SEP pass stays until the layered path has passed its test.
 SEP is called with plain convolution (`filter_type='conv'`): its matched filter assumes white noise, and
 noise on the fibre scale is correlated over several pixels.
 
-Tests: `tests/test_ifu_layered.py`, `tests/test_ifu_size.py` (synthetic images).
+**Noise images** (`aps_ifu_noise`): no per-exposure cubes exist, so each single exposure's object fibres are
+collapsed like the white image and placed on the cube grid with the fibre-to-spaxel overlap weights. One
+exposure minus the mean of the others removes what is on the sky; each difference image is scaled to the
+scatter of the white image where that has no source (this gridding is not the one of the cube).
+
+Tests: `tests/test_ifu_layered.py`, `tests/test_ifu_size.py`, `tests/test_ifu_noise.py` (synthetic data).
