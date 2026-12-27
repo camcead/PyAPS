@@ -242,6 +242,12 @@ Clight = 299792.458  # km/s
 ## set default value for error of badpixels/badspaxels
 large_error = aps_constants.large_error
 
+
+def target_noise(espec):
+    """Noise of one target from its error spectrum: the rms of the standard deviations (as the IFU route)."""
+    return np.sqrt(np.nanmean(np.asarray(espec, dtype=float) ** 2, axis=0))
+
+
 ##################################################################################################################
 
 def proc_mosExGaL(infiles, headname , params, classfile, outpath, config_dir, templates_dir, aps_ids=None, wlranges=None,
@@ -420,7 +426,7 @@ def proc_mosExGaL(infiles, headname , params, classfile, outpath, config_dir, te
 
         # here we only consider nonmask pixels for calculationg signal and noise and snr
         exgal_targ['signal'][ntgs]  = np.nanmean(targs[tgs_indx].spectra[0].flux[nomask_tgs],axis=0)
-        exgal_targ['noise'][ntgs]  = np.abs(np.nanmean(np.sqrt(espec_tgs[nomask_tgs]),axis=0))
+        exgal_targ['noise'][ntgs]  = target_noise(espec_tgs[nomask_tgs])
 
         if exgal_targ['noise'][ntgs] > 0.0:
             exgal_targ['snr'][ntgs] = exgal_targ['signal'][ntgs] / exgal_targ['noise'][ntgs]

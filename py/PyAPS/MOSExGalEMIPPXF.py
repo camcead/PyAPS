@@ -16,6 +16,7 @@ import sys
 import pickle
 import PyAPS
 from PyAPS import ExGalutil
+from PyAPS import aps_seed
 from PyAPS import MOSExGalPrepare as MOSExGalPrepare
 from PyAPS import ExGalPrepare
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class, apply_redshift_to_fwhm_corrected
@@ -2578,6 +2579,7 @@ def run_ppxf_emi_mos(templates, emi_template, emi_template_unbroadened, log_bin_
         emission_amplitudes_MC = np.zeros((nsims_actual, len(line_names)))
         emission_aon_MC = np.zeros((nsims_actual, len(line_names)))
 
+        aps_seed.seed_monte_carlo(log_bin_data, log_bin_error)   # same data, same errors
         for o in range(nsims_actual):
             try:
                 # Add noise to bestfit: same as PPXF stellar

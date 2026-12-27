@@ -7,6 +7,7 @@ import numpy
 import matplotlib.pyplot as plt
 from    astropy.io          import ascii
 from    astropy.io          import fits
+from    PyAPS               import aps_seed
 import warnings
 
 #===============================================================================
@@ -236,6 +237,7 @@ def lsindex(ll, flux_in, noise, z, lickfile, plot=0, sims=0, z_err=0):
     index_noise = numpy.zeros([num_ind,sims], dtype='D')
 
     if sims > 0:
+        aps_seed.seed_monte_carlo(flux_in, noise)   # same data, same errors
         # Create redshift and sigma errors
         dz = numpy.random.randn(sims)*z_err
 

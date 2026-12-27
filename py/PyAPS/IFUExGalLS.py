@@ -746,7 +746,8 @@ def runModule_LINESTRENGTH(LINE_STRENGTH, RESOLUTION, nthreads, configs, velscal
 
         idx_lam    = _pixel_index_range(idx_lamMin, idx_lamMax)
         oldspec  = np.array( hdu_emi[1].data.FLUX_CLEAN_EMI   )
-        oldespec = np.sqrt( np.array( hdu_Vor[1].data.ESPEC )[:,idx_lam] )
+        # ESPEC of the bin spectra is a standard deviation (not a variance): no square root
+        oldespec = np.array( hdu_Vor[1].data.ESPEC )[:,idx_lam]
 
         nbins    = oldspec.shape[0]
         ubins    = np.arange(0, nbins)
