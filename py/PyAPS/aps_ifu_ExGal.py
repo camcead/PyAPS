@@ -1393,7 +1393,7 @@ def _run_exgal_patch(task, inner, ctx):
                 figdir, patch_headname,
                 z, zerr, large_error,
                 debug=False, diag_plots=True,
-                tie_mode="optimised", save_all_plots=True,
+                tie_mode=configs.get("EMI_TIE_MODE", "optimised"), save_all_plots=True,
                 bin_to_bucket=bin_to_bucket, LSF_Data_by_bucket=LSF_Data_by_bucket)
 
         if ctx["LS"]:

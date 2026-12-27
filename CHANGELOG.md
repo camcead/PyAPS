@@ -42,6 +42,9 @@ All notable changes to PyAPS are documented here. The format follows
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
+### Added (IFU: the emission line tying is a setting, 2026-12-28)
+- `EMI_TIE_MODE` in the ExGal configurations of the LIFU and MIFU (`optimised`, as before, `aggressive` or `legacy`). No change of results with the shipped configurations. Tests: `tests/test_ifu_tie_mode.py`.
+
 ### Changed (IFU: Voronoi bins are built on the S/N with shared fibres, 2026-12-28)
 - **Why:** the binning counted neighbouring spaxels as independent, so bins reached a much lower real S/N than `TARGET_SNR` says.
 - **Now:** the binning divides by the shared-fibre factor and aims at `TARGET_SNR x TARGET_SNR_SCALE` (new setting, 0.375). Bin numbers over ten fields stay close to before; bins are smaller where the signal is high and larger where it is low. Gal binning (`VORONOI_GAL`) likewise.
