@@ -103,6 +103,8 @@ TABLE = "table"      # mp value: give the generator no CPU list (the new runner 
 def generate(runner_path, family, res, stack, grid, tmp, monkeypatch, mp=None, conf_extra=None, wmode="l2",
              **gen_kwargs):
     """Run the generator of ``family`` and return the SLURM facts: ``{'driver': [...], 'pragmas': {script: [...]}, 'mp_args': {...}}``."""
+    # never the DMS config of the pod the test runs on: module fixtures run before the autouse fixture of conftest
+    monkeypatch.setenv("PYAPS_DMS_CONFIG", "none")
     mod = load_runner(runner_path)
     tmp = Path(tmp)
     extra = dict(conf_extra or {})
