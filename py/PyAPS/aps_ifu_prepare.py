@@ -253,6 +253,20 @@ Usage for interactive debugging
 ########################################
 
 # Function to convert multidimensional column to CSV
+def _float_or_none(value):
+    return None if str(value).strip().upper() == "NONE" else float(value)
+
+
+def _record_seg3d_failure(path, message):
+    """the candidate file of a failed seg3d run: no rows, and the reason in its header (SEG3DERR)"""
+    table = aps_ifu_seg3d.candidates_to_table([], None)
+    table.meta["SEG3DERR"] = message.encode("ascii", "replace").decode()[:60]
+    try:
+        table.write(str(path), overwrite=True)
+    except Exception:
+        traceback.print_exc()
+
+
 def convert_to_csv(column):
     if isinstance(column[0], (list, np.ndarray)):
         return [','.join(map(str, arr)).replace('"', '') for arr in column]
@@ -1470,12 +1484,9 @@ def ifu_worker_prepare(
     tellurics=False,
     vacuum=False,
     seg3d=False,
-    # seg3d_lmin/lmax: LOWRES (LIFULR/MIFULR) blue+red combined native
-    # coverage, trimmed ~100A per edge -- see aps_ifu_seg3d.run_seg3d's
-    # docstring. HIGHRES surveys override via IFU_params JSON (real gap
-    # between HR arms, no overlap with this LOWRES-derived window).
-    seg3d_lmin=3700.0,
-    seg3d_lmax=9390.0,
+    # seg3d_lmin/lmax: clip of the searched range; None = the whole range of every arm, each on its own grid
+    seg3d_lmin=None,
+    seg3d_lmax=None,
     seg3d_threshold=6.0,
     seg3d_spatial_bin=4,
     seg3d_min_npix=3,
@@ -1739,6 +1750,7 @@ def ifu_worker_prepare(
     #     aps_ifu_seg3d.merge_into_patch_table's docstring for exactly
     #     what qualifies and how provenance is tracked.
     # ------------------------------------------------------------------
+    seg3d_error = None     # a failure of seg3d fails the step, after the patch files are written
     if seg3d:
         print("INFO: Running 3D matched-filter segmentation (seg3d)...")
         try:
@@ -1824,10 +1836,11 @@ def ifu_worker_prepare(
                 fig3d_fname = figdir / f"{headname}_seg3d_compare.pdf"
                 write_image(fig3d, str(fig3d_fname))
                 print(f"INFO: seg3d comparison figure written to {fig3d_fname}")
-        except Exception:
-            exc_type, exc_value, exc_traceback = sys.exc_info()
-            print(f"WARNING: seg3d failed, continuing without it: {exc_value}")
+        except Exception as exc:
+            seg3d_error = f"{type(exc).__name__}: {exc}"
+            print(f"ERROR: seg3d failed: {seg3d_error}")
             traceback.print_exc()
+            _record_seg3d_failure(Path(outpath) / f"{headname}_seg3d_candidates.fits", seg3d_error)
 
     # ------------------------------------------------------------------
     # 4. Classification (preparation mode only)
@@ -1964,6 +1977,8 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     # 8. Return
     # ------------------------------------------------------------------
+    if seg3d_error is not None:
+        raise RuntimeError(f"seg3d failed ({seg3d_error}); the patch files are written without it")
     return {
         "wp_table":       wp_table,
         "patch_file":     str(patch_file),
@@ -2030,8 +2045,8 @@ def ifu_runner(options=None):
             (("--seg2d_radii_factor",), dict(type=float, default=7.0)),
             (("--seg2d_max_targets",), dict(type=int, default=150)),
             (("--seg3d",), dict(type=str2bool, default=False)),
-            (("--seg3d_lmin",), dict(type=float, default=3700.0)),
-            (("--seg3d_lmax",), dict(type=float, default=9390.0)),
+            (("--seg3d_lmin",), dict(type=_float_or_none, default=None)),
+            (("--seg3d_lmax",), dict(type=_float_or_none, default=None)),
             (("--seg3d_threshold",), dict(type=float, default=6.0)),
             (("--seg3d_spatial_bin",), dict(type=int, default=4)),
             (("--seg3d_min_npix",), dict(type=int, default=3)),

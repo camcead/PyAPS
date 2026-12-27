@@ -12,6 +12,11 @@ All notable changes to PyAPS are documented here. The format follows
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
+### Changed (IFU 3D detection searches every arm on its own grid, 2026-12-28)
+- **Why:** the high-resolution settings searched 4800-6740 A, so the 3985-4680 A arm was never searched; wider limits put the empty gap into the continuum step, which failed, and the failure was only a warning.
+- **Now:** `run_seg3d` loads and searches each arm separately, over the arm's whole range from the file (`seg3d_lmin` / `seg3d_lmax` = `None`, the new default, or a number to clip). Candidates are combined; one line seen by both low-resolution arms is kept once. A failure of seg3d is recorded in the candidate file (`SEG3DERR`) and fails the preparation step after the patch files are written.
+- Low-resolution results change too: no joined grid, and the range is 3600-9490 A instead of 3700-9390 A. Tests: `tests/test_ifu_seg3d_arms.py`.
+
 ### Fixed (IFU 3D detection loads the measured ivar of each arm, 2026-12-27)
 - The `seg3d` cube load still rescaled the two arms' ivar to equal chi-square before joining them. It now keeps the measured ivars, as the Gal and ExGal loads do. Where the arms overlap, the joined flux is weighted by the measured noise.
 

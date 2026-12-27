@@ -361,8 +361,8 @@ values without needing to change the command line:
     "seg2d_radii_factor"     : "8.0",
     "seg3d"                  : "False",
     "seg3d_merge"            : "False",
-    "seg3d_lmin"             : "3700.0",
-    "seg3d_lmax"             : "9390.0",
+    "seg3d_lmin"             : "None",
+    "seg3d_lmax"             : "None",
     "seg3d_threshold"        : "6.0",
     "seg3d_spatial_bin"      : "4",
     "seg3d_continuum_method" : "pca",
@@ -479,8 +479,8 @@ python aps_ifu_prepare.py \
     --seg2d      True  \
     ... (all the usual Stage 1 arguments) \
     --seg3d                  True \
-    --seg3d_lmin              3700.0 \
-    --seg3d_lmax              9390.0 \
+    --seg3d_lmin              None \
+    --seg3d_lmax              None \
     --seg3d_threshold         6.0 \
     --seg3d_spatial_bin       4 \
     --seg3d_continuum_method  pca \
@@ -492,7 +492,7 @@ python aps_ifu_prepare.py \
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `--seg3d` | bool | `False` | Enable the 3D matched-filter detection pass. |
-| `--seg3d_lmin`, `--seg3d_lmax` | float | `3700.0`, `9390.0` | The wavelength range to search, in Angstrom — **replaces an earlier `--seg3d_arm` + `--seg3d_edge_trim_A` interface**. Not tied to a single arm: pass a range within one arm, or one that spans into/across several — `load_wavelength_range` (via APSOB) draws on whichever file(s) among `--infiles` actually cover it, generic over however many arms are present. There is no separate edge-trim setting any more; picking `lmin`/`lmax` with enough clearance from an arm's true edge (worse flat-fielding/wavelength-solution reliability there) is now entirely the caller's choice, the same way `--wlranges` already works elsewhere in this pipeline. **Defaults cover the LOWRES (LIFULR/MIFULR) blue+red combined native range** — measured directly from real L1 headers (blue 3600–5955.5Å, red 5820–9490.5Å, ~135Å of arm overlap), trimmed by the same ~100Å margin the old `edge_trim_A` used to apply automatically. **HIGHRES (LIFUHR/MIFUHR) surveys must NOT use this default** — HR's native coverage (blue 4695–5505Å, red 5930–6840Å) has a real *gap* between the two arms and does not overlap the LOWRES-derived default window at all; every HIGHRES entry in `configs/ExGal_configs/` already overrides `seg3d_lmin`/`seg3d_lmax` (`4800.0`/`6740.0`) via its own `IFU_params` JSON, so this only matters for a caller invoking `aps_ifu_prepare.py`/`run_seg3d` directly without going through the shipped HR config. |
+| `--seg3d_lmin`, `--seg3d_lmax` | float or `None` | `None`, `None` | Clip of the searched range in Angstrom. `None`: the whole range of every arm. Each arm is loaded and searched on its own wavelength grid, so the gap between the arms of a high-resolution setting is never filled, and every arm is searched (for example 3985-4680 A with its red arm). A line seen by both low-resolution arms in their overlap is one candidate. High-resolution results are a candidate list only: the purity of the automatic merge is not established there. |
 | `--seg3d_threshold` | float | `6.0` | Matched-filter SNR threshold for the primary candidate list. |
 | `--seg3d_spatial_bin` | int | `4` | Spatial rebinning factor before detection (`4` with native 0.5" pixels ≈ 2" bins). Mainly a speed lever (~16x fewer spaxels at the default, ~10x faster end to end) but also reduces the effect of correlated noise on an oversampled/drizzled cube. |
 | `--seg3d_sky_mask_min_A` | float | `None` | Mask everything redward of this wavelength (OH airglow forest) — relevant whenever `seg3d_lmax` reaches into the red arm, which the LOWRES **default now does** (unlike the previous BLUE-only default). **Not yet wired into any `IFU_params` JSON or `script_params_*.yaml`** (unlike every other `seg3d_*` parameter — see [Per-survey configuration via JSON](#per-survey-configuration-via-json)), and no empirical OH-forest cutoff has been measured for this pipeline the way `k_global`/`k_wave` are for the ivar calibration; `None` (no masking) is applied by default even though the default window now spans well into the red arm's airglow-affected region. Treat this as an open follow-up, not a validated default — pass an explicit value (e.g. `7500`) for any LOWRES field where red-arm OH residuals are a concern until it is measured and wired through like the other parameters. |
@@ -573,8 +573,12 @@ always catch cleanly by itself. Two changes address this:
   `IFU_params` JSON or `script_params_*.yaml` and has no empirically
   measured default — see its row in [seg3d parameters
   explained](#seg3d-parameters-explained). This matters more than it used
-  to now that the LOWRES default `seg3d_lmax` reaches well into the red
+  to now that the default range reaches well into the red
   arm's airglow-affected region (see below).
+
+#### Failure
+
+If seg3d fails, the preparation writes its patch files as usual, writes the candidate file with no rows and the reason in its header (`SEG3DERR`), and then ends with an error, so the step is seen to fail.
 
 #### Output
 
