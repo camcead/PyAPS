@@ -414,6 +414,26 @@ A FITS binary table with one row per detected source. Key columns:
 | `CLASS` | str array | Classification: `GALAXY`, `QSO`, `STAR`, `WD` |
 | `SUBCLASS` | str array | Redrock sub-classification |
 
+### Sky-subtraction quality flag
+
+A stacked cube has no sky fibres, so the preparation stage reads the single exposures named in its
+`PROV####` header cards and looks at their sky fibres (`aps_ifu_skyqc`). Per exposure and arm, in units of
+the typical single-pixel error: `level` (median sky-fibre flux) and `spread` (half the 16-84 % range), and
+`objneg` (fraction of object fibres with negative median flux).
+
+| State | Rule |
+|---|---|
+| `failed` | `level < -1`, or `spread > 2` with more than half of the object fibres negative (over-subtracted); or `level > 1` with `spread <= 2` (under-subtracted) |
+| `suspect` | `spread > 2` only: the sky fibres disagree, for instance because some fall on stars or nebulosity |
+| `ok` | neither |
+| `unknown` | no provenance, files missing, or fewer than 5 live sky fibres |
+
+The limits come from the sky fibres of 2026 observations: low-resolution exposures have a spread below
+1 in most cases and above 3 when something is wrong; a blank field has many negative object fibres with a small
+spread, so that fraction is not used alone. Over 2026: of 266 low-resolution observations 13 have a failed
+exposure and 5 are suspect; of 59 high-resolution ones none fails and 19 are suspect. The result is a flag only: a `SKYQC` line, a warning, and
+`<head>_skyqc.json`. Nothing is removed or changed.
+
 ### Optional: 3D Matched-Filter Emission-Line Detection (seg3d)
 
 `seg2d` collapses the cube to a single white-light image before running
@@ -748,6 +768,16 @@ immediately after this step, rather than duplicating that machinery here.
                                       # group_multiline_candidates's
                                       # docstring
 ```
+
+Both purity scans try S/N 6 (the detection threshold), 7, 8, 9, 10, 12, 15, 18, 21, 25, 30, 40 and 50, so that
+they reach well above the merge floors. A threshold whose measured purity (with enough candidates to
+trust) is below the target is not used: the next higher one that passes is taken, or nothing is merged.
+
+Candidates within 3″ of each other are merged once (the one of highest S/N), so that the lines of an
+extended object in neighbouring detection pixels do not become separate targets.
+
+The group purity scan counts groups with the same minimum number of lines as the merge
+(`seg3d_merge_group_min_lines`; 2 when the group path is off).
 
 Set `--seg3d_merge_group_min_lines None` to disable the multi-line path
 entirely and fall back to single-line-only merge behaviour.

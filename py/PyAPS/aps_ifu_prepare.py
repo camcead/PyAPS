@@ -42,7 +42,7 @@ from reproject import reproject_interp
 from scipy.interpolate import interp1d
 
 import PyAPS
-from PyAPS import aps_constants
+from PyAPS import aps_constants, aps_ifu_skyqc
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
@@ -1679,6 +1679,12 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     preparation_mode = (patch_file is None)
 
+    # Quality flag of the sky subtraction, from the sky fibres of the single exposures (a flag only).
+    try:
+        aps_ifu_skyqc.report(infiles, outpath, headname)
+    except Exception as err:
+        print("WARNING: sky quality check not run: %s: %s" % (type(err).__name__, err))
+
     if preparation_mode:
         print("INFO: PREPARATION MODE — generating patch files")
     else:
@@ -1759,6 +1765,7 @@ def ifu_worker_prepare(
                 ivar_calibration=seg3d_ivar_calibration,
                 min_npix=seg3d_min_npix,
                 group_radius_px=seg3d_group_radius_px,
+                group_min_lines=seg3d_merge_group_min_lines,
             )
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
             seg3d_out["table"].write(str(candidates_fname), overwrite=True)

@@ -6,6 +6,17 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (quality flag for a failed sky subtraction in IFU preparation, 2026-12-27)
+- The preparation stage reads the sky fibres of the single exposures behind each cube (`aps_ifu_skyqc`) and reports `ok`, `suspect` (sky fibres disagree) or `failed` (sky over- or under-subtracted): a `SKYQC` line, a warning and `<head>_skyqc.json`. A flag only; no data change. Tests: `tests/test_ifu_skyqc.py`.
+
+### Fixed (seg3d merge added one object many times, 2026-12-27)
+- Candidates were compared with the existing targets but not with each other. Of the candidates within 3 arcsec only the one of highest S/N is now merged. On candidate tables of earlier runs, 22-61 % of the targets merged at the floor of 15 were such repeats.
+
+### Fixed (seg3d purity scan could not ask for a threshold above the merge floor, 2026-12-27)
+- The scan grid ended at S/N 15, which is the merge floor of the shipped LIFU configs. It now reaches 50. A threshold where the purity is measured below `seg3d_merge_min_purity` is no longer used: the next higher passing one is taken, or nothing is merged. This can only raise thresholds or enable a merge above 15 on fields where nothing passed before.
+
+### Fixed (seg3d group purity scan ignored the configured minimum number of lines, 2026-12-27)
+- The scan counted groups of 2 lines while the merge asked for `seg3d_merge_group_min_lines` (3 in the shipped LIFU configs). It now uses the same number. Tests: `tests/test_seg3d_merge.py`.
 - Templates: PyAPS no longer looks for templates in the personal scratch area of a checkout. An installation that
   keeps them only there sets `PYAPS_TEMPLATES_DIR`.
 
