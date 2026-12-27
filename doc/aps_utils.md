@@ -245,7 +245,13 @@ If `join_arms=True` and two input files are provided, the blue and red spectra a
 
 1. Constructs a combined wavelength grid using `wave_interpol()`, which finds the overlap region and creates a merged grid with a step equal to the mean of both arm steps
 2. In the overlap region, computes an inverse-variance-weighted mean of the blue and red fluxes
-3. Checks for a bad overlap (where the median flux in the overlap region differs by more than `aps_constants.bad_overlap_epsilon` between arms — indicating a flux calibration jump). If detected, the overlap region is zeroed in IVAR
+3. Before averaging, compares the arms on the overlap pixels where both have data (`arm_overlap_state`). A
+   difference counts only if the median of (blue - red) is more than `bad_overlap_nsigma` (8) times its own
+   uncertainty, so noise never removes data. Then:
+   * relative difference up to `bad_overlap_epsilon` (0.2), or not significant: the arms are averaged;
+   * above 0.2 (a flux calibration step): they are not averaged, the overlap alone is zeroed in IVAR;
+   * above `bad_overlap_fault_epsilon` (0.5, a faulty arm): the overlap and, with `mask_bad_overlap`,
+     `bad_overlap_mask` (5800-6800 A) are zeroed in IVAR.
 4. Concatenates the non-overlapping blue section + overlap + non-overlapping red section
 5. Updates `fwhm` metadata using the joined-arms interpolator
 

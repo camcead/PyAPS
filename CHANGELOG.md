@@ -6,6 +6,12 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (arm joining no longer removes 5800-6800 A because of noise, 2026-12-27)
+- **Why:** `APSTARG.join_arms` compared the two arms' median flux in the overlap, over different wavelengths (their gap masks differ) and without any uncertainty, and with a relative difference above 0.2 zeroed the IVAR of 5800-6800 A. In faint spaxels and fibres the medians are noise: in two low-resolution LIFU cubes 97% and 75% of spaxels lost the H-alpha region, and most sky and faint fibres of the MOS files checked were flagged.
+- **Now** (`aps_utils.arm_overlap_state`): the arms are compared on common valid pixels and a difference must be significant (`bad_overlap_nsigma` = 8). A significant step above 0.2 drops only the overlap (the arms are not averaged); only above `bad_overlap_fault_epsilon` = 0.5 is 5800-6800 A dropped as well.
+- **Effect:** more usable pixels wherever arms are joined (IFU, and MOS ExGal with `join_arms_ExGal`); fits that used such spectra change.
+- Tests: `tests/test_arm_overlap.py`.
+
 ### Changed (`FLAG_FR` is a quality bitmask, 0 = no remark; opfmerge never chooses a failed grid; `*_ERR_CAL` NaN for bad FERRE errors, 2026-12-22; APS_FR_V 2.3)
 - **Why:** the old `FLAG_FR` (1 when CHISQ_TOT < 1 and SNR_FR > 5) mostly selected S/N 5-10, because the reduced chi2 grows with S/N, and it flagged none of the real problems. In 63 HR stacks (6196 rows, production line mask): a star with no valid pixel got FERRE's start point as its result (Teff 4750, logg 2.5, [M/H] -2, CHISQ_TOT 0); 32 rows had error -1000 (FERRE could not compute it); 139 had SNR_FR <= 0; about 1000 had a parameter at a limit of the grid that was chosen.
 - **`FLAG_FR` (FR_TABLE and, through `aps_L2merge`, the L2 STAR_TABLE; still 64-bit integer, 0 = no remark):** 1 fit failed: every grid failed or no pixel fitted (TEFF, LOGG, MH, ALPHA, MICRO, their `_ERR`, COVAR and CHISQ_TOT are NaN); 2 SNR_FR <= 0; 4 an error of a fitted parameter is not finite, <= 0 or larger than its range in the chosen grid (the `_ERR` value is kept); 8 / 16 / 32 / 64 / 128 TEFF / LOGG / MH / ALPHA / MICRO within 0.5 % of the chosen grid's range of one of its limits (FESWI v2's edge rule). The bit meanings are written as COMMENT cards to FR_TABLE. **The meaning is inverted compared with before (old 1 = good):** code that selects `FLAG_FR == 1` must change to `FLAG_FR == 0` (or a mask of the bits it cares about), and products with APS_FR_V < 2.3 keep the old meaning.

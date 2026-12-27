@@ -1221,6 +1221,39 @@ def gap_filler(lam, spec, badmask):
 
 
 ###########################################################################
+def arm_overlap_state(flux_b, ivar_b, flux_r, ivar_r, valid):
+    """Do two arms agree where they overlap?
+
+    All arrays are on the common overlap wavelength grid; `valid` marks the pixels where BOTH arms have data.
+    Returns "ok" (average them), "step" (significant difference above bad_overlap_epsilon: do not average,
+    drop the overlap) or "fault" (above bad_overlap_fault_epsilon: drop bad_overlap_mask too).
+    Noise alone must not give "step" or "fault": the difference has to exceed bad_overlap_nsigma times the
+    uncertainty of its median, taken from the larger of the scatter of the differences and the pipeline errors.
+    """
+    valid = np.asarray(valid, dtype=bool) & np.isfinite(flux_b) & np.isfinite(flux_r) & (ivar_b > 0) & (ivar_r > 0)
+    n = int(valid.sum())
+    if n < aps_constants.bad_overlap_min_pixels:
+        return "ok"
+
+    diff = flux_b[valid] - flux_r[valid]
+    med_diff = np.median(diff)
+    scatter = max(
+        1.4826 * np.median(np.abs(diff - med_diff)),
+        np.median(np.sqrt(1.0 / ivar_b[valid] + 1.0 / ivar_r[valid])),
+    )
+    uncertainty = 1.2533 * scatter / np.sqrt(n)
+    if not abs(med_diff) > aps_constants.bad_overlap_nsigma * uncertainty:
+        return "ok"
+
+    scale = max(abs(np.median(flux_b[valid])), abs(np.median(flux_r[valid])), 1e-30)
+    relative = abs(med_diff) / scale
+    if relative > aps_constants.bad_overlap_fault_epsilon:
+        return "fault"
+    if relative > aps_constants.bad_overlap_epsilon:
+        return "step"
+    return "ok"
+
+
 def wave_interpol(wavelist):
     """
     BASE ON the original code: wave_little_interpol from astropy.spectrum
@@ -2827,24 +2860,25 @@ class APSTARG(object):
                 ivar_BR_O = np.array([ivar_BO, ivar_RO])
 
                 # update on 9th of December 2024
-                # this is to address the issues with jump in the fluxes in the overlapped region
-                # Check for significant difference in median values
-                med_flux_BO= np.nanmedian(flux_BO)
-                med_flux_RO= np.nanmedian(flux_RO)
-                relative_diff = abs(med_flux_BO - med_flux_RO) / max(med_flux_BO, med_flux_RO, 1e-10)
+                # this is to address the issues with jump in the fluxes in the overlapped region.
+                # December 2026: the test compares the arms on common valid pixels and needs a significant
+                # difference, see arm_overlap_state (the old test on two medians fired on pure noise).
+                valid_BO = np.interp(wave_O, waveBO, (ivarBO > 0).astype(float)) > 0.999
+                valid_RO = np.interp(wave_O, waveRO, (ivarRO > 0).astype(float)) > 0.999
+                overlap_state = arm_overlap_state(
+                    flux_BO, ivar_BO, flux_RO, ivar_RO, valid_BO & valid_RO)
 
-                if relative_diff > aps_constants.bad_overlap_epsilon:
-                    # Significant difference detected
+                if overlap_state != "ok":
+                    # the arms must not be averaged: drop the overlap
                     flux_O = wave_O * 0.0
                     ivar_O = wave_O * 0.0
-                    bad_overlap = True
-                    # in order to avoid zero weights, we replace 0 with a very small non-zero value
                 else:
                     # in order to avoid zero weights, we replace 0 with a very small non-zero value
                     ivar_BR_O[ivar_BR_O ==0] = 1.0 / (aps_constants.large_error**2)
                     flux_O = np.average(flux_BR_O, axis=0, weights=ivar_BR_O)
                     ivar_O = np.sum(ivar_BR_O, axis=0)
-                    bad_overlap = False
+                # only a faulty arm also drops the wider region (bad_overlap_mask, below)
+                bad_overlap = overlap_state == "fault"
 
             ## Check if two arms have overlap or not (NO CASE)
             if not np.all(maxs_w[:-1] > mins_w[1:]):
@@ -3490,7 +3524,7 @@ class APSOB:
     21- crr [Optional, default value: False]. If set, the code try to deal with cosmic rays using median filter. It will not modify the flux but replace the ivar for CR pixel with zero.
     All these values are available in the meta of the APSOB target.
 
-    22- mask_bad_overlap [Optional, default value: True]. If set, the code will mask the overlapped region between two arms, if the median flux in the overlapped region is significantly different.
+    22- mask_bad_overlap [Optional, default value: True]. If set, the code will mask the overlapped region between two arms, if one arm is faulty there (significant difference above bad_overlap_fault_epsilon; see arm_overlap_state).
 
     OUTPUTS:
 

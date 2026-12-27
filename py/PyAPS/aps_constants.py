@@ -156,7 +156,16 @@ gap_bands = {
 ###AA update Dec 2025: added [7160,7340]
 tellurics = [[8130.0,8350.0],[7160,7340],[6850.0,7000.0],[8940.0,9545.0]]
 
-## Define the default bad overlap epsilon
+## Arm overlap test of APSTARG.join_arms (aps_utils.arm_overlap_state).
+## The two arms are compared on the wavelengths where BOTH have data. A difference counts only if it is
+## significant: |median(blue - red)| above bad_overlap_nsigma times its own uncertainty. Resampled pixels are
+## correlated, so for pure noise this statistic is about 2.5 to 3 times a Gaussian sigma.
+bad_overlap_nsigma = 8.0
+## relative difference above which the two arms are not averaged: the overlap alone is dropped
 bad_overlap_epsilon = 0.2
+## relative difference above which one arm is taken to be faulty: bad_overlap_mask is dropped as well
+bad_overlap_fault_epsilon = 0.5
+## fewer common pixels than this: no judgement, the arms are averaged
+bad_overlap_min_pixels = 20
 ## Define the default bad overlap mask region in wavelenght
 bad_overlap_mask = [5800.0,6800.0]
