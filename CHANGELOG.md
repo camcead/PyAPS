@@ -17,6 +17,8 @@ All notable changes to PyAPS are documented here. The format follows
 
 ### Fixed (seg3d group purity scan ignored the configured minimum number of lines, 2026-12-27)
 - The scan counted groups of 2 lines while the merge asked for `seg3d_merge_group_min_lines` (3 in the shipped LIFU configs). It now uses the same number. Tests: `tests/test_seg3d_merge.py`.
+- Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
+  summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
 ### Fixed (arm joining no longer removes 5800-6800 A because of noise, 2026-12-27)
 - **Why:** `APSTARG.join_arms` compared the two arms' median flux in the overlap, over different wavelengths (their gap masks differ) and without any uncertainty, and with a relative difference above 0.2 zeroed the IVAR of 5800-6800 A. In faint spaxels and fibres the medians are noise: in two low-resolution LIFU cubes 97% and 75% of spaxels lost the H-alpha region, and most sky and faint fibres of the MOS files checked were flagged.
