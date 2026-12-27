@@ -29,19 +29,22 @@ def _fibres(offset, seed, noise=1.0):
     return ra, dec, source + noise * np.random.default_rng(seed).standard_normal(x.size)
 
 
-def test_differences_cancel_the_source_and_keep_the_noise():
+def test_signed_images_cancel_the_source_and_cover_the_cube_area():
     hdr = _header()
     offsets = [(0.0, 0.0), (1.3, 0.7), (-0.8, 1.2)]
-    gridded = [N.grid_fibres(*_fibres(o, i), hdr, SHAPE) for i, o in enumerate(offsets)]
-    assert 0.5 < np.isfinite(gridded[0]).mean() < 1.0 and gridded[0].shape == SHAPE   # one exposure has gaps
-    images = N.difference_images(gridded)
-    assert len(images) == 3
+    exposures = [_fibres(o, i) for i, o in enumerate(offsets)]
     yy, xx = np.indices(SHAPE)
+    reference = 5.0 * np.exp(-(((xx - 29.5) * 0.5) ** 2 + ((yy - 29.5) * 0.5) ** 2) / (2 * 8.0 ** 2))
+    stack = N.grid_fibres(*[np.concatenate(v) for v in zip(*exposures)], hdr, SHAPE)
+    images = N.signed_images(exposures, reference, hdr, SHAPE)
+    assert len(images) == 3
     centre = np.hypot(xx - 30, yy - 30) < 10
     for image in images:
-        assert abs(np.nanmedian(image[centre])) < 1.0          # the source (5 at the centre) is gone
-        assert 0.6 < np.nanstd(image) < 2.0
-    assert len(N.difference_images(gridded[:2])) == 1 and N.difference_images(gridded[:1]) == []
+        assert np.array_equal(np.isfinite(image), np.isfinite(stack))       # the area of the cube
+        assert abs(np.nanmedian(image[centre])) < 1.0                       # the source (5 at the centre) is gone
+        assert 0.3 < np.nanstd(image) < 1.5
+    assert [p.tolist() for p in N.sign_patterns(2)] == [[-1.0, 1.0]] and N.sign_patterns(1) == []
+    assert all((p < 0).sum() == 2 for p in N.sign_patterns(4))
 
 
 def test_noise_images_are_scaled_to_the_white_image():

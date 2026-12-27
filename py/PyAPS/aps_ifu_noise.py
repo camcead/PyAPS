@@ -1,9 +1,11 @@
-"""Noise-only images of an IFU field, from the differences of its single exposures.
+"""Noise-only images of an IFU field, from its single exposures.
 
-No per-exposure cubes exist, so each exposure's fibres are collapsed like the white image and placed on the
-cube grid with the fibre-to-spaxel overlap weights of aps_ifu_spaxel_contrib. One exposure minus the mean of
-the others cancels what is on the sky and keeps the noise. This gridding is not the one CPS uses, so each
-noise image is scaled to the scatter of the white image where that has no source.
+No per-exposure cubes exist, so the object fibres of the single exposures are placed on the cube grid with the
+fibre-to-spaxel overlap weights of aps_ifu_spaxel_contrib, all together as in the cube, half of the exposures
+with a minus sign. Before that the white image at its own position is taken off every fibre, so that what is on
+the sky does not come through where the signs do not balance. The result covers the same area as the cube. The
+gridding is not the one CPS uses, so each noise image is scaled to the scatter of the white image where that has
+no source.
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ from collections import OrderedDict
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
+from scipy import ndimage
 
 from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_spaxel_contrib
 
@@ -51,22 +54,36 @@ def grid_fibres(ra, dec, value, header: fits.Header, shape) -> np.ndarray:
     return np.where(covered, out, np.nan).reshape(ny, nx)
 
 
-def difference_images(exposures) -> list[np.ndarray]:
-    """For gridded exposure images (same shape): each exposure minus the mean of the others, where both exist.
-    Two exposures give one image."""
-    stack = np.array(exposures, dtype=np.float64)
-    n = len(stack)
+def sign_patterns(n: int) -> list[np.ndarray]:
+    """Signs of n exposures with half of them (rounded down) negative: each pattern a different choice.
+    Two exposures give one pattern, one exposure none."""
     if n < 2:
         return []
+    half = n // 2
     out = []
-    for k in range(n if n > 2 else 1):
-        rest = np.delete(stack, k, axis=0)
-        have = np.isfinite(rest)
-        count = have.sum(axis=0)
-        mean = np.divide(np.where(have, rest, 0.0).sum(axis=0), count, out=np.full(count.shape, np.nan),
-                         where=count > 0)
-        out.append(stack[k] - mean)
+    for k in range(1 if n == 2 else n):
+        signs = np.ones(n)
+        signs[[(k + i) % n for i in range(half)]] = -1.0
+        out.append(signs)
     return out
+
+
+def signed_images(exposures, reference: np.ndarray, header: fits.Header, shape) -> list[np.ndarray]:
+    """Noise images from [(ra, dec, value)] per exposure; `reference` is the white image on the grid (its value at
+    a fibre's position is taken off that fibre; NaN there counts as 0)."""
+    patterns = sign_patterns(len(exposures))
+    if not patterns:
+        return []
+    wcs = WCS(header).celestial
+    pixel = float(np.sqrt(abs(np.linalg.det(wcs.pixel_scale_matrix))))  # degrees
+    smooth = aps_ifu_layered.smooth_image(reference, 0.5 / 3600.0 / pixel)
+    ra, dec, rest, which = [], [], [], []
+    for k, (r, d, value) in enumerate(exposures):
+        x, y = wcs.world_to_pixel_values(r, d)
+        at = ndimage.map_coordinates(smooth, [y, x], order=1, mode="constant", cval=0.0)
+        ra.append(r); dec.append(d); rest.append(value - at); which.append(np.full(len(value), k))
+    ra, dec, rest, which = (np.concatenate(v) for v in (ra, dec, rest, which))
+    return [grid_fibres(ra, dec, signs[which] * rest, header, shape) for signs in patterns]
 
 
 def scale_to(noise_images, white: np.ndarray, mask: np.ndarray | None = None) -> list[np.ndarray]:
@@ -88,12 +105,12 @@ def scale_to(noise_images, white: np.ndarray, mask: np.ndarray | None = None) ->
     return out
 
 
-def field_noise_images(stack_files, header: fits.Header, shape, **apsob_flags) -> list[np.ndarray]:
-    """Unscaled difference images of one field; [] when it has fewer than two usable exposures."""
-    gridded = []
+def field_noise_images(stack_files, reference: np.ndarray, header: fits.Header, **apsob_flags) -> list[np.ndarray]:
+    """Unscaled noise images of one field; [] when it has fewer than two usable exposures."""
+    exposures = []
     for files in exposure_groups(stack_files):
         try:
-            gridded.append(grid_fibres(*exposure_fibres(files, **apsob_flags), header, shape))
+            exposures.append(exposure_fibres(files, **apsob_flags))
         except Exception as err:
             print("WARNING: noise image: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
-    return difference_images(gridded)
+    return signed_images(exposures, reference, header, reference.shape)

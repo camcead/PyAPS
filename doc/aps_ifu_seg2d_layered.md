@@ -31,9 +31,10 @@ For a large object the patch-table axes are the isophotal diameter. Note that th
 SEP is called with plain convolution (`filter_type='conv'`): its matched filter assumes white noise, and
 noise on the fibre scale is correlated over several pixels.
 
-**Noise images** (`aps_ifu_noise`): no per-exposure cubes exist, so each single exposure's object fibres are
-collapsed like the white image and placed on the cube grid with the fibre-to-spaxel overlap weights. One
-exposure minus the mean of the others removes what is on the sky; each difference image is scaled to the
+**Noise images** (`aps_ifu_noise`): no per-exposure cubes exist, so the object fibres of the single exposures
+are collapsed like the white image and placed on the cube grid with the fibre-to-spaxel overlap weights, all
+together, half of the exposures with a minus sign, after the white image at its own position is taken off each
+fibre. A noise image so covers the same area as the cube. Each is scaled to the
 scatter of the white image (large objects removed) outside every detection (large objects included). A detection must cover at least one resolution element
 (the disc of the image FWHM). Where less than a quarter of the field is free of sources (a galaxy fills it), the
 noise images cannot be judged: the threshold is then 4 noise units, the value that gave 0.5 false detections per

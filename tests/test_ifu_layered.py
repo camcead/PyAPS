@@ -112,6 +112,10 @@ def test_threshold_gives_the_stated_false_rate():
                            thresholds=(result["thresh"],))
     assert fresh[0] <= 2.0
     assert L.calibrate_threshold([], MINAREA, 0.5)["thresh"] is None
+    # an image that still holds sources is counted on the inverted side only
+    with_star = noise[0] + _star((200, 200), 100, 100, 20.0)
+    one_side = L.false_counts([with_star], MINAREA, NOISE, thresholds=(5.0,), signs=(-1.0,))
+    assert one_side[0] == 0 and L.false_counts([with_star], MINAREA, NOISE, thresholds=(5.0,))[0] >= 0.5
 
 
 def _write_field(tmp_path, image):

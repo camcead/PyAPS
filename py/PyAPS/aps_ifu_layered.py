@@ -213,8 +213,10 @@ def detect(white: np.ndarray, band: np.ndarray, pixscale: float, psf_fwhm: float
                 sky=sky)
 
 
-def false_counts(noise_images, minarea: float, rms: float, thresholds=THRESHOLD_GRID, mask=None) -> np.ndarray:
-    """Mean number of detections per full field on noise-only images, both signs, for each threshold.
+def false_counts(noise_images, minarea: float, rms: float, thresholds=THRESHOLD_GRID, mask=None,
+                 signs=(1.0, -1.0)) -> np.ndarray:
+    """Mean number of detections per full field on noise-only images, for each threshold. Both signs are counted;
+    for an image that still holds the sources (the sign-inverted fallback) give signs=(-1.0,).
 
     Pixels in `mask` (sources) and without data are not searched, and the count is scaled up to the area of the
     field with data."""
@@ -227,7 +229,7 @@ def false_counts(noise_images, minarea: float, rms: float, thresholds=THRESHOLD_
             continue
         scale = have.sum() / use.sum()
         level = float(np.median(image[use]))
-        for sign in (1.0, -1.0):
+        for sign in signs:
             data = np.where(use, sign * (image - level), 0.0)
             for i, t in enumerate(thresholds):
                 counts[i] += scale * len(_extract(data, float(t), minarea, err=rms, mask=~use,
@@ -237,7 +239,7 @@ def false_counts(noise_images, minarea: float, rms: float, thresholds=THRESHOLD_
 
 
 def calibrate_threshold(noise_images, minarea: float, false_rate: float, rms: float | None = None, mask=None,
-                        thresholds=THRESHOLD_GRID) -> dict:
+                        thresholds=THRESHOLD_GRID, signs=(1.0, -1.0)) -> dict:
     """The lowest threshold from which on no threshold gives more than `false_rate` false detections per field.
 
     Returns dict(thresh, rms, counts). thresh is None when there is no noise image or no threshold of the grid
@@ -247,7 +249,7 @@ def calibrate_threshold(noise_images, minarea: float, false_rate: float, rms: fl
         return dict(thresh=None, rms=rms, counts=[])
     if rms is None:
         rms = float(np.median([noise_rms(im, mask) for im in noise_images]))
-    counts = false_counts(noise_images, minarea, rms, thresholds, mask)
+    counts = false_counts(noise_images, minarea, rms, thresholds, mask, signs)
     chosen = None
     for t, c in zip(thresholds[::-1], counts[::-1]):
         if not c <= false_rate:
@@ -299,12 +301,13 @@ def field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_
                     noise_images=[], mask=mask)
     images, source = [], "exposure differences"
     if infiles:
-        images = aps_ifu_noise.field_noise_images(infiles, header, white.shape, **(apsob_flags or {}))
+        images = aps_ifu_noise.field_noise_images(infiles, white, header, **(apsob_flags or {}))
         images = aps_ifu_noise.scale_to(images, reference, mask)
     if not images:
-        # fewer than two usable exposures: the image itself (large objects removed), sources masked, both signs
+        # fewer than two usable exposures: the image itself (large objects removed), sources masked, inverted
         images, source = [reference], "inverted image"
-    result = calibrate_threshold(images, minarea, false_rate, mask=mask)
+    result = calibrate_threshold(images, minarea, false_rate, mask=mask,
+                                 signs=(-1.0,) if source == "inverted image" else (1.0, -1.0))
     result.update(noise_source=source, noise_images=images, mask=mask)
     return result
 
