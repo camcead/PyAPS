@@ -66,6 +66,7 @@ from PyAPS import ExGalPrepare as ExGalPrepare
 from PyAPS import ExGalutil
 from PyAPS.apsPlot.export import write_image
 from PyAPS.apsPlot.region_plot import plot_region
+from PyAPS import aps_cube_corrections
 from PyAPS.apsPlot.source_detection import build_figure as _build_source_detection_figure
 from PyAPS.apsPlot.source_detection_3d import build_figure as _build_source_detection_3d_figure
 from PyAPS import aps_ifu_deblend
@@ -681,8 +682,7 @@ class ifu_seg2d ():
 
     def wcs_info(self, frame = 'fk5'):
         wcs_param={}
-        hdu = fits.open(self.infiles[0])[self.__collapse_extnum]
-        icrs_wcs = WCS(hdu.header)
+        icrs_wcs = WCS(aps_cube_corrections.file_header(self.infiles[0], self.__collapse_extnum))
 
         # We only accept ICRS frame.
         assert icrs_wcs.wcs.radesys.lower().replace(" ", "") == 'icrs'
@@ -756,6 +756,7 @@ class ifu_seg2d ():
         assert len(self.collapse_fits) > 0, 'No input fits file to create white-ligth image'
         # We take the first image in the ps1_fits list as reference
         hdu_ref = fits.open(self.collapse_fits[0])[extnum]
+        hdu_ref.header = aps_cube_corrections.file_header(self.collapse_fits[0], extnum)
         data_ref = hdu_ref.data
         data_ref[data_ref == 0] = np.nan # or use np.nan
         final_image_list = [data_ref]
@@ -763,6 +764,7 @@ class ifu_seg2d ():
         for file_id, collapse_file in enumerate(self.collapse_fits[1:]):
 
             hdu_top = fits.open(collapse_file)[extnum]
+            hdu_top.header = aps_cube_corrections.file_header(collapse_file, extnum)
             data_top = hdu_top.data
             data_top[data_top == 0] = np.nan
 
@@ -1111,6 +1113,8 @@ class ifu_seg2d ():
 
             segments_fits = Path(self.outpath).joinpath(self.headname+'_segments'+'.fits')
             segments_hdu = fits.PrimaryHDU(self.segmap, header = self.extc_wcs.to_header())
+            if fits.getheader(self.whiteimage).get('APSWCSFX'):
+                segments_hdu.header['APSWCSFX'] = (True, 'CRPIX moved by APS for the CPS light offset')
             segments_hdu.writeto(segments_fits, overwrite=True, checksum=True)
             self.segments_fname = segments_fits
         except:
@@ -1168,8 +1172,7 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     """
     _COLLAPSE_EXT = 6
 
-    hdu   = fits.open(infiles[0])[_COLLAPSE_EXT]
-    wcs   = WCS(hdu.header)
+    wcs   = WCS(aps_cube_corrections.file_header(infiles[0], _COLLAPSE_EXT))
 
     assert wcs.wcs.radesys.lower().strip() == 'icrs', \
         "Expected ICRS coordinate system in collapsed extension WCS"

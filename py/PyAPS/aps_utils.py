@@ -39,6 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from astropy.table import Column, Table, join
 from scipy import sparse
 
+from PyAPS import aps_cube_corrections
 import PyAPS
 from PyAPS import aps_constants
 from PyAPS.aps_fwhm import run_fwhm_analysis
@@ -2385,7 +2386,8 @@ def gen_targlist(
                 "There is at least one <None> keyword in the h1 header [problematic empty line(s)]"
             )
 
-        wcs_h1 = wcs.WCS(h1)
+        # CPS places the light about one pixel from where the cube WCS says (aps_cube_corrections)
+        wcs_h1 = aps_cube_corrections.cube_wcs(h1, h_primary, mode)
         cube_shape = wcs_h1.pixel_shape  # [xpix, ypix, zpix]
         xaxis = np.arange(cube_shape[0])
         yaxis = np.arange(cube_shape[1])
@@ -3686,6 +3688,9 @@ class APSOB:
             # (3D) map is used instead.
         extinction_mapdir = None,  # directory with SFD_dust_4096_{ngp,sgp}.fits;
             # default resolves via get_sfd_ebv() (PyAPS_data/DUST or $DUST_DIR)
+        cube_flux_scale = True,  # IFU cubes only: scale spaxels from flux per
+            # fibre area (what CPS stores) to flux per spaxel, so sums of
+            # spaxels are fluxes -- see aps_cube_corrections
         extinction_ebv_fixed = None,  # if set (a single float E(B-V) in
             # mag), applied to EVERY target/spaxel instead of the
             # automatic per-target get_sfd_ebv() sky-position lookup --
@@ -3790,6 +3795,8 @@ class APSOB:
         self._extinction_ebv_scale = extinction_ebv_scale
         self._extinction_mapdir = extinction_mapdir
         self._extinction_ebv_fixed = extinction_ebv_fixed
+        self._cube_flux_scale = bool(cube_flux_scale) if cube_flux_scale is not None else True
+        self._cube_flux_factor = dict()  # arm index -> factor applied
         # Validate and set configdir
         try:
             self.configdir = validate_and_set_configdir(configdir, verbose=True)
@@ -4949,7 +4956,8 @@ class APSOB:
                 iv = getdata(infname, 4)
             sens = self._load_sensitivity(infname, infc)
 
-            wcs_h1 = wcs.WCS(getheader(infname, 1))
+            cube_header = getheader(infname, 1)
+            wcs_h1 = aps_cube_corrections.cube_wcs(cube_header, getheader(infname, 0), mode)
             cube_shape = list(wcs_h1.pixel_shape)
 
             fl = np.reshape(fl, [cube_shape[2], cube_shape[1] * cube_shape[0]])
@@ -5111,6 +5119,17 @@ class APSOB:
                 print(f"[ARM {infc}] WARNING: extinction_corr requested but "
                       f"{radec_source} sky-position count ({targra.shape[0]}) != "
                       f"spaxel count ({fl.shape[0]}) -- skipped for this arm")
+
+        # 7c. CPS cube spaxels hold flux per fibre area: make them flux per spaxel, so that sums of
+        # spaxels (patches, spatial and Voronoi bins) are fluxes on the sky (aps_cube_corrections)
+        if mode in aps_cube_corrections.CUBE_MODES and self._cube_flux_scale:
+            scale = aps_cube_corrections.cube_flux_scale(cube_header, getheader(infname, 0), mode)
+            if scale != 1.0:
+                fl *= scale
+                iv /= scale
+                iv /= scale
+                self._cube_flux_factor[infc] = scale
+                print(f"[ARM {infc}] Cube spaxels scaled to flux per spaxel: x {scale:.6f} (1/{1.0 / scale:.2f})")
 
         # ========================================================================
         # NEW STEP 8: DOF-BASED IVAR NORMALIZATION (DO THIS FIRST!)
@@ -5523,6 +5542,10 @@ class APSOB:
             template["GAP_FILL"] = 1 if gap_fill_applied else 0
             template["SENS_CORR"] = 1 if sens_applied else 0
             template["OFFSET_APPLIED"] = 1 if offset_applied else 0
+            # IFU cubes only: the factor applied to the spaxel flux (step 7c), 1.0 if none
+            if self._mode in aps_cube_corrections.CUBE_MODES:
+                template["CUBE_FLUX_SCALE"] = float(self._cube_flux_factor.get(infc, 1.0))
+                template["CUBE_FLUX_SCALE_datatype"] = "float"
 
             ivar_normalized = result.get('ivar_normalized', False)
             template["IVAR_NORMALIZED"] = 1 if ivar_normalized else 0
@@ -5639,6 +5662,10 @@ class APSOB:
 
     def data(self):
         return self._targetlist
+
+    def cube_flux_factor(self):
+        """factor applied to the spaxels of each arm of an IFU cube (empty: none applied)"""
+        return dict(self._cube_flux_factor)
 
     def id(self):
         return ensure_dtype(self._aps_ids, dtype=np.int32,  return_scalar=False)

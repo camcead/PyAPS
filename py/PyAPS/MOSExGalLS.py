@@ -916,7 +916,8 @@ def runModule_LINESTRENGTH(LINE_STRENGTH, RESOLUTION, nthreads, configs, velscal
     hdu_spec  = fits.open(outdir+rootname+'_emippxf_spec_BIN.fits')
 
     oldspec  = np.array( hdu_spec[1].data.FLUX_CLEAN_EMI)
-    oldespec = np.sqrt( hdu_spec[1].data.ERROR_EMI)
+    # ERROR_EMI is a standard deviation (not a variance): no square root
+    oldespec = np.array( hdu_spec[1].data.ERROR_EMI)
     logLAM     = np.array( hdu_spec[1].data.LOGLAM_EMI)
 
     nbins    = oldspec.shape[0]

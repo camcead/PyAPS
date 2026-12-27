@@ -89,6 +89,7 @@ from astropy.table import Table, hstack, vstack
 from scipy import ndimage
 
 from PyAPS.aps_utils import APSOB
+from PyAPS import aps_cube_corrections
 
 FWHM_SIGMA = 2.3548200450309493  # 2*sqrt(2*ln2)
 
@@ -237,7 +238,8 @@ def load_wavelength_range(infiles: list[str], lmin: float, lmax: float, *,
           f"safe_mask_gaps={safe_mask_gaps})")
 
     ref_file = used_infiles[0]
-    ref_header = fits.getheader(ref_file, 1)
+    # the grid APSOB used: candidates get their RA/Dec from this header
+    ref_header = aps_cube_corrections.file_header(ref_file, 1)
     nx, ny = WCS(ref_header).pixel_shape[:2]  # FITS axis order: [NAXIS1, NAXIS2, NAXIS3]
 
     wave = np.asarray(targs.wavelist()[0], dtype=np.float64)

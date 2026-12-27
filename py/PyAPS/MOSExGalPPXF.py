@@ -21,6 +21,7 @@ from PyAPS import ExGalPrepare
 from PyAPS import MOSExGalPrepare    as MOSExGalPrepare
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class, apply_redshift_to_fwhm_corrected
 from PyAPS import aps_constants
+from PyAPS import aps_seed
 from PyAPS.apsPlot.ppxf import make_ppxf_plot
 APSVERS = PyAPS.__version__
 
@@ -385,6 +386,7 @@ def run_ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels
         sol_MC = np.full((nsims, nmoments), np.nan)
         mc_results = np.full(nmoments, np.nan)
 
+        aps_seed.seed_monte_carlo(log_bin_data, log_bin_error)   # same data, same errors
         for o in range(nsims):
             noise = np.random.normal(0, 1, len(log_bin_data))
             stddev = np.std(log_bin_data[goodpixels] - pp.bestfit[goodpixels])

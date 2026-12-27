@@ -17,6 +17,7 @@ from .export import write_image
 from .wcs_image import add_wcs_image, add_circle_outline
 from plotly.subplots import make_subplots
 from . import style
+from PyAPS import aps_cube_corrections
 
 
 def _sky_circle_to_pixel(wcs, ra_deg, dec_deg, radius_arcsec):
@@ -49,7 +50,7 @@ def build_figure(infile, headname, ext=1, area=None, mask_areas=None):
     plotly.graph_objects.Figure
     """
     hdu = fits.open(infile)[ext]
-    wcs = WCS(hdu.header)
+    wcs = WCS(aps_cube_corrections.file_header(infile, ext))
     data = np.asarray(hdu.data, dtype=np.float64)
 
     fig = make_subplots(rows=1, cols=1)

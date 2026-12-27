@@ -23,6 +23,7 @@ from matplotlib.patches import Rectangle
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from scipy.spatial import Voronoi, voronoi_plot_2d
 
+from PyAPS import aps_cube_corrections
 from PyAPS.apsPlot.exgal_prepare import (
     plot_all,
     plot_preparation_summary,
@@ -244,6 +245,63 @@ def note_reddening_unused(configs):
               f"retired, not a bug -- see doc/aps_rr.md.")
 
 
+def cube_cards(infiles, flux_factor):
+    """Header cards that say what APS did to the cube spaxels of an IFU run (see aps_cube_corrections).
+
+    infiles : the L1 cubes of the run; flux_factor : APSOB.cube_flux_factor()
+    """
+    header = fits.getheader(infiles[0], 1)
+    primary = fits.getheader(infiles[0], 0)
+    dx, dy = aps_cube_corrections.wcs_offset(header, primary)
+    scale = list(flux_factor.values())[0] if flux_factor else 1.0
+    return {
+        "APSFSCAL": (float(scale), "APS: factor applied to cube spaxel flux"),
+        "APSWCSDX": (float(dx), "APS: pixels added to cube CRPIX1"),
+        "APSWCSDY": (float(dy), "APS: pixels added to cube CRPIX2"),
+    }
+
+
+def write_cube_header(header, configs):
+    """Add the cards of cube_cards()/bin_error_correction() to a FITS header (IFU runs only)."""
+    for key, card in (configs or {}).get("CUBE_CARDS", {}).items():
+        header[key] = card
+
+
+def bin_error_correction(infiles, aps_id_to_bin, configs, headname, outpath):
+    """Errors of bins of cube spaxels allowing for the fibres the spaxels share.
+
+    Returns {bin id: eta}, the factor to multiply the quadrature-sum error of each bin with, and puts SNRBIN of
+    the table written by define_voronoi_bins on the same footing. ``APS_BIN_COVARIANCE=0`` switches it off.
+    The bins themselves are not changed: the Voronoi target still refers to the quadrature-sum noise.
+    """
+    cards = configs.setdefault("CUBE_CARDS", {})
+    if os.environ.get("APS_BIN_COVARIANCE", "").strip().lower() in ("0", "false", "off", "no"):
+        cards["APSBERR"] = ("off", "APS: bin errors ignore shared fibres")
+        return {}
+    members = {}
+    for aps_id, bin_id in aps_id_to_bin.items():
+        if bin_id >= 0:
+            members.setdefault(int(bin_id), []).append(int(aps_id) - 1)
+    ids = sorted(members)
+    if not ids:
+        return {}
+    eta, method = aps_cube_corrections.bin_error_factors(infiles[0], [np.array(members[i]) for i in ids])
+    factors = dict(zip(ids, eta.tolist()))
+    cards["APSBERR"] = (method, "APS: how bin errors allow for shared fibres")
+    cards["APSBETA"] = (round(float(np.median(eta)), 3), "APS: median factor on the bin errors")
+    print(f"Bin errors: shared-fibre factor from {method}, median {np.median(eta):.2f}, "
+          f"range {eta.min():.2f}-{eta.max():.2f} over {len(ids)} bins")
+
+    table_file = outpath + headname + "_table.fits"
+    if os.path.exists(table_file):
+        with fits.open(table_file, mode="update") as hdul:
+            data = hdul[1].data
+            scale = np.array([factors.get(int(b), 1.0) for b in data["BIN_ID"]])
+            data["SNRBIN"] = data["SNRBIN"] / scale
+            write_cube_header(hdul[1].header, configs)
+    return factors
+
+
 def write_ebmv_header(header, configs):
     """Stamp the actually-applied Galactic extinction correction into a
     FITS header -- shared by PPXF/EMIPPXF/LS output HDUs so the same
@@ -265,6 +323,7 @@ def write_ebmv_header(header, configs):
     configs : dict -- must contain 'EBmV_APPLIED' (set upstream)
     """
     applied = configs.get('EBmV_APPLIED', 'OFF')
+    write_cube_header(header, configs)
     header['EBMVAPPL'] = (str(applied) if isinstance(applied, str) else applied,
                            'Galactic E(B-V) actually applied (SFD98+Fitzpatrick99)')
     if 'EBmV_APPLIED_MIN' in configs and 'EBmV_APPLIED_MAX' in configs:
@@ -2039,6 +2098,7 @@ def save_table(
     tbhdu = fits.BinTableHDU.from_columns(fits.ColDefs(cols))
     tbhdu.name = "REF_TABLE"
     tbhdu.header["PIXSIZE"] = pixelsize
+    write_cube_header(tbhdu.header, configs)
     tbhdu.header["CONFIG_F"] = (configs["CONFIG_FILE"], "PyAPS-ExGal Configs. Filename")
 
     tbhdu.header["APSVERS"] = (APSVERS, "APS version")
@@ -2122,7 +2182,7 @@ def prepare_spec_file(binNum, spec, espec, rootname, outdir, wave, flag, verbose
 
 
 def apply_voronoi_bins(
-    binNum, spec, espec, rootname, outdir, wave, flag, mode, verbose=True
+    binNum, spec, espec, rootname, outdir, wave, flag, mode, verbose=True, eta=None, cards=None
 ):
     """
     The constructed Voronoi-binning is applied to the underlying spectra. The
@@ -2133,6 +2193,8 @@ def apply_voronoi_bins(
         ExGalutil.prettyOutput_Running("Applying the Voronoi bins to " + flag + "-data")
 
     bin_data, bin_error, bin_flux = voronoi_binning(binNum, spec, espec)
+    if eta:
+        bin_error = bin_error * np.array([eta.get(int(b), 1.0) for b in np.unique(binNum)])
 
     if verbose:
         ExGalutil.prettyOutput_Done(
@@ -2142,7 +2204,7 @@ def apply_voronoi_bins(
     logging.info("Applied Voronoi bins to " + flag + "-data")
 
     # Save Voronoi binned spectra
-    save_vorspectra(rootname, outdir, binNum, bin_data, bin_error, wave, flag, mode)
+    save_vorspectra(rootname, outdir, binNum, bin_data, bin_error, wave, flag, mode, cards)
     return None
 
 
@@ -2163,7 +2225,8 @@ def voronoi_binning(binNum, spec, error):
             av_err_spec = error[:, k]
         else:
             av_spec = np.nansum(spec[:, k], axis=1)
-            av_err_spec = np.sqrt(np.sum(error[:, k], axis=1))
+            # error holds standard deviations: add them in quadrature
+            av_err_spec = np.sqrt(np.sum(error[:, k] ** 2, axis=1))
 
         bin_data[:, i] = np.ravel(av_spec)
         bin_error[:, i] = np.ravel(av_err_spec)
@@ -2173,7 +2236,7 @@ def voronoi_binning(binNum, spec, error):
     return (bin_data, bin_error, bin_flux)
 
 
-def save_vorspectra(rootname, outdir, binNum, log_spec, log_error, logLam, flag, mode):
+def save_vorspectra(rootname, outdir, binNum, log_spec, log_error, logLam, flag, mode, cards=None):
     """Voronoi-binned spectra and error spectra are saved to disk."""
     if flag == "log":
         outfits_spectra = outdir + rootname + "_BINSpectra.fits"
@@ -2189,6 +2252,7 @@ def save_vorspectra(rootname, outdir, binNum, log_spec, log_error, logLam, flag,
     ubins = np.arange(0, nbins)
     # Create primary HDU
     priHDU = fits.PrimaryHDU()
+    write_cube_header(priHDU.header, {"CUBE_CARDS": cards or {}})
 
     # Table HDU for spectra
     cols = []
@@ -2235,7 +2299,7 @@ def save_vorspectra(rootname, outdir, binNum, log_spec, log_error, logLam, flag,
 
 
 def save_binned_spectra_novor(
-    spec, error, wave, headname, outpath, flag="log", binNum=None
+    spec, error, wave, headname, outpath, flag="log", binNum=None, eta=None, cards=None
 ):
     """
     Simple function to save binned spectra directly without Voronoi mapping.
@@ -2306,6 +2370,9 @@ def save_binned_spectra_novor(
     priHDU.header["WAVEMIN"] = wave[0]
     priHDU.header["WAVEMAX"] = wave[-1]
     priHDU.header["BINTYPE"] = "SPATIAL_DIRECT"  # Indicates direct spatial binning
+    write_cube_header(priHDU.header, {"CUBE_CARDS": cards or {}})
+    if eta:
+        error = error * np.array([eta.get(int(b), 1.0) for b in binNum])
 
     # Create table HDU with spectra
     cols = []
