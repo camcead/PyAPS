@@ -48,4 +48,31 @@ of the field is free of sources, or no threshold up to 10 gives few enough false
 4 noise units (about the value the blank tuning fields give for 0.5 false per field), the noise is that of the
 faint part of the image, and the output says `blank-field threshold`.
 
+## Tuning results (20 dev fields, none from the test set, 27 Dec 2026)
+
+Compared with `dev` at 8c8a557 (CPS white image), catalogue objects pooled over the fields. Gaia stars were not
+given to either run.
+
+| | layered | before |
+|---|---|---|
+| catalogue objects found (brighter than the field's depth) | 62 of 96 | 54 of 96 |
+| fields meeting the completeness rule (of 12 with objects) | 7 | 7 |
+| close pairs resolved | 9 of 41 | 11 of 41 |
+| objects split | 2 | 3 |
+| detections without a catalogue counterpart | 59 | 311 |
+| unexplained detections inside large galaxies | 6 | 288 |
+
+- Sizes against the atlas (3 galaxies only): one measured within 25 % (23" against 29"); the other two are larger
+  than the field and come out as flagged lower limits.
+- Thresholds from exposure differences: 2.25 to 4.75 noise units, at most 0.5 false per field on the noise images.
+- Single-exposure fields use the inverted image; their thresholds range from 2.0 to 8.25 and the lowest one
+  gives many detections without a counterpart. This method is weak.
+- Where a galaxy fills the field or a nebula covers it, the noise images hold source light: the false-detection
+  rate cannot be measured there.
+- Velocity classes, on the galaxy's own spectrum faded, shifted and with added noise (five fields): velocities
+  recovered to a few km/s, no wrong class, none of 200 noise-only spectra linked. Optimistic, because the clump
+  and its reference have the same spectral shape.
+- **Not for use yet:** `aps_ifu_ExGal` still triples the aperture of a single or large target when the science
+  target is excluded, which would triple a large galaxy's isophotal diameter.
+
 Tests: `tests/test_ifu_layered.py`, `tests/test_ifu_size.py`, `tests/test_ifu_noise.py` (synthetic data).
