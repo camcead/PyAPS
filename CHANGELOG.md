@@ -17,6 +17,25 @@ All notable changes to PyAPS are documented here. The format follows
 
 ### Fixed (seg3d group purity scan ignored the configured minimum number of lines, 2026-12-27)
 - The scan counted groups of 2 lines while the merge asked for `seg3d_merge_group_min_lines` (3 in the shipped LIFU configs). It now uses the same number. Tests: `tests/test_seg3d_merge.py`.
+### Fixed (IFU seg2d after review, 2026-12-28)
+- With these configs a LIFU cube is run by default in `seg2d_mode = sep` on the APS white image with the fixed 2.5 (calibrated on gappy cubes). This is neither the earlier default (`sep` on the CPS image, "today" in comparisons) nor `layered`; comparisons report it on its own.
+- `layered`: a field filled by a large object no longer gets an unusable noise value with a fixed threshold (compact sources vanished silently); a confirmed star close to a nucleus no longer removes the galaxy (only a candidate whose light is gathered round the star); the arms of one exposure are grouped by start time within a tolerance; `calibration_ok` is false when the blank-field threshold was taken.
+
+### Changed (layered IFU seg2d after the cube corrections, 2026-12-27; doc/aps_ifu_seg2d_layered.md)
+- The APS white image and the noise images are in flux per fibre beam (the cube-spaxel factor is divided out) and on the corrected position grid.
+- `aps_ifu_ExGal`: the aperture of a large object from `seg2d_mode = layered` is not tripled (it is the isophotal diameter already); other targets as before. The sidecar gets `ra`, `dec`.
+- Single-exposure fields: the threshold from the inverted image is not below 4 noise units.
+- Compact search on a removed galaxy: the level and small-scale scatter of what is left (medians over 9") replace the scatter of each ring, which with a badly fitting ellipse was the galaxy's own light (17-38 times the noise) and hid real sources.
+
+### Added (layered IFU seg2d core: large objects first on the 24 mag isophote, compact objects on the rest, threshold from noise, 2026-12-27; `seg2d_mode = layered`, default stays `sep`)
+- New modules `aps_ifu_layered`, `aps_ifu_size`, `aps_ifu_membership` (velocity relative to the large object, labels only), `aps_ifu_noise` (noise-only images from exposure differences); the APS white maps file gets a 5500-7000 A image (`SIZEBAND`); `doc/aps_ifu_seg2d_layered.md`.
+- Noise is judged where the image has the least light, and light above 3 noise units is left out of the noise images: a plain scatter took galaxy and nebula light for noise (thresholds of 8-10 noise units on several tuning fields). Without a usable threshold the blank-field value (4) is taken.
+
+### Changed (IFU LIFU seg2d now runs on the APS white-light image; fixed threshold 2.5 on full-coverage cubes, 2026-12-27; doc/aps_ifu_seg2d_aps.md)
+- LIFU configs: `seg2d_white_src = APS`, `seg2d_aps_thresh = 2.5` (new key and `--seg2d_aps_thresh`: a number or `calibrate`). Gappy cubes keep the per-image calibration. Checked on held-out cubes; targets and therefore L2 patches can differ from before.
+
+### Added (IFU seg2d: white-light image built by APS, `seg2d_white_src = APS`, 2026-12-27; new module `aps_ifu_collapse.py`)
+- The image comes from the spectra APSOB delivers (sensitivity function, sky subtraction, gap masks), full range of both arms, one weight per wavelength from the field's median variance; `<headname>_white_maps.fits` holds error and coverage maps. The default stays `weave` (CPS COLLAPSE3).
 - Templates: PyAPS no longer looks for templates in the personal scratch area of a checkout. An installation that
   keeps them only there sets `PYAPS_TEMPLATES_DIR`.
 

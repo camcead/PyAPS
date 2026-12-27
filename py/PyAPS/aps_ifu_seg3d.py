@@ -1122,7 +1122,7 @@ def estimate_seg2d_params(image: np.ndarray, minarea_factor: float = 1.0,
         if fibre_px:
             print(f"  fibre-footprint image (footprint {fibre_px:.0f} px): minarea floor "
                   f"{SEG2D_FIBRE_MIN_FRAC:g} x footprint -> minarea={minarea}")
-        print(f"  robust sky: level={sky.get('level', float('nan')):.0f} rms={sky.get('rms', float('nan')):.0f} "
+        print(f"  robust sky: level={sky.get('level', float('nan')):.6g} rms={sky.get('rms', float('nan')):.6g} "
               f"(plain sep.Background would give back={sky.get('sep_back')} rms={sky.get('sep_rms')}; "
               f"{100 * sky.get('rejected_fraction', 0):.1f}% of the pixels rejected as outliers)")
         print(f"  ext_thresh purity calibration (target purity>={purity_target}, "

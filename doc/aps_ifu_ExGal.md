@@ -245,7 +245,7 @@ For each row in the patch table, the loop:
 2. Skips rows where `CLASS` is not `GALAXY` or `QSO` — these go to `aps_Gal_worker` instead
 3. Skips rows where `Z` is NaN (no redshift available)
 
-For valid targets, the patch aperture is constructed from the row's `RA_icrs`, `DEC_icrs`, `A_world`, `B_world`, and `angle` columns. For single large targets with `ctarg_excluded=True`, the aperture radius is enhanced by a factor of 3 to ensure the full galaxy extent is captured.
+For valid targets, the patch aperture is constructed from the row's `RA_icrs`, `DEC_icrs`, `A_world`, `B_world`, and `angle` columns. For single large targets with `ctarg_excluded=True`, the aperture radius is enhanced by a factor of 3 to ensure the full galaxy extent is captured. Not for large objects of `seg2d_mode = layered` (listed in `<head>_seg2d_layers.fits`): their axes are the isophotal diameter already (`aps_ifu_size.aperture_factor`).
 
 Mask regions (type=M rows) from the same patch table are passed as `mask_areas` to `ifu_ExGal_prepare`, which forwards them to APSOB for spatial exclusion.
 
