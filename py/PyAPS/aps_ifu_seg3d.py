@@ -230,6 +230,7 @@ def load_wavelength_range(infiles: list[str], lmin: float, lmax: float, *,
         overlapping, wlranges=wlranges, sens_corr=sens_corr, mask_gaps=mask_gaps,
         safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum,
         arms_ratio=overlapping_arms_ratio, join_arms=join_arms, crr=crr, skysub=True, collapse=False,
+        normalize_ivar=False,   # the measured ivars: no rescaling that gives both arms the same chi-square
     )
 
     used_infiles = list(targs.infiles())

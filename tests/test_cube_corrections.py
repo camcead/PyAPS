@@ -242,6 +242,38 @@ def test_3d_detection_uses_the_corrected_header(tmp_path, monkeypatch):
     assert loaded.header["CRPIX1"] == pytest.approx(cube_header()["CRPIX1"] + 0.87)
 
 
+def test_3d_detection_keeps_the_measured_ivar_of_each_arm(tmp_path, monkeypatch):
+    """APSOB rescales the ivars of joined arms to equal chi-square unless it is told not to."""
+    from PyAPS import aps_ifu_seg3d
+
+    arms = [write_cube(tmp_path / "blue.fit"), write_cube(tmp_path / "red.fit")]
+    asked = {}
+
+    class Loaded:
+        def infiles(self):
+            return arms
+
+        def wavelist(self):
+            return [np.arange(4) + 5000.0]
+
+        def idfx(self):
+            return {}
+
+        def data(self):
+            return []
+
+    def load(files, **kwargs):
+        asked.update(kwargs)
+        return Loaded()
+
+    ranges = {arms[0]: (4000.0, 6000.0), arms[1]: (5800.0, 9000.0)}
+    monkeypatch.setattr(aps_ifu_seg3d, "APSOB", load)
+    monkeypatch.setattr(aps_ifu_seg3d, "_native_wave_range", ranges.get)
+    aps_ifu_seg3d.load_wavelength_range(arms, 4500.0, 8000.0)
+    assert asked["join_arms"] is True
+    assert asked["normalize_ivar"] is False
+
+
 def test_mos_line_strength_reads_the_error_as_a_standard_deviation(tmp_path, monkeypatch):
     from PyAPS import MOSExGalLS
 
