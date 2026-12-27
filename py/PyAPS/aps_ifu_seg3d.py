@@ -1812,6 +1812,7 @@ def run_seg3d(
     min_edge_dist_px: float = 3.0,
     purity_scan_thresholds: list[float] | None = None,
     group_radius_px: float = 0.0,
+    group_min_lines: int | None = 2,
 ) -> dict:
     """Run the full 3D matched-filter detection pipeline over [lmin, lmax]
     Angstrom -- one arm, or a concatenation of however many arms overlap
@@ -1976,8 +1977,10 @@ def run_seg3d(
                                       resolvedness_min_frac, max_npix, coincidence_min_count,
                                       good_bins=good_bins, min_edge_dist_px=min_edge_dist_px,
                                       min_npix=min_npix)
+    # the same minimum number of lines the merge asks of a group (2 when the group path is off)
     group_purity_scan = post_veto_group_purity_scan(cands, cands_neg, scan_thresholds,
-                                                      radius_px=group_radius_px)
+                                                      radius_px=group_radius_px,
+                                                      min_lines=group_min_lines or 2)
     print("  group purity vs combined-S/N threshold: " +
           ", ".join(f"S/N>{t:.0f}:{p:.2f}({n_pos}v{n_neg})"
                      for t, n_pos, n_neg, p in group_purity_scan))

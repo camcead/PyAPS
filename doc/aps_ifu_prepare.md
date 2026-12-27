@@ -749,6 +749,9 @@ immediately after this step, rather than duplicating that machinery here.
                                       # docstring
 ```
 
+The group purity scan counts groups with the same minimum number of lines as the merge
+(`seg3d_merge_group_min_lines`; 2 when the group path is off).
+
 Set `--seg3d_merge_group_min_lines None` to disable the multi-line path
 entirely and fall back to single-line-only merge behaviour.
 

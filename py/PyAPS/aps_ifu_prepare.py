@@ -1756,6 +1756,7 @@ def ifu_worker_prepare(
                 ivar_calibration=seg3d_ivar_calibration,
                 min_npix=seg3d_min_npix,
                 group_radius_px=seg3d_group_radius_px,
+                group_min_lines=seg3d_merge_group_min_lines,
             )
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
             seg3d_out["table"].write(str(candidates_fname), overwrite=True)
