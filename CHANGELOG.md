@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (layered IFU seg2d: smaller compact detections, 2026-12-28)
+- In `seg2d_mode = layered` a compact detection needs a quarter of a resolution element where a threshold can be calibrated for that area on the field's noise images (the threshold rises to keep the same false rate); else one resolution element as before. More faint compact sources and close pairs are found.
+
 ### Added (quality flag for a failed sky subtraction in IFU preparation, 2026-12-27)
 - The preparation stage reads the sky fibres of the single exposures behind each cube (`aps_ifu_skyqc`) and reports `ok`, `suspect` (sky fibres disagree) or `failed` (sky over- or under-subtracted): a `SKYQC` line, a warning and `<head>_skyqc.json`. A flag only; no data change. Tests: `tests/test_ifu_skyqc.py`.
 

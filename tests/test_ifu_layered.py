@@ -238,3 +238,18 @@ def test_star_on_a_nucleus_keeps_the_galaxy_and_a_bright_halo_is_no_galaxy():
     bright = 3000.0 * (1.0 + (r / 2.3) ** 2) ** -2.5 + _noise(shape)     # a saturating star with its wings
     assert len(L.find_large(bright, PIX)) == 1
     assert L.find_large(bright, PIX, stars_xy=[(100.0, 100.0)]) == []
+
+
+def test_compact_area_is_small_only_where_a_threshold_can_be_calibrated_for_it(monkeypatch):
+    beam = L.beam_area(PSF, PIX)
+    images = [_noise((200, 200), seed) for seed in (3, 4, 5)]
+    result, area = L.calibrate_compact(images, beam, 0.5, NOISE, None, (1.0, -1.0))
+    assert area == pytest.approx(L.COMPACT_AREA * beam) and result["thresh"] is not None
+    whole = L.calibrate_threshold(images, beam, 0.5, rms=NOISE)["thresh"]
+    assert result["thresh"] >= whole                      # a smaller area is paid for with the threshold
+    assert L.false_counts(images, area, NOISE, thresholds=(result["thresh"],))[0] <= 0.5
+
+    monkeypatch.setattr(L, "calibrate_threshold",
+                        lambda imgs, minarea, rate, **kw: dict(thresh=None if minarea < beam else 4.5, counts=[]))
+    result, area = L.calibrate_compact(images, beam, 0.5, NOISE, None, (1.0, -1.0))
+    assert area == pytest.approx(beam) and result["thresh"] == 4.5

@@ -51,7 +51,9 @@ scatter equals that of the white image where the white image has the least large
 4" Gaussian taken off both). A plain scatter over everything outside the detections counts galaxy and nebula
 light as noise: it put the threshold at 8 to 10 noise units on several tuning fields.
 
-A detection must cover at least one resolution element (the disc of the image FWHM). Where less than a quarter
+A compact detection needs a quarter of a resolution element (the disc of the image FWHM) where a threshold that keeps the
+false detections can be calibrated for that area on the noise images; the threshold is then higher. Else, and with a
+fixed threshold, it needs one resolution element. Where less than a quarter
 of the field is free of sources, or no threshold up to 10 gives few enough false detections, the threshold is
 4 noise units (about the value the blank tuning fields give for 0.5 false per field), the noise is that of the
 faint part of the image, and the output says `blank-field threshold`. Such a field has no usable noise image: its

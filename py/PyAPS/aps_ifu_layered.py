@@ -35,6 +35,8 @@ STAR_CORE_ARCSEC = 4.0       # it is when this radius round the star holds
 STAR_CORE_FRACTION = 0.7     # at least this part of the light inside the candidate's isophote
 MODEL_FLOOR = 0.25           # the model ends where the ring median falls below this times the noise
 LOCAL_ARCSEC = 9.0           # window of the level and texture of what is left after a large object
+COMPACT_AREA = 0.25          # least area of a compact object, in resolution elements, where a threshold can be
+                             # calibrated for it on the field's noise images; else one resolution element
 DEBLEND_NTHRESH = 32
 DEBLEND_CONT = 0.005
 THRESHOLD_GRID = tuple(np.arange(1.0, 10.01, 0.25))
@@ -329,6 +331,17 @@ def read_white(white_path, maps_path):
     return white, band, header, pixscale
 
 
+def calibrate_compact(noise_images, beam: float, false_rate: float, rms, mask, signs) -> tuple[dict, float]:
+    """(calibration, minarea): the small compact area when some threshold keeps it to `false_rate` false
+    detections per field, else the whole resolution element. A small area needs a higher threshold, which the
+    calibration finds; it gains faint compact sources and close pairs, deblending alone does not."""
+    for area in (beam * COMPACT_AREA, beam):
+        result = calibrate_threshold(noise_images, area, false_rate, rms=rms, mask=mask, signs=signs)
+        if result["thresh"] is not None:
+            break
+    return result, area
+
+
 def field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy=(),
                     apsob_flags=None) -> dict:
     """Threshold and noise of one field from its noise images (see calibrate_threshold). Left out of them: every
@@ -365,13 +378,13 @@ def field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_
     if not images:
         # fewer than two usable exposures: the image itself (large objects removed), sources masked, inverted
         images, source, rms, signs = [reference], "inverted image", quiet, (-1.0,)
-    result = calibrate_threshold(images, minarea, false_rate, rms=rms, mask=mask, signs=signs)
+    result, area = calibrate_compact(images, minarea, false_rate, rms, mask, signs)
     if result["thresh"] is None:
         blank.update(counts=result["counts"], noise_images=images)
         return blank
     if source == "inverted image":      # one side of one image that still holds the sky: a weak measurement
         result["thresh"] = max(result["thresh"], FALLBACK_THRESH)
-    result.update(noise_source=source, noise_images=images, mask=mask)
+    result.update(noise_source=source, noise_images=images, mask=mask, minarea=area)
     return result
 
 
@@ -390,6 +403,7 @@ def run_field(infiles, white_path, maps_path, *, thresh=None, false_rate=0.5, st
         cal = field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy,
                               apsob_flags)
         rms, thresh = cal["rms"], cal["thresh"]
+        minarea = cal.get("minarea", minarea)  # none with the blank-field threshold
     out = detect(white, band, pixscale, psf, thresh, rms=rms, minarea=minarea, stars_xy=stars_xy,
                  skip_radius=skip_radius)
     out.update(white=white, header=header, pixscale=pixscale, psf=psf, minarea=minarea, thresh=float(thresh),
