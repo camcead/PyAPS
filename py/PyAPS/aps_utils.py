@@ -5542,6 +5542,10 @@ class APSOB:
             template["GAP_FILL"] = 1 if gap_fill_applied else 0
             template["SENS_CORR"] = 1 if sens_applied else 0
             template["OFFSET_APPLIED"] = 1 if offset_applied else 0
+            # IFU cubes only: the factor applied to the spaxel flux (step 7c), 1.0 if none
+            if self._mode in aps_cube_corrections.CUBE_MODES:
+                template["CUBE_FLUX_SCALE"] = float(self._cube_flux_factor.get(infc, 1.0))
+                template["CUBE_FLUX_SCALE_datatype"] = "float"
 
             ivar_normalized = result.get('ivar_normalized', False)
             template["IVAR_NORMALIZED"] = 1 if ivar_normalized else 0
