@@ -17,6 +17,9 @@ All notable changes to PyAPS are documented here. The format follows
 ### Added (IFU: Gaia catalogue module, not yet wired in, 2026-12-27)
 - `aps_ifu_catalog`: a saved, repeatable Gaia DR3 catalogue per field (three TAP services, then VizieR; no 50-row cut; works offline once saved), proper motion applied, a star rule with a galaxy veto, mask radius by magnitude and seeing, and flags for line candidates on stars. `aps_ifu_prepare` is unchanged for now.
 - Tests: `tests/test_ifu_catalog.py`; doc `doc/aps_ifu_catalog.md`.
+### Added (IFU: measured noise of collapsed images and cubes, not yet used by the pipeline, 2026-12-27)
+- `aps_ifu_noisemodel`: noise against aperture size from the source-free spaxels of a field, for the collapsed image and for narrow slices of the cube, and the true over pipeline noise per wavelength. On blank sky the noise of a collapsed image is many times its error map; see [doc/aps_ifu_noisemodel.md](doc/aps_ifu_noisemodel.md).
+- Tests: `tests/test_ifu_noisemodel.py`.
 
 ### Fixed (arm joining no longer removes 5800-6800 A because of noise, 2026-12-27)
 - **Why:** `APSTARG.join_arms` compared the two arms' median flux in the overlap, over different wavelengths (their gap masks differ) and without any uncertainty, and with a relative difference above 0.2 zeroed the IVAR of 5800-6800 A. In faint spaxels and fibres the medians are noise: in two low-resolution LIFU cubes 97% and 75% of spaxels lost the H-alpha region, and most sky and faint fibres of the MOS files checked were flagged.
