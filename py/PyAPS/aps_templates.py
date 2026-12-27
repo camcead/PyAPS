@@ -566,7 +566,6 @@ def candidate_dirs(conf: Optional[dict] = None) -> List[str]:
     home = os.environ.get("PYAPS_HOME")
     for base in ([home] if home else []) + [str(Path.home() / "PyAPS")]:
         add(os.path.join(base, "PyAPS_templates"))
-        add(os.path.join(base, "PyAPS_local", "PyAPS_templates"))
     return out
 
 

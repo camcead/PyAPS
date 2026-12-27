@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+- Templates: PyAPS no longer looks for templates in the personal scratch area of a checkout. An installation that
+  keeps them only there sets `PYAPS_TEMPLATES_DIR`.
+
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
