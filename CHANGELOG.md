@@ -21,6 +21,7 @@ All notable changes to PyAPS are documented here. The format follows
 - New header cards in IFU products: `APSFSCAL` (flux factor), `APSWCSDX`, `APSWCSDY` (pixels added to CRPIX), `APSBERR` (`geometry`, `table` or `off`), `APSBETA` (median factor on the bin errors). L2 table and patch formats are unchanged.
 - CPS versions (`CASUVERS`) that already carry a fix are listed in `aps_cube_corrections.CPS_FIXED_VERSIONS`, empty today.
 - Binning uses the measured ivars now, so the number of bins of a patch can change.
+- **IFU line-strength errors.** `IFUExGalLS` took the square root of `ESPEC`, which is already a standard deviation, so the errors of the indices depended on the flux unit and were wrong. The MOS route has the same step and is not changed here.
 - Tests: `tests/test_cube_corrections.py`.
 
 ### Changed (`FLAG_FR` is a quality bitmask, 0 = no remark; opfmerge never chooses a failed grid; `*_ERR_CAL` NaN for bad FERRE errors, 2026-12-22; APS_FR_V 2.3)

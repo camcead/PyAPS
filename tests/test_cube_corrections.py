@@ -120,3 +120,35 @@ def test_bin_error_correction_scales_the_table_snr(tmp_path, monkeypatch):
         assert hdul[1].header["APSBERR"] == "geometry"
     monkeypatch.setenv("APS_BIN_COVARIANCE", "0")
     assert ExGalPrepare.bin_error_correction(["cube.fit"], {1: 0}, {}, "x", str(tmp_path) + "/") == {}
+
+
+def test_line_strength_reads_espec_as_a_standard_deviation(tmp_path, monkeypatch):
+    """The errors given to the index code must scale like the flux (no square root of ESPEC)."""
+    from PyAPS import IFUExGalLS
+
+    npix, sigma = 64, 7.0
+    loglam = np.log(np.linspace(4800.0, 4900.0, npix))
+    rows = np.tile(loglam, (2, 1))
+    fits.BinTableHDU.from_columns([
+        fits.Column(name="ESPEC", format="%dD" % npix, array=np.full((2, npix), sigma)),
+        fits.Column(name="LOGLAM", format="%dD" % npix, array=rows),
+    ]).writeto(tmp_path / "x_BINSpectra.fits")
+    fits.BinTableHDU.from_columns([
+        fits.Column(name="FLUX_CLEAN_EMI", format="%dD" % npix, array=np.full((2, npix), 100.0)),
+        fits.Column(name="LOGLAM_EMI", format="%dD" % npix, array=rows),
+    ]).writeto(tmp_path / "x_emippxf_spec_BIN.fits")
+
+    class Stop(Exception):
+        pass
+
+    seen = {}
+
+    def capture(spec, espec, wave, npix, outdir, rootname):
+        seen["espec"] = espec
+        raise Stop
+
+    monkeypatch.setattr(IFUExGalLS, "saveCleanedLinearSpectra", capture)
+    with pytest.raises(Stop):
+        IFUExGalLS.runModule_LINESTRENGTH(1, "ORIGINAL", 1, {}, 50.0, None, str(tmp_path) + "/", "", "", "", "x")
+    # the log-to-linear rebinning keeps the level of a flat array (the last pixel is left empty)
+    assert np.median(seen["espec"][:, 1:-1]) == pytest.approx(sigma, rel=0.02)
