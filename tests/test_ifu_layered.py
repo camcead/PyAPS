@@ -30,7 +30,7 @@ def _star(shape, x0, y0, peak):
     return peak * np.exp(-4 * np.log(2) * r2 * PIX ** 2 / PSF ** 2)
 
 
-MINAREA = 0.5 * np.pi * (0.5 * PSF / PIX) ** 2
+MINAREA = L.beam_area(PSF, PIX)
 
 
 @pytest.fixture(scope="module")
@@ -164,7 +164,7 @@ def test_gaps_between_fibres_do_not_break_a_galaxy():
     assert large[0]["radius"] == pytest.approx(6.0 * np.log(100.0 / SZ.isophote_level()), rel=0.15)
 
 
-def test_noise_is_still_measured_when_a_galaxy_fills_the_field(tmp_path, monkeypatch):
+def test_a_galaxy_filling_the_field_gets_the_blank_field_threshold(tmp_path, monkeypatch):
     from PyAPS import aps_ifu_noise
     shape = (120, 120)
     image = _exp_disc(shape, 60, 60, 100.0, 20.0) + _noise(shape)          # isophote beyond the field
@@ -173,5 +173,17 @@ def test_noise_is_still_measured_when_a_galaxy_fills_the_field(tmp_path, monkeyp
                         lambda *a, **k: [_noise(shape, seed) for seed in (7, 8, 9)])
     result = L.run_field(["cube"], white, maps)
     assert result["large"] and result["large"][0]["lower_limit"]
+    assert result["calibration"]["noise_source"] == "blank-field threshold"
+    assert result["thresh"] == L.FALLBACK_THRESH and result["rms"] == pytest.approx(NOISE, rel=0.5)
+
+
+def test_noise_images_are_used_where_part_of_the_field_is_free(tmp_path, monkeypatch):
+    from PyAPS import aps_ifu_noise
+    shape = (200, 200)
+    image = _exp_disc(shape, 100, 100, 100.0, 6.0) + _noise(shape)
+    white, maps = _write_field(tmp_path, image)
+    monkeypatch.setattr(aps_ifu_noise, "field_noise_images",
+                        lambda *a, **k: [_noise(shape, seed) for seed in (7, 8, 9)])
+    result = L.run_field(["cube"], white, maps)
     assert result["calibration"]["noise_source"] == "exposure differences"
-    assert 2.0 <= result["thresh"] <= 6.0
+    assert 2.0 <= result["thresh"] <= 5.0

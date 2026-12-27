@@ -34,6 +34,9 @@ noise on the fibre scale is correlated over several pixels.
 **Noise images** (`aps_ifu_noise`): no per-exposure cubes exist, so each single exposure's object fibres are
 collapsed like the white image and placed on the cube grid with the fibre-to-spaxel overlap weights. One
 exposure minus the mean of the others removes what is on the sky; each difference image is scaled to the
-scatter of the white image (large objects removed) outside compact detections and the centres of large objects (this gridding is not the one of the cube).
+scatter of the white image (large objects removed) outside every detection (large objects included). A detection must cover at least one resolution element
+(the disc of the image FWHM). Where less than a quarter of the field is free of sources (a galaxy fills it), the
+noise images cannot be judged: the threshold is then 4 noise units, the value that gave 0.5 false detections per
+field on blank tuning fields, and the output says `blank-field threshold` (this gridding is not the one of the cube).
 
 Tests: `tests/test_ifu_layered.py`, `tests/test_ifu_size.py`, `tests/test_ifu_noise.py` (synthetic data).

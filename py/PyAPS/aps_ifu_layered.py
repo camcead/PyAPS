@@ -136,6 +136,11 @@ def ring_model(image: np.ndarray, gal: dict, pixscale: float, floor: float, othe
     return model, index, scatter
 
 
+def beam_area(psf_fwhm: float, pixscale: float) -> float:
+    """Pixels in one resolution element: a detection must cover at least this (one noisy fibre must not do)."""
+    return float(np.pi * (0.5 * psf_fwhm / pixscale) ** 2)
+
+
 def detect(white: np.ndarray, band: np.ndarray, pixscale: float, psf_fwhm: float, thresh: float,
            rms: float | None = None, minarea: float | None = None, stars_xy=(), skip_radius: float = 0.0) -> dict:
     """Run steps 1-3. `thresh` is in units of `rms`, the noise of the white image (from a noise-only image
@@ -148,7 +153,7 @@ def detect(white: np.ndarray, band: np.ndarray, pixscale: float, psf_fwhm: float
     blank = ~np.isfinite(white)
     large = find_large(band, pixscale, stars_xy)
     if minarea is None:
-        minarea = 0.5 * np.pi * (0.5 * psf_fwhm / pixscale) ** 2
+        minarea = beam_area(psf_fwhm, pixscale)
     ellipses = [SZ._elliptical_radius(white.shape, g["x"], g["y"], g["q"], g["theta"], pixscale) <= g["radius"]
                 for g in large]
     residual = np.where(blank, np.nan, white)
@@ -257,7 +262,8 @@ def calibrate_threshold(noise_images, minarea: float, false_rate: float, rms: fl
 
 DEFAULT_PSF_ARCSEC = 2.6     # fibre diameter: the sharpest image possible, and the value when none is measured
 FIRST_PASS_THRESH = 3.0      # only to find what to leave out of the noise images
-CORE_RADIUS_ARCSEC = 5.0     # the centre of a large object is left out too (seeing changes do not cancel there)
+MIN_FREE = 0.25              # less of the field than this without sources: noise images cannot be judged
+FALLBACK_THRESH = 4.0        # then this, in noise units (0.5 false per field on the blank tuning fields)
 MASK_GROW_ARCSEC = 2.0
 
 
@@ -273,19 +279,24 @@ def read_white(white_path, maps_path):
 
 def field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy=(),
                     apsob_flags=None) -> dict:
-    """Threshold and noise of one field from its noise images (see calibrate_threshold)."""
+    """Threshold and noise of one field from its noise images (see calibrate_threshold). Every detection of the
+    image, large objects included, is left out of them; where too little of the field remains, thresh is
+    FALLBACK_THRESH and the noise is measured on the image itself."""
     from PyAPS import aps_ifu_noise  # it imports this module
     first = detect(white, band, pixscale, psf, FIRST_PASS_THRESH, stars_xy=stars_xy)
-    # A large object can fill the whole field, so it is not left out: only compact detections and its centre
-    # are, and the noise images are compared with what remains after its light is removed.
     grow = max(int(round(MASK_GROW_ARCSEC / pixscale)), 1)
-    mask = ndimage.binary_dilation(first["segmap"] > len(first["large"]), iterations=grow)
+    mask = ndimage.binary_dilation(first["segmap"] > 0, iterations=grow)
     reference = np.where(np.isfinite(white), first["residual"] - first["sky"], np.nan)
     yy, xx = np.indices(white.shape)
     for sx, sy in stars_xy:
         mask |= np.hypot(xx - sx, yy - sy) * pixscale < 3.0
-    for gal in first["large"]:
-        mask |= np.hypot(xx - gal["x"], yy - gal["y"]) * pixscale < CORE_RADIUS_ARCSEC
+    for gal in first["large"]:  # the whole ellipse: it need not cancel between exposures
+        mask |= SZ._elliptical_radius(white.shape, gal["x"], gal["y"], gal["q"], gal["theta"], pixscale) \
+            <= gal["radius"]
+    have = np.isfinite(white)
+    if (have & ~mask).sum() < MIN_FREE * have.sum():
+        return dict(thresh=FALLBACK_THRESH, rms=None, counts=[], noise_source="blank-field threshold",
+                    noise_images=[], mask=mask)
     images, source = [], "exposure differences"
     if infiles:
         images = aps_ifu_noise.field_noise_images(infiles, header, white.shape, **(apsob_flags or {}))
@@ -307,7 +318,7 @@ def run_field(infiles, white_path, maps_path, *, thresh=None, false_rate=0.5, st
     fwhm_pix = psf_info[0] if isinstance(psf_info, tuple) else psf_info
     psf = float(fwhm_pix) * pixscale if fwhm_pix and np.isfinite(fwhm_pix) else DEFAULT_PSF_ARCSEC
     psf = float(np.clip(psf, DEFAULT_PSF_ARCSEC, 5.0))    # not sharper than a fibre
-    minarea = 0.5 * np.pi * (0.5 * psf / pixscale) ** 2
+    minarea = beam_area(psf, pixscale)
     cal, rms = None, None
     if thresh is None:
         cal = field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy,
