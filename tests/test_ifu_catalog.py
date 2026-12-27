@@ -155,3 +155,31 @@ def test_empty_cone_is_a_valid_catalogue(tmp_path):
                                           query=lambda *a: ([], "service", "query"))
     assert len(stars) == 0 and provenance["n_rows"] == 0
     assert len(cat.classify(stars)) == 0
+
+
+def test_a_vizier_error_is_not_an_empty_cone():
+    error = "#\n#INFO\trequest=x\n#INFO\tError=Table or Catalog not found: I/355/gaiadr3\t\n"
+    with pytest.raises(cat.CatalogueError, match="not found"):
+        cat.parse_vizier(error)
+    with pytest.raises(cat.CatalogueError):
+        cat.parse_vizier("#\n#INFO\tservice_protocol=ASU\n")      # cut off before the table
+    empty = "#\n#INFO\trequest=x\n#Table\tI_355_gaiadr3:\n#Column\tSource\t(I19)\tidentifier\n"
+    assert cat.parse_vizier(empty) == []
+
+
+@pytest.mark.parametrize("damage", ['{"provenance": {"ra": 15', "{}", "[1, 2]"])
+def test_a_damaged_saved_catalogue_is_asked_again(tmp_path, damage):
+    path = tmp_path / "x.json"
+    path.write_text(damage)
+    stars, provenance = cat.get_catalogue(150.0, 30.0, 0.02, path,
+                                          query=lambda *a: ([source()], "service", "query"))
+    assert len(stars) == 1 and provenance["n_rows"] == 1
+    again, _ = cat.get_catalogue(150.0, 30.0, 0.02, path, query=None)         # the new file is complete
+    assert len(again) == 1
+    assert [p.name for p in tmp_path.iterdir()] == ["x.json"]
+
+
+def test_a_catalogue_that_cannot_be_saved_is_still_returned(tmp_path):
+    stars, provenance = cat.get_catalogue(150.0, 30.0, 0.02, tmp_path / "missing" / "x.json",
+                                          query=lambda *a: ([source()], "service", "query"))
+    assert len(stars) == 1 and provenance["n_rows"] == 1

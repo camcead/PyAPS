@@ -9,6 +9,7 @@ import datetime
 import hashlib
 import io
 import json
+import os
 import urllib.parse
 import urllib.request
 
@@ -103,9 +104,14 @@ def parse_tap(text):
 
 def parse_vizier(text):
     """rows of a VizieR tab-separated answer (names, units, dashes, data)"""
+    # an error answer is made of comment lines too, so it has to be told from an empty cone
+    failed = [line for line in text.splitlines()
+              if line.startswith("#INFO") and ("Error=" in line or "QUERY_STATUS=ERROR" in line)]
+    if failed:
+        raise CatalogueError("VizieR: %s" % failed[0][:120])
     lines = [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
     if not lines:
-        if "#INFO" in text or "#RESOURCE" in text:
+        if "#Column\tSource\t" in text:        # the table's header without rows: nothing in the cone
             return []
         raise CatalogueError("not a catalogue answer: %r" % text[:80])
     names = lines[0].split("\t")
@@ -161,24 +167,34 @@ def _checksum(rows):
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 
-def get_catalogue(ra, dec, radius_deg, path, query=query_gaia):
-    """(table, provenance) for a cone, from the file ``path`` if it covers the cone, else queried and saved.
-
-    Returns (None, provenance with 'error') when no catalogue can be had: the caller flags the field and goes on.
-    """
+def _saved(ra, dec, radius_deg, path):
+    """(table, provenance) from the file ``path``; None when there is none, or it is damaged or for another cone"""
     try:
         with open(path) as handle:
             saved = json.load(handle)
-    except FileNotFoundError:
-        saved = None
-    if saved is not None:
         have = saved["provenance"]
         apart = SkyCoord(ra * u.deg, dec * u.deg).separation(SkyCoord(have["ra"] * u.deg, have["dec"] * u.deg)).deg
         if saved["columns"] == list(COLUMNS) and _checksum(saved["rows"]) == have["sha256"] \
                 and apart + radius_deg <= have["radius_deg"] + 1e-6:
             rows = [[np.nan if v is None else v for v in row] for row in saved["rows"]]
             return _table(rows), have
-        print("WARNING: the saved Gaia catalogue %s does not fit this field or is damaged: asking again" % path)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print("WARNING: the saved Gaia catalogue %s cannot be read: %s" % (path, error))
+        return None
+    print("WARNING: the saved Gaia catalogue %s does not fit this field or is damaged: asking again" % path)
+    return None
+
+
+def get_catalogue(ra, dec, radius_deg, path, query=query_gaia):
+    """(table, provenance) for a cone, from the file ``path`` if it covers the cone, else queried and saved.
+
+    Returns (None, provenance with 'error') when no catalogue can be had: the caller flags the field and goes on.
+    """
+    found = _saved(ra, dec, radius_deg, path)
+    if found is not None:
+        return found
     provenance = {"release": RELEASE, "ra": float(ra), "dec": float(dec), "radius_deg": float(radius_deg),
                   "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
     try:
@@ -189,8 +205,13 @@ def get_catalogue(ra, dec, radius_deg, path, query=query_gaia):
         return None, provenance
     plain = _plain(rows)
     provenance.update(service=service, query=text, n_rows=len(rows), sha256=_checksum(plain))
-    with open(path, "w") as handle:
-        json.dump({"provenance": provenance, "columns": list(COLUMNS), "rows": plain}, handle)
+    partial = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(partial, "w") as handle:
+            json.dump({"provenance": provenance, "columns": list(COLUMNS), "rows": plain}, handle)
+        os.replace(partial, path)               # never a half-written catalogue at ``path``
+    except OSError as error:
+        print("WARNING: the Gaia catalogue could not be saved to %s: %s" % (path, error))
     return _table(rows), provenance
 
 
