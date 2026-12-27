@@ -23,7 +23,9 @@ def pytest_runtest_makereport(item, call):
         return
     if _PLACEHOLDER in str(call.excinfo.value):
         report.outcome = "skipped"
-        report.wasxfail = None
+        # a report that carries ``wasxfail`` is printed as an expected failure, and pytest crashes on an empty reason
+        if hasattr(report, "wasxfail"):
+            del report.wasxfail
         report.longrepr = (str(item.fspath), item.location[1] or 0,
                            "Skipped: real WEAVE data not available (set PYAPS_TEST_DATA)")
 
