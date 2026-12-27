@@ -263,6 +263,7 @@ These control how sources are detected in the white-light image.
 | `--seg2d_deblend_mode` | `fixed` / `auto` | `auto` | `fixed` = `sep` deblending with `seg2d_deblend_nthresh` only (the behaviour before 2026-11-13). `auto` = the same, then, in a crowded field only, blends of point sources are split into their stars; a sparse field, a galaxy or any parent that fails a safety rule is returned exactly as with `fixed`. Set `fixed` to turn it off. See [aps_ifu_seg2d_robust.md](aps_ifu_seg2d_robust.md) section 7. |
 | `--seg2d_radii_factor` | float | `8.0` | Kron radius scale factor. Multiplied by the fitted Kron radius to define the aperture boundary. Larger values capture more outer flux at the cost of more contamination. |
 | `--seg2d_max_targets` | int | `150` | Safety cap on the number of 2D detections kept (0 = off). Above it the brightest detections (by flux) are kept and a WARNING is printed; see [aps_ifu_seg2d_robust.md](aps_ifu_seg2d_robust.md). Command-line only (the runner does not pass it). |
+| `--seg2d_aps_thresh` | number / `calibrate` | `2.5` | threshold on the APS white image of a full-coverage cube when `--seg2d_ext_thresh` is `None`; see aps_ifu_seg2d_aps.md |
 
 > **MIFU mode:** For MIFU observations `seg2d_extract` and
 > `seg2d_exclude_ctarg` are automatically forced to `False` since MIFU

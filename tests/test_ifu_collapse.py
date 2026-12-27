@@ -1,4 +1,7 @@
 """APS-built white image (aps_ifu_collapse) on synthetic spectra."""
+import json
+import pathlib
+
 import numpy as np
 import pytest
 
@@ -64,3 +67,36 @@ def test_grid_follows_aps_id():
 def test_unknown_weighting_is_rejected():
     with pytest.raises(ValueError):
         C.collapse_spectra([_arm(2, 3700, 3800, 1.0, 1.0)], "median")
+
+
+def test_footprint_fill_tells_full_cubes_from_lattices():
+    full = np.full((60, 60), np.nan)
+    full[10:50, 10:50] = 1.0
+    full[25, 25] = np.nan           # one hole
+    assert C.footprint_fill(full) > 0.99
+    lattice = full.copy()
+    lattice[::3] = np.nan
+    lattice[1::3] = np.where(np.isfinite(lattice[1::3]), lattice[1::3], np.nan)
+    assert C.footprint_fill(lattice) < 0.75
+    assert C.footprint_fill(np.zeros((5, 5))) == 0.0
+
+
+@pytest.mark.parametrize("value,expected", [("2.5", 2.5), ("3", 3.0), ("calibrate", None), ("Calibrate", None)])
+def test_aps_thresh_argument(value, expected):
+    from PyAPS.aps_ifu_prepare import _aps_thresh_arg
+    assert _aps_thresh_arg(value) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "auto"])
+def test_aps_thresh_argument_rejects(value):
+    from PyAPS.aps_ifu_prepare import _aps_thresh_arg
+    with pytest.raises(ValueError):
+        _aps_thresh_arg(value)
+
+
+def test_shipped_lifu_configs_use_the_aps_image():
+    root = pathlib.Path(__file__).resolve().parents[1] / "configs" / "ExGal_configs"
+    for name in ("LR11", "LR21", "LR41", "HR11", "HR21", "HR41"):
+        cfg = json.loads((root / f"LIFU{name}.json").read_text())
+        flat = json.dumps(cfg)
+        assert '"seg2d_white_src": "APS"' in flat and '"seg2d_aps_thresh": "2.5"' in flat

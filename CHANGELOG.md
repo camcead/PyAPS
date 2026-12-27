@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU LIFU seg2d now runs on the APS white-light image; fixed threshold 2.5 on full-coverage cubes, 2026-12-27; doc/aps_ifu_seg2d_aps.md)
+- LIFU configs: `seg2d_white_src = APS`, `seg2d_aps_thresh = 2.5` (new key and `--seg2d_aps_thresh`: a number or `calibrate`). Gappy cubes keep the per-image calibration. Checked on held-out cubes; targets and therefore L2 patches can differ from before.
+
 ### Added (IFU seg2d: white-light image built by APS, `seg2d_white_src = APS`, 2026-12-27; new module `aps_ifu_collapse.py`)
 - The image comes from the spectra APSOB delivers (sensitivity function, sky subtraction, gap masks), full range of both arms, one weight per wavelength from the field's median variance; `<headname>_white_maps.fits` holds error and coverage maps. The default stays `weave` (CPS COLLAPSE3).
 

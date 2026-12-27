@@ -24,12 +24,14 @@ from typing import NamedTuple
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
+from scipy import ndimage
 
 WEIGHTINGS = ("common", "voxel", "uniform")
 DEFAULT_MIN_COVERAGE = 0.5
 _CPS_COLLAPSE_EXT = 6   # only its WCS is used
 _SAMPLE_SPAXELS = 2000  # spaxels used for the median variance of each channel
 _CHUNK = 2048
+FULL_COVERAGE_FILL = 0.9   # footprint / filled footprint; below it the cube is a fibre lattice
 
 
 class WhiteImage(NamedTuple):
@@ -142,6 +144,17 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
             ivar[i] = t.spectra[k].ivar
         arms.append((wave, flux, ivar))
     return arms, aps_ids
+
+
+def footprint_fill(image: np.ndarray) -> float:
+    """Fraction of the filled outline of the footprint that has data. About 1 for dithered cubes,
+    about 0.55 for undithered ones, where the gaps between fibres stay empty."""
+    data = np.isfinite(image) & (image != 0)
+    if not data.any():
+        return 0.0
+    closed = ndimage.binary_closing(np.pad(data, 6), iterations=3)
+    solid = ndimage.binary_fill_holes(closed)[6:-6, 6:-6]
+    return float(data.sum() / max((solid | data).sum(), 1))
 
 
 def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:

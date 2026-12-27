@@ -545,7 +545,7 @@ def getimages(ra, dec, size=240, filters="giryz"):
 #############################################################
 class ifu_seg2d ():
 
-    def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None):
+    def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -617,6 +617,9 @@ class ifu_seg2d ():
                 print('Something goes wrong with the white_images param. Try2: Using white_src input, instead...')
 
 
+        self.thresh_rule = 'explicit' if ext_thresh is not None else 'calibrated'
+        self.white_fill = None
+
         ### Creating white-light image: 2 possible scenarios, or an image built by APS
         if (white_src).upper().replace(" ", "") == 'APS':
             # No fallback to the CPS collapse: the two images differ (units, weights, masks), so a
@@ -624,6 +627,15 @@ class ifu_seg2d ():
             print('Building the white-light image with APS (calibrated, masked, inverse-variance weighted)')
             self.whiteimage = aps_ifu_collapse.build_white(infiles, self.headname, self.outpath,
                                                            **(white_flags or {}))
+            self.white_fill = aps_ifu_collapse.footprint_fill(fits.getdata(self.whiteimage))
+            # On full-coverage cubes a fixed threshold replaces the per-image calibration (unless a
+            # threshold was given, or aps_thresh is None). Gappy cubes keep the calibration.
+            if self.ext_thresh is None and aps_thresh is not None and \
+                    self.white_fill >= aps_ifu_collapse.FULL_COVERAGE_FILL:
+                self.ext_thresh = float(aps_thresh)
+                self.thresh_rule = 'aps_fixed'
+            print('seg2d: footprint fill %.2f, threshold %s' % (self.white_fill, self.thresh_rule
+                  if self.ext_thresh is None else '%s %.2f' % (self.thresh_rule, float(self.ext_thresh))))
 
         elif (white_src).upper().replace(" ", "") in ['PANSTARR1', 'PS1', 'PAN', 'PS']:
             print('Using PS1 to create white-light image')
@@ -935,6 +947,7 @@ class ifu_seg2d ():
         summary = dict(
             ext_thresh=float(ext_thresh), minarea=float(minarea), deblend_nthresh=int(deblend_nthresh),
             mode=('auto' if self._seg2d_est else 'explicit'),
+            thresh_rule=getattr(self, 'thresh_rule', None), white_fill=getattr(self, 'white_fill', None),
             calibration_ok=est.get('calibration_ok'), fibre_footprint_px=est.get('fibre_px'),
             minarea_from_psf=est.get('minarea_psf'),
             sky_level=sky_info.get('level'), sky_rms=sky_info.get('rms'),
@@ -1443,6 +1456,7 @@ def ifu_worker_prepare(
     seg2d=False,
     seg2d_white_images=None,
     seg2d_white_src="weave",
+    seg2d_aps_thresh=2.5,
     seg2d_search_gaia=True,
     seg2d_extract=True,
     seg2d_exclude_ctarg=True,
@@ -1718,6 +1732,7 @@ def ifu_worker_prepare(
             infiles, headname, outpath,
             white_images=seg2d_white_images,
             white_src=seg2d_white_src,
+            aps_thresh=seg2d_aps_thresh,
             white_flags=dict(sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
                              tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio),
             search_gaia=seg2d_search_gaia,
@@ -1994,6 +2009,17 @@ After this script completes, run in parallel:
 import argparse
 
 
+def _aps_thresh_arg(value):
+    """argparse type of --seg2d_aps_thresh: a positive number, or 'calibrate' (returned as None)."""
+    text = str(value).strip().lower()
+    if text == 'calibrate':
+        return None
+    number = float(text)
+    if not number > 0:
+        raise ValueError("--seg2d_aps_thresh must be positive or 'calibrate'")
+    return number
+
+
 def _deblend_mode_arg(value):
     """argparse type of --seg2d_deblend_mode: 'fixed' or 'auto' (anything else is an error, not a silent default)"""
     try:
@@ -2021,6 +2047,9 @@ def ifu_runner(options=None):
             (("--seg2d",), dict(type=str2bool, default=False)),
             (("--seg2d_white_images",), dict(type=none_or_str, default=None)),
             (("--seg2d_white_src",), dict(type=none_or_str, default="weave")),
+            (("--seg2d_aps_thresh",), dict(type=_aps_thresh_arg, default=2.5,
+                help="threshold on the APS white image of a full-coverage cube when --seg2d_ext_thresh is "
+                     "None: a number (default 2.5) or 'calibrate' (per-image calibration)")),
             (("--seg2d_search_gaia",), dict(type=str2bool, default=True)),
             (("--seg2d_extract",), dict(type=str2bool, default=True)),
             (("--seg2d_exclude_ctarg",), dict(type=str2bool, default=True)),
@@ -2134,6 +2163,7 @@ def ifu_runner(options=None):
         seg2d=args.seg2d,
         seg2d_white_images=seg2d_white_images,
         seg2d_white_src=args.seg2d_white_src,
+        seg2d_aps_thresh=args.seg2d_aps_thresh,
         seg2d_search_gaia=args.seg2d_search_gaia,
         seg2d_extract=args.seg2d_extract,
         seg2d_exclude_ctarg=args.seg2d_exclude_ctarg,
