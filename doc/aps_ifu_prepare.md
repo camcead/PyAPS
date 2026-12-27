@@ -423,14 +423,15 @@ the typical single-pixel error: `level` (median sky-fibre flux) and `spread` (ha
 
 | State | Rule |
 |---|---|
-| `failed` | `abs(level) > 1`, or `spread > 2` with more than half of the object fibres negative |
-| `suspect` | `spread > 2` only: the sky fibres disagree, for instance because some fall on stars |
+| `failed` | `level < -1`, or `spread > 2` with more than half of the object fibres negative (over-subtracted); or `level > 1` with `spread <= 2` (under-subtracted) |
+| `suspect` | `spread > 2` only: the sky fibres disagree, for instance because some fall on stars or nebulosity |
 | `ok` | neither |
 | `unknown` | no provenance, files missing, or fewer than 5 live sky fibres |
 
 The limits come from the sky fibres of 2026 observations: low-resolution exposures have a spread below
 1 in most cases and above 3 when something is wrong; a blank field has many negative object fibres with a small
-spread, so that fraction is not used alone. The result is a flag only: a `SKYQC` line, a warning, and
+spread, so that fraction is not used alone. Over 2026: of 266 low-resolution observations 13 have a failed
+exposure and 5 are suspect; of 59 high-resolution ones none fails and 19 are suspect. The result is a flag only: a `SKYQC` line, a warning, and
 `<head>_skyqc.json`. Nothing is removed or changed.
 
 ### Optional: 3D Matched-Filter Emission-Line Detection (seg3d)

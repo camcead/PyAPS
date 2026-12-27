@@ -52,10 +52,12 @@ def test_over_subtracted_exposure_is_failed(tmp_path):
     assert res['flag'] == 'failed'
     assert [e['state'] for e in res['exposures']] == ['ok', 'failed']
     assert _check(tmp_path, dict(sky_level=-1.5))['flag'] == 'failed'    # sky fibres off zero
+    assert _check(tmp_path, dict(sky_level=1.5))['flag'] == 'failed'     # under-subtracted: all sky fibres high
 
 
 def test_sky_fibres_on_stars_are_suspect_not_failed(tmp_path):
     assert _check(tmp_path, dict(sky_spread=6.0, obj_level=2.0))['flag'] == 'suspect'
+    assert _check(tmp_path, dict(sky_level=1.5, sky_spread=6.0, obj_level=2.0))['flag'] == 'suspect'   # on nebulosity
 
 
 def test_nothing_to_judge_is_unknown(tmp_path):

@@ -8,9 +8,10 @@ noise. Three numbers per exposure and arm, the first two in units of the typical
   spread   half the 16-84 % range of those fibre medians
   objneg   fraction of the object fibres whose median flux is negative
 
-  failed   |level| > LEVEL_MAX, or spread > SPREAD_MAX with more than NEG_MAX of the object fibres negative
-           (the sky was over-subtracted)
-  suspect  spread > SPREAD_MAX only: the sky fibres disagree, for instance because some fall on stars
+  failed   level < -LEVEL_MAX, or spread > SPREAD_MAX with more than NEG_MAX of the object fibres negative
+           (over-subtracted), or level > LEVEL_MAX with a small spread (under-subtracted)
+  suspect  spread > SPREAD_MAX only: the sky fibres disagree, for instance because some fall on stars or
+           nebulosity (which also lifts their level)
   ok       neither
 
 A blank field has many negative object fibres with a small spread, so objneg alone is not used. Nothing is changed
@@ -57,7 +58,9 @@ def classify(stats):
     if stats['level'] is None:
         return None
     wide = stats['spread'] > SPREAD_MAX
-    if abs(stats['level']) > LEVEL_MAX or (wide and (stats['objneg'] or 0.0) > NEG_MAX):
+    over = stats['level'] < -LEVEL_MAX or (wide and (stats['objneg'] or 0.0) > NEG_MAX)
+    under = stats['level'] > LEVEL_MAX and not wide   # a wide spread means light on some sky fibres, not the model
+    if over or under:
         return 'failed'
     return 'suspect' if wide else 'ok'
 
