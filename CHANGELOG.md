@@ -14,9 +14,11 @@ All notable changes to PyAPS are documented here. The format follows
 
 ### Fixed (IFU 3D detection loads the measured ivar of each arm, 2026-12-27)
 - The `seg3d` cube load still rescaled the two arms' ivar to equal chi-square before joining them. It now keeps the measured ivars, as the Gal and ExGal loads do. Where the arms overlap, the joined flux is weighted by the measured noise.
+
 ### Added (IFU: Gaia catalogue module, not yet wired in, 2026-12-27)
 - `aps_ifu_catalog`: a saved, repeatable Gaia DR3 catalogue per field (three TAP services, then VizieR; no 50-row cut; works offline once saved), proper motion applied, a star rule with a galaxy veto, mask radius by magnitude and seeing, and flags for line candidates on stars. `aps_ifu_prepare` is unchanged for now.
 - Tests: `tests/test_ifu_catalog.py`; doc `doc/aps_ifu_catalog.md`.
+
 ### Added (IFU: measured noise of collapsed images and cubes, not yet used by the pipeline, 2026-12-27)
 - `aps_ifu_noisemodel`: noise against aperture size from the source-free spaxels of a field, for the collapsed image and for narrow slices of the cube, and the true over pipeline noise per wavelength. On blank sky the noise of a collapsed image is many times its error map; see [doc/aps_ifu_noisemodel.md](doc/aps_ifu_noisemodel.md).
 - Tests: `tests/test_ifu_noisemodel.py`.
