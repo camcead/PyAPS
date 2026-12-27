@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (seg3d purity scan could not ask for a threshold above the merge floor, 2026-12-27)
+- The scan grid ended at S/N 15, which is the merge floor of the shipped LIFU configs. It now reaches 50. A threshold where the purity is measured below `seg3d_merge_min_purity` is no longer used: the next higher passing one is taken, or nothing is merged. This can only raise thresholds or enable a merge above 15 on fields where nothing passed before.
+
 ### Fixed (seg3d group purity scan ignored the configured minimum number of lines, 2026-12-27)
 - The scan counted groups of 2 lines while the merge asked for `seg3d_merge_group_min_lines` (3 in the shipped LIFU configs). It now uses the same number. Tests: `tests/test_seg3d_merge.py`.
 

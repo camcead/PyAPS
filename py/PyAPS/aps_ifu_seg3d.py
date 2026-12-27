@@ -793,6 +793,11 @@ def edge_distance_veto(cands: list[Candidate], good_bins: np.ndarray,
 # Empirical purity via negative-side (sign-flipped) detections
 # ----------------------------------------------------------------------
 
+#: trial thresholds of the purity scans (the run's detection threshold is added). The grid has to reach well
+#: above the floors of the merge (15 in the shipped configs), or the scan cannot show that a higher one is needed.
+SCAN_THRESHOLDS = (7.0, 8.0, 9.0, 10.0, 12.0, 15.0, 18.0, 21.0, 25.0, 30.0, 40.0, 50.0)
+
+
 def catalog_at_threshold(snr_cubes, fwhms_pix, residual, wave, threshold,
                           resolvedness_min_frac, max_npix, coincidence_min_count,
                           good_bins=None, min_edge_dist_px=3.0, min_npix=3) -> list[Candidate]:
@@ -1327,6 +1332,16 @@ def post_veto_group_purity_scan(cands_pos: list[Candidate], cands_neg: list[Cand
     return results
 
 
+def _check_at_threshold(trustworthy, threshold, purity_target):
+    """The lowest trusted scan entry at or above `threshold` must reach the target. If it does, or nothing there
+    can be measured, `threshold` stands; if it fails, the lowest higher passing threshold is used, or None."""
+    above = sorted((t, p) for t, p in trustworthy if t >= threshold)
+    if not above or above[0][1] >= purity_target:
+        return threshold
+    later = [t for t, p in above if p >= purity_target]
+    return min(later) if later else None
+
+
 def resolve_group_min_snr(group_purity_scan, min_snr_floor: float = 10.0,
                            purity_target: float = 0.8, min_n_trust: int = 3):
     """resolve_merge_min_snr's exact logic, applied to a group_purity_scan
@@ -1350,6 +1365,11 @@ def resolve_group_min_snr(group_purity_scan, min_snr_floor: float = 10.0,
                        f"that measurement -- disabling the multi-line path for this field")
     calibrated = min(passing)
     effective = calibrated if min_snr_floor is None else max(min_snr_floor, calibrated)
+    checked = _check_at_threshold(trustworthy, effective, purity_target)
+    if checked is None:
+        return None, (f"group purity measured at combined S/N>={effective} is below {purity_target} and no higher "
+                       f"threshold of the scan reaches it -- disabling the multi-line path for this field")
+    effective = checked
     return effective, (f"group purity-calibrated threshold={calibrated} (purity>={purity_target} "
                         f"with n_pos>={min_n_trust} groups), floor={min_snr_floor} -> using {effective}")
 
@@ -1435,7 +1455,8 @@ def resolve_merge_min_snr(purity_scan, min_snr_floor: float = 10.0,
     Returns (effective_min_snr, reason_str). effective_min_snr is
     max(min_snr_floor, the smallest sufficiently-well-sampled threshold
     whose purity >= purity_target) -- the floor can only be raised, never
-    lowered, by this calibration. If no scanned threshold both clears
+    lowered, by this calibration. A purity measured below the target at or
+    just above that value raises it further (see _check_at_threshold). If no scanned threshold both clears
     purity_target AND has enough candidates to trust, returns
     (None, reason) -- signalling the caller to skip merging for this field
     entirely rather than fall back to an uncalibrated guess.
@@ -1451,6 +1472,11 @@ def resolve_merge_min_snr(purity_scan, min_snr_floor: float = 10.0,
                        f"disabling merge for this field rather than guessing")
     calibrated = min(passing)
     effective = max(min_snr_floor, calibrated)
+    checked = _check_at_threshold(trustworthy, effective, purity_target)
+    if checked is None:
+        return None, (f"purity measured at S/N>={effective} is below {purity_target} and no higher threshold of "
+                       f"the scan reaches it -- disabling merge for this field rather than guessing")
+    effective = checked
     return effective, (f"purity-calibrated threshold={calibrated} (purity>={purity_target} with "
                         f"n_pos>={min_n_trust}), floor={min_snr_floor} -> using {effective}")
 
@@ -1956,7 +1982,7 @@ def run_seg3d(
     n_new = sum(1 for _, is_new in flagged if is_new)
     print(f"  {n_new}/{len(cands)} have no continuum counterpart")
 
-    scan_thresholds = sorted(set(purity_scan_thresholds or [threshold, 7.0, 8.0, 9.0, 10.0, 12.0, 15.0]))
+    scan_thresholds = sorted(set(purity_scan_thresholds or (threshold,) + SCAN_THRESHOLDS))
     snr_neg = [matched_filter_snr(-residual, ivar_use, spatial_sigma_pix, s) for s in spectral_sigmas_pix]
     purity_scan = post_veto_purity_scan(snr_pos, snr_neg, fwhms, residual, cube.wave, scan_thresholds,
                                          resolvedness_min_frac, max_npix, coincidence_min_count,

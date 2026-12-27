@@ -749,6 +749,10 @@ immediately after this step, rather than duplicating that machinery here.
                                       # docstring
 ```
 
+Both purity scans try S/N 6 (the detection threshold), 7, 8, 9, 10, 12, 15, 18, 21, 25, 30, 40 and 50, so that
+they reach well above the merge floors. A threshold whose measured purity (with enough candidates to
+trust) is below the target is not used: the next higher one that passes is taken, or nothing is merged.
+
 The group purity scan counts groups with the same minimum number of lines as the merge
 (`seg3d_merge_group_min_lines`; 2 when the group path is off).
 

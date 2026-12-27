@@ -45,3 +45,24 @@ def test_group_purity_scan_uses_the_configured_minimum_number_of_lines(monkeypat
     assert _run(monkeypatch, group_min_lines=None)[1]["min_lines"] == 2    # group path off: scan still reported
     text = (ROOT / "py/PyAPS/aps_ifu_prepare.py").read_text()
     assert "group_min_lines=seg3d_merge_group_min_lines,\n            )\n            candidates_fname" in text
+
+
+def test_purity_scan_reaches_above_the_shipped_merge_floors(monkeypatch):
+    out, _ = _run(monkeypatch)
+    for scan in (out["purity_scan"], out["group_purity_scan"]):
+        thresholds = [row[0] for row in scan]
+        assert max(thresholds) >= 3 * 15.0 and 15.0 in thresholds
+
+
+def test_measured_purity_below_target_at_the_floor_raises_the_threshold():
+    # passes at 8, measured and failing at the floor of 15, passes again at 18
+    scan = [(8.0, 100, 2, 0.98), (15.0, 40, 8, 0.80), (18.0, 30, 0, 1.0), (30.0, 3, 0, 1.0)]
+    assert sg.resolve_merge_min_snr(scan, min_snr_floor=15.0, purity_target=0.95)[0] == 18.0
+    assert sg.resolve_group_min_snr(scan, min_snr_floor=15.0, purity_target=0.95)[0] == 18.0
+    # nothing above the floor passes: no merge
+    assert sg.resolve_merge_min_snr(scan[:2], min_snr_floor=15.0, purity_target=0.95)[0] is None
+    assert sg.resolve_group_min_snr(scan[:2], min_snr_floor=15.0, purity_target=0.95)[0] is None
+    # too few candidates at and above the floor to measure: the floor stays, as before
+    assert sg.resolve_merge_min_snr([(8.0, 100, 2, 0.98), (15.0, 4, 2, 0.5)], 15.0, 0.95)[0] == 15.0
+    # the floor passes: unchanged
+    assert sg.resolve_merge_min_snr([(8.0, 100, 2, 0.98), (15.0, 40, 0, 1.0)], 15.0, 0.95)[0] == 15.0
