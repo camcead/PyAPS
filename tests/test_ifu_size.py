@@ -55,6 +55,13 @@ def test_gaps_in_the_cube_do_not_move_the_radius():
     assert out["radius"] == pytest.approx(25.0, abs=2.0)
 
 
+def test_one_low_ring_at_the_edge_of_the_data_is_not_an_edge_of_the_galaxy():
+    rows = [(0.75, 9.0, 1.0), (2.25, 6.0, 1.0), (3.75, 0.5 * LEVEL, 0.3), (5.25, 0.5 * LEVEL, 0.05)]
+    assert Z.isophote_radius(rows, LEVEL) == (3.75, False)
+    rows[3] = (5.25, 0.5 * LEVEL, 0.3)
+    assert Z.isophote_radius(rows, LEVEL) == (3.75, True)
+
+
 @pytest.mark.parametrize("columns", [("RA", "DEC", "SMA_SB24", "SMA_SB25", "GALAXY"),
                                      ("RAJ2000", "DEJ2000", "SMASB24", "SMASB25", "Name")])
 def test_galaxy_table_match(tmp_path, columns):

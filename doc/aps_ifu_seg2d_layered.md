@@ -12,8 +12,9 @@ For a large object the patch-table axes are the isophotal diameter. Note that th
 
 1. **Large objects first.** The 5500-7000 A image is smoothed (sigma 2") and searched at the surface
    brightness of 24 mag/arcsec2. Each object found is sized on the elliptical isophote (`aps_ifu_size`):
-   the radius where the median of elliptical rings drops below that level. No sky is subtracted inside the
-   field; if the data end first, the radius is a lower limit and is flagged. A candidate on a confirmed star
+   the radius where the median of elliptical rings drops below that level (two rings in a row, each with data
+   over at least a quarter of it). No sky is subtracted inside the field; if the data end first, the radius is
+   a lower limit and is flagged. A candidate on a confirmed star
    is not treated as a galaxy.
 2. **Their light is removed** with the clipped median of elliptical rings (one centre, axis ratio and angle
    per object).

@@ -63,14 +63,14 @@ def ring_profile(image: np.ndarray, x0: float, y0: float, q: float, theta: float
 
 
 def isophote_radius(profile, level: float):
-    """(radius, reached). The first ring below `level` whose successor is below it too; if the data end
-    first, the radius of the last usable ring and reached = False (a lower limit)."""
+    """(radius, reached). The first ring below `level` whose successor, also usable, is below it too; if the
+    data end first, the radius of the last usable ring and reached = False (a lower limit)."""
     last = 0.0
     for i, (r, median, fraction) in enumerate(profile):
         if fraction < MIN_RING_FRACTION:
             break
         nxt = profile[i + 1] if i + 1 < len(profile) else None
-        if median < level and (nxt is None or nxt[2] < MIN_RING_FRACTION or nxt[1] < level):
+        if median < level and nxt is not None and nxt[2] >= MIN_RING_FRACTION and nxt[1] < level:
             return r, True
         last = r
     return last, False
