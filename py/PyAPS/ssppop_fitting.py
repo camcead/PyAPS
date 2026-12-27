@@ -7,6 +7,7 @@ import warnings
 import numpy
 import emcee
 from   astropy.io          import fits
+from   PyAPS               import aps_seed
 #from   joblib              import Parallel, delayed
 import matplotlib.pyplot   as plt
 from scipy.spatial import Delaunay
@@ -167,6 +168,7 @@ def ssppop_fitting(data,error,model_indices,params,tri,labels,nwalkers,nchain,pl
     # Defining an initial set of walkers
     zpt   = numpy.mean(params,axis=0)
     kick = [0.05,0.05,0.05]
+    aps_seed.seed_monte_carlo(data, error)   # walkers and sampler: same data, same result
     p0   = [zpt+kick*numpy.random.randn(ndim) for i in range(nwalkers)]
 
     # Setting up the sampler

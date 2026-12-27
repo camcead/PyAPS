@@ -8,6 +8,8 @@
 **Applies to:** WEAVE LIFU and MIFU observations, galaxy and QSO targets
 **Maintained by:** CASU, Institute of Astronomy, University of Cambridge
 
+> **IFU cube corrections (2026-12-27):** flux of cube spaxels, errors of spatial and Voronoi bins and spaxel positions are corrected when the cube is read. See [aps_cube_corrections.md](aps_cube_corrections.md).
+
 ---
 
 ## Table of Contents

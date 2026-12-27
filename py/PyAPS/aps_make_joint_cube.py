@@ -14,7 +14,7 @@ import json
 import numpy as np
 import PyAPS
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool, l1_fileinfo, gen_targlist, l1_to_image
-from PyAPS import aps_constants
+from PyAPS import aps_constants, aps_cube_corrections
 import scipy
 import matplotlib
 # matplotlib.use('Agg')
@@ -145,6 +145,14 @@ def make_joint_cube(infiles, output_fname, aps_ids=None,skysub=True, targsrvy= N
     h7_joint['EXTNAME'] = ('JOINT_DATA_COLLAPSE', 'Updated by APS')
 
 
+
+    # The spaxels written here come from APSOB: flux per spaxel. Say so, and give the corrected position
+    # grid, so that reading this file again applies neither correction a second time.
+    factors = targs_joint.cube_flux_factor()
+    for header in (h1_joint, h2_joint, h3_joint, h4_joint, h6_joint, h7_joint):
+        header.update(aps_cube_corrections.corrected_header(header, h0_joint))
+        if factors:
+            header['APSFSCAL'] = (float(next(iter(factors.values()))), 'APS: factor applied to cube spaxel flux')
 
     # preparing HDUs of the output
     print(f"Writing the final output to {output_fname}")
