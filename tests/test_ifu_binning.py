@@ -1,0 +1,140 @@
+"""Voronoi bins of cube spaxels are built on the S/N that allows for shared fibres."""
+import numpy as np
+import pytest
+from astropy.io import fits
+
+from PyAPS import ExGalPrepare, aps_cube_corrections as cc
+
+
+def cube_file(path, nx=40, ny=36):
+    header = fits.Header()
+    for key, value in (("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"), ("CRVAL1", 150.0), ("CRVAL2", 30.0),
+                       ("CD1_1", -0.5 / 3600), ("CD2_2", 0.5 / 3600)):
+        header[key] = value
+    primary = fits.Header([("OBSMODE", "LIFU"), ("CASUVERS", "0.95")])
+    fits.HDUList([fits.PrimaryHDU(header=primary),
+                  fits.ImageHDU(np.zeros((2, ny, nx), "f4"), header)]).writeto(path)
+    return str(path)
+
+
+def test_eta_by_size_follows_the_factor_of_compact_bins(tmp_path):
+    """A cube without its single exposures takes the table: the curve returns it at every size."""
+    factor = cc.eta_by_size(cube_file(tmp_path / "c.fit"), np.arange(1, 40 * 36 + 1))
+    table = dict(cc.ETA_TABLE)
+    for n in (1, 2, 8):
+        assert factor(n) == pytest.approx(table[n], rel=1e-6)
+    sizes = np.array([1, 3, 10, 100, 1000, 5000])
+    assert np.all(np.diff(factor(sizes)) >= 0)
+    assert factor(5000) == factor(1024)                     # no extrapolation beyond the largest size
+
+
+def test_a_field_smaller_than_the_sizes(tmp_path):
+    factor = cc.eta_by_size(cube_file(tmp_path / "c.fit"), np.arange(1, 6))
+    assert factor(1) == pytest.approx(1.0) and factor(100) == factor(4)
+
+
+def test_setup_scales_the_target_and_counts_raw_spaxels(tmp_path, monkeypatch):
+    monkeypatch.delenv("APS_BIN_COVARIANCE", raising=False)
+    cube = cube_file(tmp_path / "c.fit")
+    configs = {"TARGET_SNR": 30.0, "TARGET_SNR_SCALE": 0.5}
+    shared = ExGalPrepare.bin_snr_setup(configs, [cube], [[1, 2], [3, 4, 5], [], [41]])
+    assert configs["TARGET_SNR"] == 15.0
+    assert list(shared["n_raw"]) == [2, 3, 0, 1] and callable(shared["eta_of_n"])
+    configs = {"TARGET_SNR": "20"}
+    ExGalPrepare.bin_snr_setup(configs, [cube], [1, 2, 3])
+    assert configs["TARGET_SNR"] == pytest.approx(20 * ExGalPrepare.TARGET_SNR_SCALE)
+
+
+@pytest.mark.parametrize("target", ["None", None, 0.0])
+def test_setup_leaves_a_configuration_without_target_alone(tmp_path, target):
+    configs = {"TARGET_SNR_GAL": target}
+    assert ExGalPrepare.bin_snr_setup(configs, ["unused"], [1, 2], "TARGET_SNR_GAL") == {}
+    assert configs["TARGET_SNR_GAL"] == target
+
+
+def test_setup_is_off_with_the_covariance_switch(monkeypatch):
+    monkeypatch.setenv("APS_BIN_COVARIANCE", "0")
+    configs = {"TARGET_SNR": 30.0}
+    assert ExGalPrepare.bin_snr_setup(configs, ["unused"], [1, 2]) == {}
+    assert configs["TARGET_SNR"] == 30.0
+
+
+def test_sn_func_divides_by_the_factor_of_the_raw_count():
+    signal, noise = np.ones(6), np.ones(6)
+    index = np.arange(4)
+    plain = ExGalPrepare.sn_func(index, signal=signal, noise=noise)
+    assert plain == pytest.approx(2.0)
+    n_raw = np.array([2, 2, 3, 3, 1, 1])
+    real = ExGalPrepare.sn_func(index, signal=signal, noise=noise, covar_vor=0.5,
+                                eta_of_n=lambda n: n / 10.0, n_raw=n_raw)
+    assert real == pytest.approx(2.0 / 1.0)                 # 10 raw spaxels, covar_vor not applied on top
+
+
+def make_bins(tmp_path, name, target, **shared):
+    ny = nx = 40
+    y, x = (v.ravel().astype(float) for v in np.mgrid[:ny, :nx])
+    n = x.size
+    blank = np.zeros(n)
+    configs = {"VORONOI": 1, "MIN_SNR": 0.0, "TARGET_SNR": target, "COVAR_VOR": 0.0,
+               "CONFIG_FILE": "test", "infiles": []}
+    out = tmp_path / name
+    out.mkdir()
+    bins = ExGalPrepare.define_voronoi_bins(
+        1, np.arange(n) + 1, np.array(["t"] * n), np.array(["c"] * n), x, y, blank, blank,
+        np.zeros(n, int), blank, blank, np.ones(n), np.ones(n), 1.0, np.ones(n), target, 0.0,
+        np.arange(n), np.array([], int), "x", str(out) + "/", configs, **shared)
+    table = fits.getdata(out / "x_table.fits", 1)
+    return np.bincount(bins.astype(int)), table
+
+
+def test_bins_reach_the_target_in_real_signal_to_noise(tmp_path):
+    pytest.importorskip("powerbin")
+    plain, _ = make_bins(tmp_path, "plain", 5.0)
+    shared, table = make_bins(tmp_path, "shared", 5.0, eta_of_n=lambda n: np.full(np.shape(n), 2.0),
+                              n_raw=np.ones(1600, int))
+    assert np.median(plain) == pytest.approx(25, rel=0.25)          # S/N = sqrt(n)
+    assert np.median(shared) == pytest.approx(100, rel=0.25)        # S/N = sqrt(n) / 2
+    # the table keeps the quadrature-sum S/N, which bin_error_correction then divides
+    for b in np.unique(table["BIN_ID"]):
+        member = table["BIN_ID"] == b
+        assert table["SNRBIN"][member][0] == pytest.approx(np.sqrt(member.sum()), rel=1e-6)
+
+
+def test_a_failed_regularisation_keeps_the_accretion_bins():
+    calls = []
+
+    class Fake:
+        @staticmethod
+        def PowerBin(xy, capacity_spec, regul=True, **kwargs):
+            calls.append((regul, kwargs["target_capacity"]))
+            if regul:
+                raise ValueError("data must be finite, check for nan or inf values")
+            return "bins"
+
+    assert ExGalPrepare._powerbin(Fake, None, None, 25.0, 1.0) == "bins"
+    assert calls == [(True, 25.0), (False, 25.0)]                  # the target is not lowered
+
+
+def test_other_binning_errors_are_not_hidden():
+    class Fake:
+        @staticmethod
+        def PowerBin(xy, capacity_spec, **kwargs):
+            raise ValueError("something else")
+
+    with pytest.raises(ValueError, match="something else"):
+        ExGalPrepare._powerbin(Fake, None, None, 25.0, 1.0)
+
+
+def test_a_bin_number_without_members_is_closed_up(tmp_path, monkeypatch):
+    class Bins:
+        def __init__(self, xy, capacity_spec, **kwargs):
+            half = len(xy) // 2
+            self.bin_num = np.where(np.arange(len(xy)) < half, 0, 2)       # number 1 has no member
+            self.xybin = np.array([[1.0, 1.0], [np.nan, np.nan], [2.0, 2.0]])
+            self.bin_capacity = np.array([4.0, np.nan, 9.0])
+            self.npix = np.array([half, 0, len(xy) - half])
+
+    monkeypatch.setitem(__import__("sys").modules, "powerbin", type("m", (), {"PowerBin": Bins}))
+    counts, table = make_bins(tmp_path, "gap", 5.0)
+    assert list(counts) == [800, 800]
+    assert np.all(np.isfinite(table["SNRBIN"])) and set(table["BIN_ID"]) == {0, 1}

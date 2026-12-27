@@ -796,6 +796,30 @@ def coincidence_veto(cands: list[Candidate], wave: np.ndarray, wave_tol_pix: int
     return kept, bad_waves
 
 
+#: radius in native spaxels of the closing that bridges the gaps between fibres of one pointing
+FIBRE_GAP_PX = 4
+
+
+def field_footprint(covered: np.ndarray, bin_factor: int = 1, gap_px: int = FIBRE_GAP_PX) -> np.ndarray:
+    """The outline of the observed field on the detection grid, from the native coverage (ivar > 0 anywhere).
+
+    The gaps between fibres are closed first: a single pointing covers only about half of the spaxels, and read
+    as they are, those gaps would put every position next to an "edge". A detection bin belongs to the field
+    when at least half of its spaxels do.
+    """
+    y, x = np.ogrid[-gap_px:gap_px + 1, -gap_px:gap_px + 1]
+    disc = x * x + y * y <= gap_px * gap_px
+    padded = np.pad(covered, gap_px + 1)
+    closed = ndimage.binary_fill_holes(ndimage.binary_closing(padded, structure=disc))
+    closed = closed[gap_px + 1:-gap_px - 1, gap_px + 1:-gap_px - 1]
+    if bin_factor <= 1:
+        return closed
+    ny, nx = closed.shape
+    cut = closed[:ny - ny % bin_factor, :nx - nx % bin_factor]
+    blocks = cut.reshape(cut.shape[0] // bin_factor, bin_factor, cut.shape[1] // bin_factor, bin_factor)
+    return blocks.mean(axis=(1, 3)) >= 0.5
+
+
 def edge_distance_veto(cands: list[Candidate], good_bins: np.ndarray,
                         min_dist_px: float = 3.0) -> list[Candidate]:
     """Reject candidates within min_dist_px (Euclidean, detection-grid
@@ -830,6 +854,11 @@ def edge_distance_veto(cands: list[Candidate], good_bins: np.ndarray,
 # ----------------------------------------------------------------------
 # Empirical purity via negative-side (sign-flipped) detections
 # ----------------------------------------------------------------------
+
+#: trial thresholds of the purity scans (the run's detection threshold is added). The grid has to reach well
+#: above the floors of the merge (15 in the shipped configs), or the scan cannot show that a higher one is needed.
+SCAN_THRESHOLDS = (7.0, 8.0, 9.0, 10.0, 12.0, 15.0, 18.0, 21.0, 25.0, 30.0, 40.0, 50.0)
+
 
 def catalog_at_threshold(snr_cubes, fwhms_pix, residual, wave, threshold,
                           resolvedness_min_frac, max_npix, coincidence_min_count,
@@ -1155,7 +1184,7 @@ def estimate_seg2d_params(image: np.ndarray, minarea_factor: float = 1.0,
         if fibre_px:
             print(f"  fibre-footprint image (footprint {fibre_px:.0f} px): minarea floor "
                   f"{SEG2D_FIBRE_MIN_FRAC:g} x footprint -> minarea={minarea}")
-        print(f"  robust sky: level={sky.get('level', float('nan')):.0f} rms={sky.get('rms', float('nan')):.0f} "
+        print(f"  robust sky: level={sky.get('level', float('nan')):.6g} rms={sky.get('rms', float('nan')):.6g} "
               f"(plain sep.Background would give back={sky.get('sep_back')} rms={sky.get('sep_rms')}; "
               f"{100 * sky.get('rejected_fraction', 0):.1f}% of the pixels rejected as outliers)")
         print(f"  ext_thresh purity calibration (target purity>={purity_target}, "
@@ -1368,6 +1397,16 @@ def post_veto_group_purity_scan(cands_pos: list[Candidate], cands_neg: list[Cand
     return results
 
 
+def _check_at_threshold(trustworthy, threshold, purity_target):
+    """The lowest trusted scan entry at or above `threshold` must reach the target. If it does, or nothing there
+    can be measured, `threshold` stands; if it fails, the lowest higher passing threshold is used, or None."""
+    above = sorted((t, p) for t, p in trustworthy if t >= threshold)
+    if not above or above[0][1] >= purity_target:
+        return threshold
+    later = [t for t, p in above if p >= purity_target]
+    return min(later) if later else None
+
+
 def resolve_group_min_snr(group_purity_scan, min_snr_floor: float = 10.0,
                            purity_target: float = 0.8, min_n_trust: int = 3):
     """resolve_merge_min_snr's exact logic, applied to a group_purity_scan
@@ -1391,6 +1430,11 @@ def resolve_group_min_snr(group_purity_scan, min_snr_floor: float = 10.0,
                        f"that measurement -- disabling the multi-line path for this field")
     calibrated = min(passing)
     effective = calibrated if min_snr_floor is None else max(min_snr_floor, calibrated)
+    checked = _check_at_threshold(trustworthy, effective, purity_target)
+    if checked is None:
+        return None, (f"group purity measured at combined S/N>={effective} is below {purity_target} and no higher "
+                       f"threshold of the scan reaches it -- disabling the multi-line path for this field")
+    effective = checked
     return effective, (f"group purity-calibrated threshold={calibrated} (purity>={purity_target} "
                         f"with n_pos>={min_n_trust} groups), floor={min_snr_floor} -> using {effective}")
 
@@ -1476,7 +1520,8 @@ def resolve_merge_min_snr(purity_scan, min_snr_floor: float = 10.0,
     Returns (effective_min_snr, reason_str). effective_min_snr is
     max(min_snr_floor, the smallest sufficiently-well-sampled threshold
     whose purity >= purity_target) -- the floor can only be raised, never
-    lowered, by this calibration. If no scanned threshold both clears
+    lowered, by this calibration. A purity measured below the target at or
+    just above that value raises it further (see _check_at_threshold). If no scanned threshold both clears
     purity_target AND has enough candidates to trust, returns
     (None, reason) -- signalling the caller to skip merging for this field
     entirely rather than fall back to an uncalibrated guess.
@@ -1492,6 +1537,11 @@ def resolve_merge_min_snr(purity_scan, min_snr_floor: float = 10.0,
                        f"disabling merge for this field rather than guessing")
     calibrated = min(passing)
     effective = max(min_snr_floor, calibrated)
+    checked = _check_at_threshold(trustworthy, effective, purity_target)
+    if checked is None:
+        return None, (f"purity measured at S/N>={effective} is below {purity_target} and no higher threshold of "
+                       f"the scan reaches it -- disabling merge for this field rather than guessing")
+    effective = checked
     return effective, (f"purity-calibrated threshold={calibrated} (purity>={purity_target} with "
                         f"n_pos>={min_n_trust}), floor={min_snr_floor} -> using {effective}")
 
@@ -1567,7 +1617,8 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
 
     A candidate is merged if it has no_continuum_counterpart AND is not
     already within dedup_radius_arcsec of an existing non-mask patch_table
-    row, AND EITHER of two independent paths qualifies it:
+    row or of a brighter (higher S/N) candidate being merged, AND EITHER of
+    two independent paths qualifies it:
 
       (a) single-line path: snr >= the EFFECTIVE minimum SNR, which is
           min_snr UNLESS a purity_scan is supplied, in which case
@@ -1778,6 +1829,21 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
         n_rejected = int((~keep_mask).sum())
         candidates = candidates[keep_mask]
 
+    # One object, one target: of the candidates within dedup_radius_arcsec of each other (lines of one
+    # extended object falling in neighbouring detection pixels) only the one of highest S/N is merged.
+    if len(candidates) > 1:
+        coords = SkyCoord(ra=np.asarray(candidates["RA_icrs"]) * u.degree,
+                          dec=np.asarray(candidates["DEC_icrs"]) * u.degree)
+        first, second, _, _ = coords.search_around_sky(coords, dedup_radius_arcsec * u.arcsec)
+        neighbours = {}
+        for i, j in zip(first, second):
+            neighbours.setdefault(int(i), []).append(int(j))
+        kept = np.zeros(len(candidates), dtype=bool)
+        for i in np.argsort(-np.asarray(candidates["snr"], dtype=float), kind="stable"):
+            kept[i] = not any(kept[j] for j in neighbours.get(int(i), []))
+        n_rejected += int((~kept).sum())
+        candidates = candidates[kept]
+
     if len(candidates) == 0:
         return patch_table, 0, n_rejected, empty_ids
 
@@ -1853,6 +1919,7 @@ def run_seg3d(
     min_edge_dist_px: float = 3.0,
     purity_scan_thresholds: list[float] | None = None,
     group_radius_px: float = 0.0,
+    group_min_lines: int | None = 2,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -1882,24 +1949,7 @@ def run_seg3d(
 
     spectral_sigmas_pix = [f / FWHM_SIGMA for f in spectral_fwhm_pix]
     fwhms = [s * FWHM_SIGMA for s in spectral_sigmas_pix]
-    scan_thresholds = sorted(set(purity_scan_thresholds or [threshold, 7.0, 8.0, 9.0, 10.0, 12.0, 15.0]))
-
-    # white-light image of all arms (the files' own collapse) and the continuum sources on the binned grid
-    collapse = sum(fits.getdata(f, 6).astype(np.float64) for f, _, _ in arms)
-    if spatial_bin > 1:
-        collapse = bin_image_spatial(collapse, spatial_bin)
-    sep_bin = max(1, spatial_bin)
-    objects = sep_catalog(collapse, bw=max(4, 32 // sep_bin), bh=max(4, 32 // sep_bin),
-                           minarea=max(3, 20 // sep_bin ** 2))
-    print(f"  {len(objects)} continuum sources from sep (binned grid)")
-    bmask = None
-    n_bright_masked = 0
-    if not no_bright_mask and len(objects) > 0:
-        bmask = bright_source_mask(collapse.shape, objects, radius_factor=bright_mask_radius_factor,
-                                    min_radius=bright_mask_min_radius)
-        n_bright_masked = int(bmask.sum())
-        print(f"  bright-source mask: excluding {n_bright_masked}/{bmask.size} spaxels "
-              f"({100 * n_bright_masked / bmask.size:.1f}%) around {len(objects)} continuum sources")
+    scan_thresholds = sorted(set(purity_scan_thresholds or (threshold,) + SCAN_THRESHOLDS))
 
     cands: list[Candidate] = []
     cands_neg: list[Candidate] = []
@@ -1908,6 +1958,8 @@ def run_seg3d(
     n_masked_wave = n_rej_npix = n_rej_edge = 0
     wcs_use, effective_pixscale, shape = None, pixscale_arcsec, None
 
+    # load one arm at a time and keep it binned
+    loaded, collapse = [], 0.0
     for arm, (fname, lo, hi) in enumerate(arms):
         cube = load_wavelength_range([fname], lo, hi, sens_corr=sens_corr, mask_gaps=mask_gaps,
                                       safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum,
@@ -1921,17 +1973,35 @@ def run_seg3d(
                 print(f"  spatial binning {spatial_bin}x{spatial_bin} ({effective_pixscale}\"/bin)")
         elif cube.data.shape[1:] != shape:
             raise ValueError(f"arm {fname} has another spatial grid: {cube.data.shape[1:]} against {shape}")
-
         good_wave = wavelength_mask(cube.wave, sky_dominated_min_A=sky_mask_min_A)
         n_masked_wave += int((~good_wave).sum())
         cube.ivar = apply_wavelength_mask(cube.ivar, good_wave)
+        # field outline for the edge veto: from coverage alone, BEFORE the bright-source mask, so that a star's
+        # exclusion zone is never taken for the field edge
+        good_bins = field_footprint(np.any(cube.ivar > 0, axis=0), spatial_bin)
         if spatial_bin > 1:
             cube.data, cube.ivar = bin_cube_spatial(cube.data, cube.ivar, spatial_bin)
+            cube.collapse = bin_image_spatial(cube.collapse, spatial_bin)
+        collapse = collapse + cube.collapse
+        loaded.append((cube, good_wave, good_bins))
 
-        # coverage alone (any wavelength with ivar > 0), BEFORE the bright-source mask, so that a star's
-        # exclusion zone is never taken for the field edge
-        good_bins = np.any(cube.ivar > 0, axis=0)
+    # continuum sources of the white-light image of all arms, and the mask around them
+    sep_bin = max(1, spatial_bin)
+    objects = sep_catalog(collapse, bw=max(4, 32 // sep_bin), bh=max(4, 32 // sep_bin),
+                           minarea=max(3, 20 // sep_bin ** 2))
+    print(f"  {len(objects)} continuum sources from sep (binned grid)")
+    bmask = None
+    n_bright_masked = 0
+    if not no_bright_mask and len(objects) > 0:
+        bmask = bright_source_mask(collapse.shape, objects, radius_factor=bright_mask_radius_factor,
+                                    min_radius=bright_mask_min_radius)
+        n_bright_masked = int(bmask.sum())
+        print(f"  bright-source mask: excluding {n_bright_masked}/{bmask.size} spaxels "
+              f"({100 * n_bright_masked / bmask.size:.1f}%) around {len(objects)} continuum sources")
 
+    for arm in range(len(loaded)):
+        cube, good_wave, good_bins = loaded[arm]
+        loaded[arm] = None
         print(f"  continuum removal: {continuum_method}")
         if continuum_method == "pca":
             residual = continuum_subtract_pca(cube.data, cube.ivar, good_wave,
@@ -2003,8 +2073,10 @@ def run_seg3d(
     print("  purity vs threshold: " +
           ", ".join(f"SNR>{t:.0f}:{p:.2f}" for t, _, _, p in purity_scan))
 
+    # the same minimum number of lines the merge asks of a group (2 when the group path is off)
     group_purity_scan = post_veto_group_purity_scan(cands, cands_neg, scan_thresholds,
-                                                      radius_px=group_radius_px)
+                                                      radius_px=group_radius_px,
+                                                      min_lines=group_min_lines or 2)
     print("  group purity vs combined-S/N threshold: " +
           ", ".join(f"S/N>{t:.0f}:{p:.2f}({n_pos}v{n_neg})"
                      for t, n_pos, n_neg, p in group_purity_scan))

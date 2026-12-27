@@ -604,7 +604,7 @@ def mosL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '_AP
 
 ########################################################
 
-def ifuExGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '_APS' , EMIPPXF_LEVEL='BIN', LS_RES='ADAPTED', patch_area = None, patch_id = None, UAPSID=None, no_spec_ext=False):
+def ifuExGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '_APS' , EMIPPXF_LEVEL='BIN', LS_RES='ADAPTED', patch_area = None, patch_id = None, UAPSID=None, no_spec_ext=False, zwarn=None):
 
     # create a placeholder to store all apsqflags
     _apsqflag_list = []
@@ -614,7 +614,7 @@ def ifuExGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix=
     super_product = True if stacking_level ==4 else False
 
     hdulist = fits.HDUList()
-    hdu0= generate_PrimaryHDU(infiles, IFU_MODE=True,wlranges = wlranges, patch_id=patch_id, patch_area=patch_area, UAPSID=UAPSID)
+    hdu0= generate_PrimaryHDU(infiles, IFU_MODE=True,wlranges = wlranges, patch_id=patch_id, patch_area=patch_area, UAPSID=UAPSID, patch_zwarn=zwarn)
 
     hdulist.append(hdu0)
 
@@ -682,7 +682,7 @@ def ifuExGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix=
 
 ########################################################
 
-def ifuGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '_APS', patch_area = None, patch_id = None, UAPSID=None, no_spec_ext=False):
+def ifuGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '_APS', patch_area = None, patch_id = None, UAPSID=None, no_spec_ext=False, zwarn=None):
 
     # create a placeholder to store all apsqflags
     _apsqflag_list = []
@@ -693,7 +693,7 @@ def ifuGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '
 
 
     hdulist = fits.HDUList()
-    hdu0= generate_PrimaryHDU(infiles, IFU_MODE=True, wlranges = wlranges, patch_id=patch_id, patch_area=patch_area, UAPSID=UAPSID)
+    hdu0= generate_PrimaryHDU(infiles, IFU_MODE=True, wlranges = wlranges, patch_id=patch_id, patch_area=patch_area, UAPSID=UAPSID, patch_zwarn=zwarn)
 
     hdulist.append(hdu0)
 
@@ -752,7 +752,8 @@ def get_header_value(header, keyword):
 
 
 
-def generate_PrimaryHDU(infiles, IFU_MODE=False, wlranges=None, patch_id=None, patch_area=None, UAPSID=None):
+def generate_PrimaryHDU(infiles, IFU_MODE=False, wlranges=None, patch_id=None, patch_area=None, UAPSID=None,
+                        patch_zwarn=None):
     '''
     Generate primary header for the final APS product, contains CPS and APS params
     '''
@@ -867,6 +868,11 @@ def generate_PrimaryHDU(infiles, IFU_MODE=False, wlranges=None, patch_id=None, p
             prmHDR['P_A'] = (patch_area[2], 'Patch param: Total length (diameter) of semi-major axis [arcsec]')
             prmHDR['P_B'] = (patch_area[3], 'Patch param: Total length (diameter) of semi-minor axis [arcsec]')
             prmHDR['P_THETA'] = (patch_area[4], 'Patch param: Rotation in degrees anti-clockwise')
+
+    # Redrock warning of the redshift the patch was analysed at (IFU patches)
+    if patch_zwarn is not None:
+        flag = int(patch_zwarn) if np.isfinite(patch_zwarn) else -1
+        prmHDR['APSZWARN'] = (flag, 'ZWARN of the patch redshift (-1 unknown)')
 
     # also add APS related header keywords
 

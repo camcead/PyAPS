@@ -245,7 +245,7 @@ For each row in the patch table, the loop:
 2. Skips rows where `CLASS` is not `GALAXY` or `QSO` — these go to `aps_Gal_worker` instead
 3. Skips rows where `Z` is NaN (no redshift available)
 
-For valid targets, the patch aperture is constructed from the row's `RA_icrs`, `DEC_icrs`, `A_world`, `B_world`, and `angle` columns. For single large targets with `ctarg_excluded=True`, the aperture radius is enhanced by a factor of 3 to ensure the full galaxy extent is captured.
+For valid targets, the patch aperture is constructed from the row's `RA_icrs`, `DEC_icrs`, `A_world`, `B_world`, and `angle` columns. For single large targets with `ctarg_excluded=True`, the aperture radius is enhanced by a factor of 3 to ensure the full galaxy extent is captured. Not for large objects of `seg2d_mode = layered` (listed in `<head>_seg2d_layers.fits`): their axes are the isophotal diameter already (`aps_ifu_size.aperture_factor`).
 
 Mask regions (type=M rows) from the same patch table are passed as `mask_areas` to `ifu_ExGal_prepare`, which forwards them to APSOB for spatial exclusion.
 
@@ -541,6 +541,10 @@ The JSON config file (`LIFULR11.json`, `LIFUHR11.json`, etc.) controls all scien
 ```
 
 `VORONOI=1` enables adaptive Voronoi tessellation, using the **PowerBin** engine (Cappellari 2025) as of v1.9 — see [Section 11](#11-spaxel-weighted-lsf-and-resolution-buckets) for the binning-engine note and the resolution-bucketing mechanism below. `VORONOI=0` treats each spatial bin as its own Voronoi bin. `TARGET_SNR: "None"` triggers automatic derivation from the data. `COVAR_VOR` corrects for spatial noise correlations (Garcia-Benito et al. 2015); set to `0.0` to disable.
+
+**Bins are built on the S/N with shared fibres (IFU cubes).** Neighbouring spaxels share fibres, so the noise of a bin is larger than the quadrature sum of its spaxels by a factor that grows with its size (about 1.3 for 2 spaxels, 3.5 for 50; see [aps_cube_corrections.md](aps_cube_corrections.md)). The binning divides by this factor, computed from the fibre geometry of the field, and `COVAR_VOR` is then not applied. `TARGET_SNR` (configured or automatic 20/30/40) is still given on the old scale, where spaxels count as independent; the binning aims at `TARGET_SNR x TARGET_SNR_SCALE` (default 0.375, so 7.5, 11.25 and 15), which keeps the number of bins about as before. `TARGET_SNR_GAL` of the Galactic stage is scaled in the same way. `SNRBIN` in the bin table is the S/N with shared fibres, as before this change. `APS_BIN_COVARIANCE=0` switches both corrections off.
+
+If the library's regularisation step fails (it can leave a bin empty when the target is close to the S/N of single spaxels), its accretion bins are used at the same target; before, the target was halved, and after three attempts the field was left without binning.
 
 ### Spaxel-weighted LSF
 

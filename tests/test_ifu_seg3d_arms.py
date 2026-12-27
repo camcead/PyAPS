@@ -21,16 +21,6 @@ def header():
     return h
 
 
-def arm_file(path, lo, hi):
-    h = header()
-    h["CRVAL3"], h["CD3_3"], h["NAXIS3"] = lo, 1.0, int(hi - lo)
-    cube = fits.ImageHDU(header=h)
-    image = fits.ImageHDU(np.ones((NY, NX), "f4"))
-    hdus = [fits.PrimaryHDU(), cube] + [fits.ImageHDU() for _ in range(4)] + [image, image.copy()]
-    fits.HDUList(hdus).writeto(path, output_verify="ignore")
-    return str(path)
-
-
 def fake_loader(lines, loads):
     """noise cubes with Gaussian lines: lines = [(wavelength, y, x, peak)]"""
     def load(infiles, lmin, lmax, **kwargs):
@@ -48,7 +38,7 @@ def fake_loader(lines, loads):
 
 
 def search(tmp_path, monkeypatch, ranges, lines, **kwargs):
-    files = [arm_file(tmp_path / f"arm{i}.fit", lo, hi) for i, (lo, hi) in enumerate(ranges)]
+    files = [f"arm{i}.fit" for i in range(len(ranges))]
     loads = []
     monkeypatch.setattr(seg3d, "load_wavelength_range", fake_loader(lines, loads))
     monkeypatch.setattr(seg3d, "_native_wave_range", dict(zip(files, ranges)).get)
@@ -115,3 +105,16 @@ def test_a_failure_of_the_search_fails_the_step_and_is_recorded(tmp_path, monkey
         aps_ifu_prepare.ifu_worker_prepare([str(tmp_path / "a.fit")], "x", str(tmp_path) + "/", str(patch),
                                            IFU_params=str(params), seg3d=True, seg2d=False, class_patch=False)
     assert "no usable channel" in fits.getheader(tmp_path / "x_seg3d_candidates.fits", 1)["SEG3DERR"]
+
+
+def test_fibre_gaps_are_not_the_field_edge():
+    covered = np.zeros((80, 80), bool)
+    yy, xx = np.mgrid[:80, :80]
+    for cy in range(12, 70, 7):                                  # one pointing: discs with gaps between them
+        for cx in range(12, 70, 7):
+            covered |= (yy - cy) ** 2 + (xx - cx) ** 2 <= 2.6 ** 2
+    assert covered[12:68, 12:68].mean() < 0.55
+    outline = seg3d.field_footprint(covered)
+    assert outline[20:60, 20:60].all() and not outline[:5].any() and not outline[:, -5:].any()
+    binned = seg3d.field_footprint(covered, 4)
+    assert binned.shape == (20, 20) and binned[5:15, 5:15].all() and not binned[0].any()

@@ -1440,6 +1440,10 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     # Resolve seg2d / class params:
     # priority: IFU_params JSON > script_params YAML > hardcoded default
     seg2d_white_src      = get_ifu_param(conf_json, conf, 'seg2d_white_src',      'weave')
+    # threshold on the APS white image of full-coverage cubes: a number, or 'calibrate'
+    seg2d_aps_thresh     = get_ifu_param(conf_json, conf, 'seg2d_aps_thresh',     '2.5')
+    seg2d_mode           = get_ifu_param(conf_json, conf, 'seg2d_mode',           'sep')
+    seg2d_false_rate     = get_ifu_param(conf_json, conf, 'seg2d_false_rate',     '0.5')
     seg2d_search_gaia    = get_ifu_param(conf_json, conf, 'seg2d_search_gaia',    'True')
     seg2d_extract        = get_ifu_param(conf_json, conf, 'seg2d_extract',        'True')
     seg2d_exclude_ctarg  = get_ifu_param(conf_json, conf, 'seg2d_exclude_ctarg',  'True')
@@ -1532,6 +1536,9 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --class_ntop '       + conf['class_ntop']
         + ' --seg2d_white_images '     + str(seg2d_white_images)
         + ' --seg2d_white_src '        + seg2d_white_src
+        + ' --seg2d_aps_thresh '       + seg2d_aps_thresh
+        + ' --seg2d_mode '             + seg2d_mode
+        + ' --seg2d_false_rate '       + seg2d_false_rate
         + ' --seg2d_search_gaia '      + seg2d_search_gaia
         + ' --seg2d_extract '          + seg2d_extract
         + ' --seg2d_exclude_ctarg '    + seg2d_exclude_ctarg

@@ -57,6 +57,7 @@ from PyAPS.aps_ifu_utils import (
 from PyAPS.aps_L2merge import ifuExGalL2merge
 from PyAPS.aps_utils import APSOB, apply_redshift_to_fwhm_corrected, gen_targlist
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
+from PyAPS.aps_ifu_size import aperture_factor, isophotal_apertures
 from PyAPS import IFUExGalEMIPPXF, IFUExGalLS, IFUExGalPPXF
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
 from PyAPS import ExGalPrepare as ExGalPrepare
@@ -910,6 +911,9 @@ def ifu_ExGal_prepare(
                 np.nanquantile(spatial_bins["snr"], 0.9))
             print(f"TARGET_SNR auto-set to {configs['TARGET_SNR']}")
 
+        shared = ExGalPrepare.bin_snr_setup(configs, infiles, spatial_bins["aps_ids"]) \
+            if configs["VORONOI"] == 1 else {}
+
         binNum = ExGalPrepare.define_voronoi_bins(
             configs["VORONOI"],
             spatial_bins["aps_ids"], spatial_bins["targid"],
@@ -920,7 +924,7 @@ def ifu_ExGal_prepare(
             spatial_bins["signal"],  spatial_bins["noise"],
             cube["pixelsize"],       spatial_bins["snr"],
             configs["TARGET_SNR"],   configs["COVAR_VOR"],
-            idx_inside, idx_outside, headname, outpath, configs,
+            idx_inside, idx_outside, headname, outpath, configs, **shared,
         )
 
         # aps_id (raw spaxel) -> final Voronoi/PowerBin bin id, composed
@@ -972,6 +976,8 @@ def ifu_ExGal_prepare(
                 np.nanquantile(cube["snr"], 0.9))
             print(f"TARGET_SNR auto-set to {configs['TARGET_SNR']}")
 
+        shared = ExGalPrepare.bin_snr_setup(configs, infiles, cube["aps_id"]) if configs["VORONOI"] == 1 else {}
+
         binNum = ExGalPrepare.define_voronoi_bins(
             configs["VORONOI"],
             cube["aps_id"], cube["targid"], cube["cname"],
@@ -980,7 +986,7 @@ def ifu_ExGal_prepare(
             cube["y_0"],    cube["signal"], cube["noise"],
             cube["pixelsize"], cube["snr"],
             configs["TARGET_SNR"], configs["COVAR_VOR"],
-            idx_inside, idx_outside, headname, outpath, configs,
+            idx_inside, idx_outside, headname, outpath, configs, **shared,
         )
 
         # No spatial pre-binning stage here -- binNum maps directly onto
@@ -1206,6 +1212,9 @@ def ifu_ExGal(
     from PyAPS import aps_ifu_patch_pool as pool
     tally = PatchTally('ExGal', outpath, headname)
 
+    # large objects of seg2d_mode = layered: their aperture is the isophotal diameter already
+    isophotal = [] if patch_array_mode else isophotal_apertures(patch_file)
+
     # Pass 1 (cheap, in table order): which rows are patches to run
     tasks = []
     for trgs in wp_table:
@@ -1224,17 +1233,14 @@ def ifu_ExGal(
             proper_targets -= 1
             continue
 
-        # Radius enhancement for single / large targets
-        path_area = float(trgs["A_world"]) * float(trgs["B_world"])
+        # Radius enhancement for single / large targets (not for isophotal sizes)
         if patch_array_mode:
             enhanced_rad_factor = 1.0
-        elif (
-            len(wp_table[wp_table["type"] == "T"]) == 1 and ctarg_excluded
-        ) or (path_area > 0.4 * 0.00054 and ctarg_excluded):
-            enhanced_rad_factor = 3.0
-            print(f"  Single/large ExGal target — radius x{enhanced_rad_factor}")
         else:
-            enhanced_rad_factor = 1.0
+            enhanced_rad_factor = aperture_factor(
+                trgs, len(wp_table[wp_table["type"] == "T"]), ctarg_excluded, isophotal)
+            if enhanced_rad_factor != 1.0:
+                print(f"  Single/large ExGal target — radius x{enhanced_rad_factor}")
 
         patch_area = [
             float(trgs["RA_icrs"]),  float(trgs["DEC_icrs"]),
@@ -1256,7 +1262,7 @@ def ifu_ExGal(
                     for m in mask_rows
                 ]
 
-        z, zerr, _ = first_valid_z(trgs)
+        z, zerr, zwarn = first_valid_z(trgs)
         if np.isnan(z):
             print("** ExGAL: skip — NaN redshift  id=%d. "
                   "Use class_patch=True or provide Z in patch_array."
@@ -1264,8 +1270,12 @@ def ifu_ExGal(
             proper_targets -= 1
             continue
 
+        if zwarn > 0:
+            print("** ExGAL: NOTE: id=%d is analysed at Z=%.5f, ZWARN=%d (redrock bits %d, APS bits %d; "
+                  "see doc/aps_rr.md)" % (trgs["id"], z, zwarn, int(zwarn) & 0xFFFF, int(zwarn) & ~0xFFFF))
+
         tasks.append({
-            "id": int(trgs["id"]), "z": z, "zerr": zerr, "class_value": class_value,
+            "id": int(trgs["id"]), "z": z, "zerr": zerr, "zwarn": zwarn, "class_value": class_value,
             "patch_area": patch_area, "mask_patch_area": mask_patch_area,
             "cost": pool.estimate_bins(patch_area[2], patch_area[3]),
         })
@@ -1399,7 +1409,7 @@ def _run_exgal_patch(task, inner, ctx):
             infiles, outpath, patch_headname,
             wlranges=ctx["wlranges"], outfile_suffix="_APS",
             EMIPPXF_LEVEL="BIN", LS_RES="ADAPTED",
-            patch_area=patch_area, patch_id=patch_id,
+            patch_area=patch_area, patch_id=patch_id, zwarn=task.get("zwarn"),
             UAPSID=ctx["UAPSID"], no_spec_ext=ctx["no_spec_ext"])
         answer["outcome"] = "written"
 

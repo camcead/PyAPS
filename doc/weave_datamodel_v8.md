@@ -1038,6 +1038,7 @@ Additional keywords for IFU products:
 | **P_B** | real | arcsec | Patch minor-axis length (full diameter) |
 | **P_THETA** | real | deg | Patch rotation angle |
 | **CATOVER** | int | - | Catalogue override flag (1=True, 0=False) |
+| **APSZWARN** | int | - | IFU patch products: redrock ZWARN of the redshift the patch was analysed at (0 none, -1 unknown); bits 0-15 redrock warnings, 16-26 APS fallback history |
 
 
 #### PATCH_TABLE (HDU#1) – Extragalactic

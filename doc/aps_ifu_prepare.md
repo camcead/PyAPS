@@ -263,6 +263,9 @@ These control how sources are detected in the white-light image.
 | `--seg2d_deblend_mode` | `fixed` / `auto` | `auto` | `fixed` = `sep` deblending with `seg2d_deblend_nthresh` only (the behaviour before 2026-11-13). `auto` = the same, then, in a crowded field only, blends of point sources are split into their stars; a sparse field, a galaxy or any parent that fails a safety rule is returned exactly as with `fixed`. Set `fixed` to turn it off. See [aps_ifu_seg2d_robust.md](aps_ifu_seg2d_robust.md) section 7. |
 | `--seg2d_radii_factor` | float | `8.0` | Kron radius scale factor. Multiplied by the fitted Kron radius to define the aperture boundary. Larger values capture more outer flux at the cost of more contamination. |
 | `--seg2d_max_targets` | int | `150` | Safety cap on the number of 2D detections kept (0 = off). Above it the brightest detections (by flux) are kept and a WARNING is printed; see [aps_ifu_seg2d_robust.md](aps_ifu_seg2d_robust.md). Command-line only (the runner does not pass it). |
+| `--seg2d_aps_thresh` | number / `calibrate` | `2.5` | threshold on the APS white image of a full-coverage cube when `--seg2d_ext_thresh` is `None`; see aps_ifu_seg2d_aps.md |
+| `--seg2d_mode` | `sep` | `sep`: one SEP pass. `layered`: large objects first, compact ones on the rest (APS image only; `doc/aps_ifu_seg2d_layered.md`) |
+| `--seg2d_false_rate` | `0.5` | layered mode: the threshold is set for this many false detections per field on the field's noise images; `off` uses `--seg2d_aps_thresh` |
 
 > **MIFU mode:** For MIFU observations `seg2d_extract` and
 > `seg2d_exclude_ctarg` are automatically forced to `False` since MIFU
@@ -413,6 +416,26 @@ A FITS binary table with one row per detected source. Key columns:
 **Aperture convention.** `A_world` and `B_world` are the *full* axis lengths of the extraction ellipse (the `width` and `height` of `regions.EllipseSkyRegion`), not semi-axes. A row with `A_world*3600 = 10` and `B_world*3600 = 6` extracts spaxels up to 5 arcsec from the centre along the major axis and 3 arcsec along the minor axis. Every producer (SEP sources, Gaia mask rows, the full-field row) and consumer (ExGal, Gal, `area`/`mask_areas` selection, cube preview) uses this one meaning; `aps_utils.aperture_sky_region` builds the region. Two parameters keep a historical name but follow the same rule: `make_patch_array(a_arcsec, b_arcsec)` takes full axis lengths, and `seg3d_merge_aperture_arcsec` (default 2.0) is the merged-target aperture diameter, so the default extracts within 1.0 arcsec of the target.
 | `CLASS` | str array | Classification: `GALAXY`, `QSO`, `STAR`, `WD` |
 | `SUBCLASS` | str array | Redrock sub-classification |
+
+### Sky-subtraction quality flag
+
+A stacked cube has no sky fibres, so the preparation stage reads the single exposures named in its
+`PROV####` header cards and looks at their sky fibres (`aps_ifu_skyqc`). Per exposure and arm, in units of
+the typical single-pixel error: `level` (median sky-fibre flux) and `spread` (half the 16-84 % range), and
+`objneg` (fraction of object fibres with negative median flux).
+
+| State | Rule |
+|---|---|
+| `failed` | `level < -1`, or `spread > 2` with more than half of the object fibres negative (over-subtracted); or `level > 1` with `spread <= 2` (under-subtracted) |
+| `suspect` | `spread > 2` only: the sky fibres disagree, for instance because some fall on stars or nebulosity |
+| `ok` | neither |
+| `unknown` | no provenance, files missing, or fewer than 5 live sky fibres |
+
+The limits come from the sky fibres of 2026 observations: low-resolution exposures have a spread below
+1 in most cases and above 3 when something is wrong; a blank field has many negative object fibres with a small
+spread, so that fraction is not used alone. Over 2026: of 266 low-resolution observations 13 have a failed
+exposure and 5 are suspect; of 59 high-resolution ones none fails and 19 are suspect. The result is a flag only: a `SKYQC` line, a warning, and
+`<head>_skyqc.json`. Nothing is removed or changed.
 
 ### Optional: 3D Matched-Filter Emission-Line Detection (seg3d)
 
@@ -752,6 +775,16 @@ immediately after this step, rather than duplicating that machinery here.
                                       # group_multiline_candidates's
                                       # docstring
 ```
+
+Both purity scans try S/N 6 (the detection threshold), 7, 8, 9, 10, 12, 15, 18, 21, 25, 30, 40 and 50, so that
+they reach well above the merge floors. A threshold whose measured purity (with enough candidates to
+trust) is below the target is not used: the next higher one that passes is taken, or nothing is merged.
+
+Candidates within 3″ of each other are merged once (the one of highest S/N), so that the lines of an
+extended object in neighbouring detection pixels do not become separate targets.
+
+The group purity scan counts groups with the same minimum number of lines as the merge
+(`seg3d_merge_group_min_lines`; 2 when the group path is off).
 
 Set `--seg3d_merge_group_min_lines None` to disable the multi-line path
 entirely and fall back to single-line-only merge behaviour.
