@@ -1552,7 +1552,8 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
 
     A candidate is merged if it has no_continuum_counterpart AND is not
     already within dedup_radius_arcsec of an existing non-mask patch_table
-    row, AND EITHER of two independent paths qualifies it:
+    row or of a brighter (higher S/N) candidate being merged, AND EITHER of
+    two independent paths qualifies it:
 
       (a) single-line path: snr >= the EFFECTIVE minimum SNR, which is
           min_snr UNLESS a purity_scan is supplied, in which case
@@ -1762,6 +1763,21 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
         keep_mask = d2d.arcsec > dedup_radius_arcsec
         n_rejected = int((~keep_mask).sum())
         candidates = candidates[keep_mask]
+
+    # One object, one target: of the candidates within dedup_radius_arcsec of each other (lines of one
+    # extended object falling in neighbouring detection pixels) only the one of highest S/N is merged.
+    if len(candidates) > 1:
+        coords = SkyCoord(ra=np.asarray(candidates["RA_icrs"]) * u.degree,
+                          dec=np.asarray(candidates["DEC_icrs"]) * u.degree)
+        first, second, _, _ = coords.search_around_sky(coords, dedup_radius_arcsec * u.arcsec)
+        neighbours = {}
+        for i, j in zip(first, second):
+            neighbours.setdefault(int(i), []).append(int(j))
+        kept = np.zeros(len(candidates), dtype=bool)
+        for i in np.argsort(-np.asarray(candidates["snr"], dtype=float), kind="stable"):
+            kept[i] = not any(kept[j] for j in neighbours.get(int(i), []))
+        n_rejected += int((~kept).sum())
+        candidates = candidates[kept]
 
     if len(candidates) == 0:
         return patch_table, 0, n_rejected, empty_ids

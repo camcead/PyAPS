@@ -753,6 +753,9 @@ Both purity scans try S/N 6 (the detection threshold), 7, 8, 9, 10, 12, 15, 18, 
 they reach well above the merge floors. A threshold whose measured purity (with enough candidates to
 trust) is below the target is not used: the next higher one that passes is taken, or nothing is merged.
 
+Candidates within 3″ of each other are merged once (the one of highest S/N), so that the lines of an
+extended object in neighbouring detection pixels do not become separate targets.
+
 The group purity scan counts groups with the same minimum number of lines as the merge
 (`seg3d_merge_group_min_lines`; 2 when the group path is off).
 

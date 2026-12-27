@@ -66,3 +66,35 @@ def test_measured_purity_below_target_at_the_floor_raises_the_threshold():
     assert sg.resolve_merge_min_snr([(8.0, 100, 2, 0.98), (15.0, 4, 2, 0.5)], 15.0, 0.95)[0] == 15.0
     # the floor passes: unchanged
     assert sg.resolve_merge_min_snr([(8.0, 100, 2, 0.98), (15.0, 40, 0, 1.0)], 15.0, 0.95)[0] == 15.0
+
+
+def _patch_table():
+    from astropy.table import Table
+    nan3 = [[np.nan] * 3]
+    return Table([[1], [150.1], [30.1], [1e-3], [1e-3], [0.0], [0.0], ["T"], nan3, nan3, nan3, [["", "", ""]]],
+                 names=("id", "RA_icrs", "DEC_icrs", "A_world", "B_world", "angle", "flag", "type", "Z", "ZERR",
+                        "ZWARN", "CLASS"),
+                 dtype=[int, float, float, float, float, float, float, "U1", float, float, float, "U18"])
+
+
+def _candidates(offsets_arcsec, snrs):
+    from astropy.table import Table
+    n = len(snrs)
+    return Table(dict(id=np.arange(1, n + 1), RA_icrs=np.full(n, 150.0),
+                      DEC_icrs=30.0 + np.asarray(offsets_arcsec) / 3600.0, wave_A=np.arange(n) * 100.0 + 5000.0,
+                      snr=np.asarray(snrs, float), no_continuum_counterpart=np.ones(n, bool),
+                      group_id=np.arange(n), n_group_lines=np.ones(n, int)))
+
+
+def test_one_object_is_merged_once():
+    # four detections of one object (0, 1, 2 and 2.9 arcsec) and a separate one at 20 arcsec
+    cands = _candidates([1.0, 0.0, 2.0, 2.9, 20.0], [30.0, 40.0, 25.0, 20.0, 22.0])
+    merged, n_new, n_dup, ids = sg.merge_into_patch_table(_patch_table(), cands, min_snr=15.0, class_ntop=3)
+    assert n_new == 2 and n_dup == 3
+    assert sorted(ids.tolist()) == [2, 5]          # the brightest of the clump, and the separate one
+    assert len(merged) == 3
+
+
+def test_neighbours_further_than_the_radius_are_all_kept():
+    cands = _candidates([0.0, 3.5, 7.0], [20.0, 19.0, 18.0])
+    assert sg.merge_into_patch_table(_patch_table(), cands, min_snr=15.0, class_ntop=3)[1] == 3
