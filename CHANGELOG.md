@@ -10,6 +10,7 @@ All notable changes to PyAPS are documented here. The format follows
 - The APS white image and the noise images are in flux per fibre beam (the cube-spaxel factor is divided out) and on the corrected position grid.
 - `aps_ifu_ExGal`: the aperture of a large object from `seg2d_mode = layered` is not tripled (it is the isophotal diameter already); other targets as before. The sidecar gets `ra`, `dec`.
 - Single-exposure fields: the threshold from the inverted image is not below 4 noise units.
+- Compact search on a removed galaxy: the level and small-scale scatter of what is left (medians over 9") replace the scatter of each ring, which with a badly fitting ellipse was the galaxy's own light (17-38 times the noise) and hid real sources.
 
 ### Added (layered IFU seg2d core: large objects first on the 24 mag isophote, compact objects on the rest, threshold from noise, 2026-12-27; `seg2d_mode = layered`, default stays `sep`)
 - New modules `aps_ifu_layered`, `aps_ifu_size`, `aps_ifu_membership` (velocity relative to the large object, labels only), `aps_ifu_noise` (noise-only images from exposure differences); the APS white maps file gets a 5500-7000 A image (`SIZEBAND`); `doc/aps_ifu_seg2d_layered.md`.

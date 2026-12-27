@@ -6,8 +6,9 @@ One path for both kinds of field (one large galaxy, or many objects):
    isophote (aps_ifu_size). No sky is subtracted inside the field; if the data end first the size is a
    lower limit and is flagged.
 2. their light is removed with the median of elliptical rings (fixed centre, axis ratio and angle).
-3. compact objects are searched on what is left, with SEP and deblending. Inside a large object the noise
-   is the structure left in its rings, so that a disc's own texture does not become many sources.
+3. compact objects are searched on what is left, with SEP and deblending. Where a removed object is brighter
+   than LIGHT_LIMIT noise units, the level and the small-scale scatter of what is left (medians over 9 arcsec)
+   are used, so that the texture of a disc does not become many sources.
 5. the threshold can be taken from noise-only images of the same field: the lowest one that gives no more
    than a stated number of false detections per field.
 
@@ -31,6 +32,7 @@ SMOOTH_ARCSEC = 2.0          # Gaussian sigma used to find large objects
 LARGE_RADIUS = SZ.MIN_ISOPHOTE_RADIUS
 STAR_MATCH_ARCSEC = 3.0      # a large candidate this close to a confirmed star is not a galaxy
 MODEL_FLOOR = 0.25           # the model ends where the ring median falls below this times the noise
+LOCAL_ARCSEC = 9.0           # window of the level and texture of what is left after a large object
 DEBLEND_NTHRESH = 32
 DEBLEND_CONT = 0.005
 THRESHOLD_GRID = tuple(np.arange(1.0, 10.01, 0.25))
@@ -100,7 +102,7 @@ def find_large(band: np.ndarray, pixscale: float, stars_xy=()) -> list[dict]:
 
 
 def ring_model(image: np.ndarray, gal: dict, pixscale: float, floor: float, other: np.ndarray | None = None):
-    """(model, ring index map, ring scatter) of one large object from the clipped median of elliptical rings.
+    """(model, ring index map) of one large object from the clipped median of elliptical rings.
     Pixels in `other` (other large objects) are left out of the medians."""
     radius = SZ._elliptical_radius(image.shape, gal["x"], gal["y"], gal["q"], gal["theta"], pixscale)
     index = (radius / SZ.RING_WIDTH).astype(int)
@@ -108,10 +110,9 @@ def ring_model(image: np.ndarray, gal: dict, pixscale: float, floor: float, othe
     if other is not None:
         use &= ~other
     model = np.zeros(image.shape)
-    scatter = np.zeros(image.shape)
     order = np.argsort(index[use], kind="stable")
     ring_of, values = index[use][order], image[use][order]
-    centres, medians, spreads = [], [], []
+    centres, medians = [], []
     for i in range(int(SZ.MAX_RADIUS / SZ.RING_WIDTH)):
         lo, hi = np.searchsorted(ring_of, [i, i + 1])
         if hi - lo < 5:
@@ -127,13 +128,24 @@ def ring_model(image: np.ndarray, gal: dict, pixscale: float, floor: float, othe
         r = (i + 0.5) * SZ.RING_WIDTH
         if med < floor and r > gal["radius"]:
             break
-        centres.append(r); medians.append(max(med, 0.0)); spreads.append(std)
+        centres.append(r); medians.append(max(med, 0.0))
     if not centres:
-        return model, index, scatter
+        return model, index
     inside = radius <= centres[-1] + 0.5 * SZ.RING_WIDTH
     model[inside] = np.interp(radius[inside], centres, medians)
-    scatter[inside] = np.interp(radius[inside], centres, spreads)
-    return model, index, scatter
+    return model, index
+
+
+def local_structure(residual: np.ndarray, pixscale: float, rms: float) -> tuple[np.ndarray, np.ndarray]:
+    """(level, excess) of what is left after the large objects were removed: the median over LOCAL_ARCSEC, and
+    the small-scale scatter around it beyond the noise `rms` (the texture a source there has to stand out from).
+    Both are medians, so a compact source hardly sets them."""
+    size = max(int(round(LOCAL_ARCSEC / pixscale)), 3)
+    near = smooth_image(residual, 1.0 / pixscale)          # for the gaps between fibres only
+    filled = np.where(np.isfinite(residual), residual, near)
+    level = ndimage.median_filter(filled, size=size, mode="nearest")
+    spread = 1.4826 * ndimage.median_filter(np.abs(filled - level), size=size, mode="nearest")
+    return level, np.sqrt(np.clip(spread ** 2 - rms ** 2, 0.0, None))
 
 
 def beam_area(psf_fwhm: float, pixscale: float) -> float:
@@ -158,24 +170,29 @@ def detect(white: np.ndarray, band: np.ndarray, pixscale: float, psf_fwhm: float
                 for g in large]
     residual = np.where(blank, np.nan, white)
     model = np.zeros(white.shape)
-    scatter = np.zeros(white.shape)
     floor = MODEL_FLOOR * (rms if rms else noise_rms(white, mask=np.any(ellipses, axis=0) if ellipses else None))
     for i, gal in enumerate(large):
         other = np.zeros(white.shape, bool)
         for j, ell in enumerate(ellipses):
             if j != i:
                 other |= ell
-        m, _index, s = ring_model(residual, gal, pixscale, floor, other)
+        m, _index = ring_model(residual, gal, pixscale, floor, other)
         model += m
         residual = residual - m
-        scatter = np.maximum(scatter, s)
     any_large = np.any(ellipses, axis=0) if ellipses else np.zeros(white.shape, bool)
     values = residual[np.isfinite(residual) & ~any_large]
     sky = float(np.median(values)) if values.size > 100 else 0.0
     if rms is None:
         rms = noise_rms(residual, mask=any_large)
-    err = np.sqrt(rms ** 2 + scatter ** 2)
-    data = np.where(blank, 0.0, residual - sky)
+    data, err = residual - sky, np.full(white.shape, rms)
+    if large:
+        # where a large object is bright, or was: its own level and texture, not the sky's. Where the model is
+        # no more than noise-bright there is no texture to allow for, and a source would only raise its own noise
+        removed = (model > LIGHT_LIMIT * rms) | any_large
+        level, excess = local_structure(residual, pixscale, rms)
+        data = np.where(removed & np.isfinite(level), residual - level, data)
+        err = np.sqrt(rms ** 2 + np.where(removed, excess, 0.0) ** 2)
+    data = np.where(blank, 0.0, data)
     found, segmap = _extract(data, thresh, minarea, err=err, mask=blank, deblend_nthresh=DEBLEND_NTHRESH,
                              deblend_cont=DEBLEND_CONT, segmentation_map=True)
 

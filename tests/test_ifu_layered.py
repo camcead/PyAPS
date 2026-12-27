@@ -209,3 +209,14 @@ def test_without_a_usable_threshold_the_blank_field_one_is_taken(tmp_path, monke
     result = L.run_field(["cube"], white, maps)
     assert result["calibration"]["noise_source"] == "blank-field threshold"
     assert result["thresh"] == L.FALLBACK_THRESH
+
+
+def test_a_lopsided_galaxy_does_not_hide_a_faint_source_beside_it():
+    """The rings of a lopsided galaxy are uneven; that unevenness must not count as noise of a source on them."""
+    shape = (200, 200)
+    image = _exp_disc(shape, 100, 100, 200.0, 7.0) + _exp_disc(shape, 122, 100, 60.0, 4.0) + _noise(shape) \
+        + _star(shape, 100 - 36, 100, 12.0 * NOISE)
+    result = L.detect(image, image, PIX, 2.6, 4.0, rms=NOISE)
+    assert result["large"]
+    near = [o for o in result["objects"] if np.hypot(o["x"] - 64, o["y"] - 100) * PIX < 2.5]
+    assert len(near) == 1 and near[0]["kind"] == "compact"

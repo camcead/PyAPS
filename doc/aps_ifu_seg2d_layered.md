@@ -22,9 +22,13 @@ All values are flux per fibre beam: the factor `APSOB` puts on cube spaxels (flu
    is not treated as a galaxy.
 2. **Their light is removed** with the clipped median of elliptical rings (one centre, axis ratio and angle
    per object).
-3. **Compact objects are searched on what is left** with SEP and deblending. Inside a large object the noise
-   is the structure left in its rings, so that the texture of a disc does not become many sources. The large
-   object's own centre is not reported a second time.
+3. **Compact objects are searched on what is left** with SEP and deblending. Where a large object's model is
+   brighter than 3 noise units, the median of what is left over 9" is taken off and the small-scale scatter around
+   that median is added to the noise, so that the texture of a disc does not become many sources. (Before, the
+   scatter of each elliptical ring was added: with an ellipse that does not fit, that is the galaxy's own
+   brightness, 17 to 38 times the noise on three tuning fields, and real sources inside and around galaxies were
+   hidden. Bounding the local measure by a fraction of the model was tried too and gave more unexplained
+   detections.) The large object's own centre is not reported a second time.
 4. **Membership by velocity** (`aps_ifu_membership`). A detection on a large object: its spectrum minus that of
    a ring around it, cross-correlated with the ring's (so rotation does not matter); one outside: against the
    centre of the nearest large object. `same` (at most 150 km/s, clear peak) = linked; `different` (more than
@@ -62,23 +66,25 @@ given to either run.
 
 | | layered | before |
 |---|---|---|
-| catalogue objects found (brighter than the field's depth) | 62 of 96 | 54 of 96 |
-| fields meeting the completeness rule (of 12 with objects) | 7 | 7 |
-| close pairs resolved | 9 of 41 | 11 of 41 |
-| objects split | 2 | 3 |
-| detections without a catalogue counterpart | 59 | 311 |
-| unexplained detections inside large galaxies | 6 | 288 |
+| catalogue objects found (brighter than the field's depth) | 62 of 90 | 50 of 90 |
+| close pairs resolved | 9 of 34 | 10 of 34 |
+| objects split | 1 | 3 |
+| detections without a catalogue counterpart | 42 | 311 |
+| unexplained detections inside large galaxies | 4 | 287 |
 
-- Sizes against the atlas (3 galaxies only): one measured within 25 % (23" against 29"); the other two are larger
-  than the field and come out as flagged lower limits.
-- Thresholds from exposure differences: 2.25 to 4.75 noise units, at most 0.5 false per field on the noise images.
-- Single-exposure fields use the inverted image; their thresholds ranged from 2.0 to 8.25, so a floor of 4 noise
-  units was added after this run. This method is weak.
+- A source at the field's 10-sigma depth, put into the image at a free place, is found 278 times of 324 (86 %):
+  97-100 % on fields without a large galaxy, 28-85 % where a galaxy or its halo fills much of the field.
+- Sizes against the atlas (3 galaxies only): one measured within 25 %; the other two are larger than the field
+  and come out as flagged lower limits.
+- Thresholds from exposure differences: at most 0.5 false per field on the noise images.
+- Single-exposure fields use the inverted image (not below 4 noise units). This method is weak.
 - Where a galaxy fills the field or a nebula covers it, the noise images hold source light: the false-detection
   rate cannot be measured there.
 - Velocity classes, on the galaxy's own spectrum faded, shifted and with added noise (five fields): velocities
   recovered to a few km/s, no wrong class, none of 200 noise-only spectra linked. Optimistic, because the clump
   and its reference have the same spectral shape.
-- These numbers were measured before the positions were corrected and before the floor.
+- Tried and not kept, on the same fields: smoothing the search image; a noise term proportional to the galaxy
+  model; a local background (15" or 25" median) in the search, which finds more put-in sources but fewer
+  catalogue objects (56 and 59 of 90).
 
 Tests: `tests/test_ifu_layered.py`, `tests/test_ifu_size.py`, `tests/test_ifu_noise.py` (synthetic data).
