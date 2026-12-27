@@ -267,3 +267,11 @@ def test_mos_line_strength_reads_the_error_as_a_standard_deviation(tmp_path, mon
     with pytest.raises(Stop):
         MOSExGalLS.runModule_LINESTRENGTH(1, "ORIGINAL", 1, {}, 50.0, str(tmp_path) + "/", "", "", "x")
     assert np.median(seen["espec"][:, 1:-1]) == pytest.approx(sigma, rel=0.02)
+
+
+def test_mos_target_noise_has_the_units_of_the_error_spectrum():
+    from PyAPS.aps_mosExGal import target_noise
+
+    espec = np.array([3.0, 3.0, np.nan, 3.0])
+    assert target_noise(espec) == pytest.approx(3.0)
+    assert target_noise(100.0 * espec) == pytest.approx(300.0)

@@ -22,6 +22,7 @@ All notable changes to PyAPS are documented here. The format follows
 - CPS versions (`CASUVERS`) that already carry a fix are listed in `aps_cube_corrections.CPS_FIXED_VERSIONS`, empty today.
 - Binning uses the measured ivars now, so the number of bins of a patch can change.
 - **IFU line-strength errors.** `IFUExGalLS` took the square root of `ESPEC`, which is already a standard deviation, so the errors of the indices depended on the flux unit and were wrong. The MOS route (`MOSExGalLS`, on `ERROR_EMI`) had the same step and is corrected too: MOS line-strength errors change.
+- **MOS ExGal S/N.** The noise of a target was the mean square root of its error spectrum, so the `SNR` column of the MOS table depended on the flux unit. It is the rms of the errors now, as in the IFU route; no threshold reads that column.
 - Tests: `tests/test_cube_corrections.py`.
 
 ### Changed (`FLAG_FR` is a quality bitmask, 0 = no remark; opfmerge never chooses a failed grid; `*_ERR_CAL` NaN for bad FERRE errors, 2026-12-22; APS_FR_V 2.3)
