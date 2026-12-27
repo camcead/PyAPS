@@ -264,6 +264,8 @@ These control how sources are detected in the white-light image.
 | `--seg2d_radii_factor` | float | `8.0` | Kron radius scale factor. Multiplied by the fitted Kron radius to define the aperture boundary. Larger values capture more outer flux at the cost of more contamination. |
 | `--seg2d_max_targets` | int | `150` | Safety cap on the number of 2D detections kept (0 = off). Above it the brightest detections (by flux) are kept and a WARNING is printed; see [aps_ifu_seg2d_robust.md](aps_ifu_seg2d_robust.md). Command-line only (the runner does not pass it). |
 | `--seg2d_aps_thresh` | number / `calibrate` | `2.5` | threshold on the APS white image of a full-coverage cube when `--seg2d_ext_thresh` is `None`; see aps_ifu_seg2d_aps.md |
+| `--seg2d_mode` | `sep` | `sep`: one SEP pass. `layered`: large objects first, compact ones on the rest (APS image only; `doc/aps_ifu_seg2d_layered.md`) |
+| `--seg2d_false_rate` | `0.5` | layered mode: the threshold is set for this many false detections per field on the field's noise images; `off` uses `--seg2d_aps_thresh` |
 
 > **MIFU mode:** For MIFU observations `seg2d_extract` and
 > `seg2d_exclude_ctarg` are automatically forced to `False` since MIFU

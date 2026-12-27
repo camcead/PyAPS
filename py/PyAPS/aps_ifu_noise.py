@@ -74,7 +74,8 @@ def difference_images(exposures) -> list[np.ndarray]:
 
 
 def scale_to(noise_images, white: np.ndarray, mask: np.ndarray | None = None) -> list[np.ndarray]:
-    """Each noise image scaled so that its scatter outside `mask` equals that of the white image there.
+    """Each noise image scaled so that its scatter outside `mask` equals that of `white` there (the white image
+    with the light of large objects removed).
     Images with too little overlap are dropped."""
     out = []
     for image in noise_images:

@@ -112,3 +112,66 @@ def test_threshold_gives_the_stated_false_rate():
                            thresholds=(result["thresh"],))
     assert fresh[0] <= 2.0
     assert L.calibrate_threshold([], MINAREA, 0.5)["thresh"] is None
+
+
+def _write_field(tmp_path, image):
+    from astropy.io import fits
+    hdr = fits.Header()
+    for key, value in (("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"), ("CRVAL1", 150.0), ("CRVAL2", 30.0),
+                       ("CRPIX1", 100.5), ("CRPIX2", 100.5), ("CDELT1", -PIX / 3600), ("CDELT2", PIX / 3600),
+                       ("CUNIT1", "deg"), ("CUNIT2", "deg")):
+        hdr[key] = value
+    fits.writeto(tmp_path / "white.fits", image.astype(np.float32), hdr)
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(image.astype(np.float32), hdr, name="SIZEBAND")]).writeto(
+        tmp_path / "maps.fits")
+    return tmp_path / "white.fits", tmp_path / "maps.fits"
+
+
+def test_field_run_gives_the_patch_table_form_and_the_sidecar(tmp_path):
+    from astropy.table import Table
+    shape = (200, 200)
+    image = _exp_disc(shape, 100, 100, 100.0, 6.0) + _star(shape, 130, 100, 30.0) + _star(shape, 30, 40, 8.0) \
+        + _noise(shape)
+    white, maps = _write_field(tmp_path, image)
+    result = L.run_field([], white, maps, false_rate=0.5)
+    assert result["calibration"]["noise_source"] == "inverted image"   # no single exposures given
+    assert 2.0 <= result["thresh"] <= 6.0
+    objects, segmap, layers = L.as_seg2d_objects(result, radii_factor=8.0)
+    assert len(objects) == 3 and [row["id"] for row in layers] == [1, 2, 3]
+    assert np.all(np.diff(objects["flux"]) <= 0)
+    big = [row for row in layers if row["kind"] == "large"]
+    assert len(big) == 1
+    # the stage multiplies a by radii_factor to get the full axis: it must be the isophotal diameter
+    assert objects["a"][big[0]["id"] - 1] * 8.0 * PIX == pytest.approx(2 * big[0]["radius_arcsec"])
+    linked = [row for row in layers if row["parent_id"] == big[0]["id"]]
+    assert len(linked) == 1 and segmap[100, 130] == linked[0]["id"]
+    L.write_layers(tmp_path / "layers.fits", layers, result)
+    table = Table.read(tmp_path / "layers.fits")
+    assert list(table["id"]) == [1, 2, 3] and table.meta["THRFROM"] == "inverted image"
+    L.write_noise(tmp_path / "noise.fits", result)
+    assert (tmp_path / "noise.fits").exists()
+    fixed = L.run_field([], white, maps, thresh=4.0)
+    assert fixed["thresh"] == 4.0 and fixed["calibration"] is None
+
+
+def test_gaps_between_fibres_do_not_break_a_galaxy():
+    shape = (200, 200)
+    image = _exp_disc(shape, 100, 100, 100.0, 6.0) + _noise(shape)
+    yy, xx = np.indices(shape)
+    lattice = ((xx % 6) < 4) & ((yy % 6) < 4)                 # an undithered cube: 44 % of pixels have data
+    large = L.find_large(np.where(lattice, image, np.nan), PIX)
+    assert len(large) == 1 and np.hypot(large[0]["x"] - 100, large[0]["y"] - 100) * PIX < 3.0
+    assert large[0]["radius"] == pytest.approx(6.0 * np.log(100.0 / SZ.isophote_level()), rel=0.15)
+
+
+def test_noise_is_still_measured_when_a_galaxy_fills_the_field(tmp_path, monkeypatch):
+    from PyAPS import aps_ifu_noise
+    shape = (120, 120)
+    image = _exp_disc(shape, 60, 60, 100.0, 20.0) + _noise(shape)          # isophote beyond the field
+    white, maps = _write_field(tmp_path, image)
+    monkeypatch.setattr(aps_ifu_noise, "field_noise_images",
+                        lambda *a, **k: [_noise(shape, seed) for seed in (7, 8, 9)])
+    result = L.run_field(["cube"], white, maps)
+    assert result["large"] and result["large"][0]["lower_limit"]
+    assert result["calibration"]["noise_source"] == "exposure differences"
+    assert 2.0 <= result["thresh"] <= 6.0

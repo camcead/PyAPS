@@ -19,8 +19,12 @@ from __future__ import annotations
 
 import numpy as np
 import sep
+from astropy.io import fits
+from astropy.table import Table
+from astropy.wcs import WCS
 from scipy import ndimage
 
+from PyAPS import aps_ifu_seg3d
 from PyAPS import aps_ifu_size as SZ
 
 SMOOTH_ARCSEC = 2.0          # Gaussian sigma used to find large objects
@@ -37,12 +41,12 @@ def _filled(image):
 
 
 def smooth_image(image: np.ndarray, sigma_pix: float) -> np.ndarray:
-    """Gaussian smoothing that ignores pixels without data (normalised convolution)."""
+    """Gaussian smoothing over the pixels with data (normalised convolution). Small gaps between fibres are
+    filled from their neighbours; places far from any data are 0."""
     ok = np.isfinite(image)
     weight = ndimage.gaussian_filter(ok.astype(np.float64), sigma_pix)
     total = ndimage.gaussian_filter(_filled(image), sigma_pix)
-    out = np.divide(total, weight, out=np.zeros_like(total), where=weight > 0.05)
-    return np.where(ok, out, 0.0)
+    return np.divide(total, weight, out=np.zeros_like(total), where=weight > 0.25)
 
 
 def noise_rms(image: np.ndarray, mask: np.ndarray | None = None) -> float:
@@ -133,9 +137,10 @@ def ring_model(image: np.ndarray, gal: dict, pixscale: float, floor: float, othe
 
 
 def detect(white: np.ndarray, band: np.ndarray, pixscale: float, psf_fwhm: float, thresh: float,
-           rms: float | None = None, minarea: float | None = None, stars_xy=()) -> dict:
+           rms: float | None = None, minarea: float | None = None, stars_xy=(), skip_radius: float = 0.0) -> dict:
     """Run steps 1-3. `thresh` is in units of `rms`, the noise of the white image (from a noise-only image
-    when the caller has one, else measured on the residual).
+    when the caller has one, else measured on the residual). Compact detections within `skip_radius` arcsec of a
+    star of `stars_xy` are left out (star masking).
 
     Returns dict(objects, large, model, residual, segmap, rms, sky). Each object: x, y, a, b (semi-axes,
     arcsec for large and compact alike), theta, flux, kind ('large'|'compact'), lower_limit, parent (index in
@@ -180,6 +185,8 @@ def detect(white: np.ndarray, band: np.ndarray, pixscale: float, psf_fwhm: float
     for k, obj in enumerate(found):
         x, y = float(obj["x"]), float(obj["y"])
         if any(np.hypot(x - g["x"], y - g["y"]) * pixscale < centre_radius for g in large):
+            continue
+        if skip_radius > 0 and any(np.hypot(x - sx, y - sy) * pixscale < skip_radius for sx, sy in stars_xy):
             continue
         parent = -1
         iy, ix = int(np.clip(round(y), 0, white.shape[0] - 1)), int(np.clip(round(x), 0, white.shape[1] - 1))
@@ -242,3 +249,123 @@ def calibrate_threshold(noise_images, minarea: float, false_rate: float, rms: fl
             break
         chosen = float(t)
     return dict(thresh=chosen, rms=rms, counts=[(float(t), float(c)) for t, c in zip(thresholds, counts)])
+
+
+# ----------------------------------------------------------------------
+# One field, from the files the white image was built from
+# ----------------------------------------------------------------------
+
+DEFAULT_PSF_ARCSEC = 2.6     # fibre diameter: the sharpest image possible, and the value when none is measured
+FIRST_PASS_THRESH = 3.0      # only to find what to leave out of the noise images
+CORE_RADIUS_ARCSEC = 5.0     # the centre of a large object is left out too (seeing changes do not cancel there)
+MASK_GROW_ARCSEC = 2.0
+
+
+def read_white(white_path, maps_path):
+    """(white, band, header, pixscale in arcsec) of an APS white image and its maps file."""
+    with fits.open(white_path) as hdul:
+        white, header = np.array(hdul[0].data, dtype=np.float64), hdul[0].header.copy()
+    with fits.open(maps_path) as hdul:
+        band = np.array(hdul["SIZEBAND"].data, dtype=np.float64) if "SIZEBAND" in hdul else white
+    pixscale = float(np.sqrt(abs(np.linalg.det(WCS(header).celestial.pixel_scale_matrix)))) * 3600.0
+    return white, band, header, pixscale
+
+
+def field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy=(),
+                    apsob_flags=None) -> dict:
+    """Threshold and noise of one field from its noise images (see calibrate_threshold)."""
+    from PyAPS import aps_ifu_noise  # it imports this module
+    first = detect(white, band, pixscale, psf, FIRST_PASS_THRESH, stars_xy=stars_xy)
+    # A large object can fill the whole field, so it is not left out: only compact detections and its centre
+    # are, and the noise images are compared with what remains after its light is removed.
+    grow = max(int(round(MASK_GROW_ARCSEC / pixscale)), 1)
+    mask = ndimage.binary_dilation(first["segmap"] > len(first["large"]), iterations=grow)
+    reference = np.where(np.isfinite(white), first["residual"] - first["sky"], np.nan)
+    yy, xx = np.indices(white.shape)
+    for sx, sy in stars_xy:
+        mask |= np.hypot(xx - sx, yy - sy) * pixscale < 3.0
+    for gal in first["large"]:
+        mask |= np.hypot(xx - gal["x"], yy - gal["y"]) * pixscale < CORE_RADIUS_ARCSEC
+    images, source = [], "exposure differences"
+    if infiles:
+        images = aps_ifu_noise.field_noise_images(infiles, header, white.shape, **(apsob_flags or {}))
+        images = aps_ifu_noise.scale_to(images, reference, mask)
+    if not images:
+        # fewer than two usable exposures: the image itself (large objects removed), sources masked, both signs
+        images, source = [reference], "inverted image"
+    result = calibrate_threshold(images, minarea, false_rate, mask=mask)
+    result.update(noise_source=source, noise_images=images, mask=mask)
+    return result
+
+
+def run_field(infiles, white_path, maps_path, *, thresh=None, false_rate=0.5, stars_xy=(), apsob_flags=None,
+              skip_radius: float = 0.0) -> dict:
+    """Detect on one field. `thresh` fixes the threshold (in units of the measured noise); with thresh None it is
+    calibrated on the field's noise images for `false_rate` false detections per field."""
+    white, band, header, pixscale = read_white(white_path, maps_path)
+    psf_info = aps_ifu_seg3d.estimate_psf_fwhm_pix(np.nan_to_num(white))
+    fwhm_pix = psf_info[0] if isinstance(psf_info, tuple) else psf_info
+    psf = float(fwhm_pix) * pixscale if fwhm_pix and np.isfinite(fwhm_pix) else DEFAULT_PSF_ARCSEC
+    psf = float(np.clip(psf, DEFAULT_PSF_ARCSEC, 5.0))    # not sharper than a fibre
+    minarea = 0.5 * np.pi * (0.5 * psf / pixscale) ** 2
+    cal, rms = None, None
+    if thresh is None:
+        cal = field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy,
+                              apsob_flags)
+        rms = cal["rms"]
+        thresh = cal["thresh"] if cal["thresh"] is not None else THRESHOLD_GRID[-1]
+    out = detect(white, band, pixscale, psf, thresh, rms=rms, minarea=minarea, stars_xy=stars_xy,
+                 skip_radius=skip_radius)
+    out.update(white=white, header=header, pixscale=pixscale, psf=psf, minarea=minarea, thresh=float(thresh),
+               calibration=cal)
+    return out
+
+
+def as_seg2d_objects(result: dict, radii_factor: float):
+    """(objects, segmap, layers) in the form ifu_seg2d.create_aps_targets takes.
+
+    objects is sorted by flux (so target id = row + 1). For a large object a and b are set so that the stage's
+    own rule (axis = a * radii_factor) gives the isophotal diameter; compact ones keep today's rule. layers is
+    one row per target: id, kind, radius, lower_limit, parent_id."""
+    objs = result["objects"]
+    pix = result["pixscale"]
+    order = sorted(range(len(objs)), key=lambda i: -objs[i]["flux"])
+    new_id = {old: n + 1 for n, old in enumerate(order)}
+    table = np.zeros(len(order), dtype=[("x", "f8"), ("y", "f8"), ("a", "f8"), ("b", "f8"), ("theta", "f8"),
+                                        ("flux", "f8"), ("flag", "i4")])
+    layers = []
+    for n, old in enumerate(order):
+        o = objs[old]
+        scale = 2.0 / (radii_factor * pix) if o["kind"] == "large" else 1.0 / pix
+        table[n] = (o["x"], o["y"], o["a"] * scale, o["b"] * scale, o["theta"], o["flux"], 0)
+        layers.append(dict(id=n + 1, kind=o["kind"], radius_arcsec=o["a"] if o["kind"] == "large" else np.nan,
+                           lower_limit=o["lower_limit"],
+                           parent_id=new_id[o["parent"]] if o["parent"] >= 0 else 0))
+    lookup = np.zeros(len(objs) + 1, np.int32)
+    for old, n in new_id.items():
+        lookup[old + 1] = n
+    return table, lookup[result["segmap"]], layers
+
+
+def write_layers(path, layers, result) -> None:
+    """Sidecar of the patch table (its format does not change): kind, radius, lower-limit flag, the large object
+    whose ellipse holds the target (parent_id) and whether it moves with it (velocity_class 'same' = linked)."""
+    names = ("id", "kind", "radius_arcsec", "lower_limit", "parent_id", "velocity_class", "dv_kms", "ccf_peak")
+    rows = [{"velocity_class": "", "dv_kms": np.nan, "ccf_peak": np.nan, **row} for row in layers]
+    table = Table(rows=[[row[n] for n in names] for row in rows], names=names) if rows \
+        else Table(names=names, dtype=(int, "U8", float, bool, int, "U9", float, float))
+    table.meta.update(THRESH=result["thresh"], NOISERMS=result["rms"], PSFFWHM=round(result["psf"], 2))
+    cal = result.get("calibration")
+    table.meta["THRFROM"] = cal["noise_source"] if cal else "setting"
+    table.write(path, overwrite=True)
+
+
+def write_noise(path, result) -> None:
+    """The scaled noise images and the source mask of the calibration, for the false-detection count."""
+    cal = result.get("calibration")
+    if not cal:
+        return
+    hdus = [fits.PrimaryHDU(), fits.ImageHDU(cal["mask"].astype(np.uint8), result["header"], name="MASK")]
+    hdus += [fits.ImageHDU(im.astype(np.float32), result["header"], name="NOISE%d" % k)
+             for k, im in enumerate(cal["noise_images"])]
+    fits.HDUList(hdus).writeto(path, overwrite=True)

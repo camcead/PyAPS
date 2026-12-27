@@ -68,7 +68,7 @@ from PyAPS.apsPlot.export import write_image
 from PyAPS.apsPlot.region_plot import plot_region
 from PyAPS.apsPlot.source_detection import build_figure as _build_source_detection_figure
 from PyAPS.apsPlot.source_detection_3d import build_figure as _build_source_detection_3d_figure
-from PyAPS import aps_ifu_collapse
+from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_membership
 from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_seg3d
 
@@ -545,10 +545,20 @@ def getimages(ra, dec, size=240, filters="giryz"):
 #############################################################
 class ifu_seg2d ():
 
-    def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5):
+    def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5):
 
 
         self.gaia_parallax_over_error = 1.0
+        # 'sep' = one SEP pass as before; 'layered' = large objects first (aps_ifu_layered), APS image only
+        self.mode = str(mode or 'sep').strip().lower()
+        assert self.mode in ('sep', 'layered'), "seg2d_mode must be 'sep' or 'layered', not %r" % mode
+        if self.mode == 'layered':
+            assert str(white_src).upper().replace(" ", "") == 'APS' and white_images is None, \
+                "seg2d_mode = layered needs seg2d_white_src = APS (calibrated image and single exposures)"
+        self.false_rate = false_rate
+        self.explicit_thresh = ext_thresh
+        self.aps_thresh = aps_thresh
+        self.white_flags = white_flags or {}
         self.mask_rad_arcsec = 3.0
 
         self.infiles = infiles
@@ -671,7 +681,7 @@ class ifu_seg2d ():
         ## deblend_nthresh = None also falls back cleanly here, but to a
         ## FIXED default (not a data-driven estimate) -- deliberately not
         ## auto-tuned, per explicit request.
-        if extract and (self.ext_thresh is None or self.minarea is None):
+        if extract and self.mode == 'sep' and (self.ext_thresh is None or self.minarea is None):
             print('INFO: seg2d ext_thresh and/or minarea requested as auto (None) -- '
                   'estimating from the white-light image ...')
             white_data = fits.open(self.whiteimage)[0].data.astype(np.float64)
@@ -692,7 +702,9 @@ class ifu_seg2d ():
                   'using fixed default = 4 (not data-driven by design)')
 
         ## in case use set extract = False, then, the code will only generate the table for the central target and apply masking (if set)
-        if extract:
+        if extract and self.mode == 'layered':
+            self.object_extract_layered()
+        elif extract:
             self.object_extract(ext_thresh =self.ext_thresh, minarea =self.minarea , deblend_nthresh=self.deblend_nthresh , mask_stars = self.mask_stars , patch_table = True, fig=True)
         else:
             self.create_aps_targets()
@@ -1010,6 +1022,83 @@ class ifu_seg2d ():
                 exc_type, exc_value, exc_traceback = sys.exc_info()
                 print(exc_value)
                 sys.stdout.flush()
+
+
+
+    def object_extract_layered(self):
+        """seg2d_mode = layered (aps_ifu_layered): writes the usual patch table and segmentation map, and beside
+        them <head>_seg2d_layers.fits (kind, radius, lower limit, parent) and <head>_seg2d_noise.fits."""
+        header = fits.getheader(self.whiteimage)
+        self.extc_wcs = WCS(header)
+        stars = []
+        if self.gaia_stars is not None:
+            snr = np.ma.filled(np.ma.asarray(self.gaia_stars['parallax_over_error'], dtype=float), 0.0)
+            coords = SkyCoord(ra=self.gaia_stars['ra'], dec=self.gaia_stars['dec'], unit='deg', frame=ICRS())[snr > 5]
+            if len(coords):
+                x, y = self.extc_wcs.world_to_pixel(coords)
+                stars = list(zip(np.atleast_1d(x).tolist(), np.atleast_1d(y).tolist()))
+        # a given threshold wins; else the false-detection rate; else the fixed APS value
+        thresh = self.explicit_thresh
+        if thresh is None and self.false_rate is None:
+            thresh = self.aps_thresh if self.aps_thresh is not None else 2.5
+        maps = str(self.whiteimage).replace('_white.fits', '_white_maps.fits')
+        result = aps_ifu_layered.run_field(
+            self.infiles, self.whiteimage, maps, thresh=None if thresh is None else float(thresh),
+            false_rate=self.false_rate, stars_xy=stars, apsob_flags=self.white_flags,
+            skip_radius=self.mask_rad_arcsec if self.mask_stars else 0.0)
+        objects, segmap, layers = aps_ifu_layered.as_seg2d_objects(result, self.radii_factor)
+        n_detected = len(objects)
+        if self.max_targets and n_detected > int(self.max_targets):
+            objects, layers = objects[:int(self.max_targets)], layers[:int(self.max_targets)]
+            segmap = np.where(segmap > int(self.max_targets), 0, segmap)
+            print("WARNING: seg2d found %d detections, more than seg2d_max_targets=%d: kept the brightest"
+                  % (n_detected, int(self.max_targets)))
+        self.objects, self.segmap = objects, np.ascontiguousarray(segmap, dtype=np.int32)
+        self.thresh_rule = 'false_rate' if thresh is None else 'fixed'
+        cal = result['calibration']
+        # membership by velocity of what lies on or near a large object (labels only)
+        centres = {row['id']: (float(objects['x'][row['id'] - 1]), float(objects['y'][row['id'] - 1]))
+                   for row in layers if row['kind'] == 'large'}
+        if centres and len(layers) > len(centres):
+            try:
+                arms, aps_ids = aps_ifu_collapse.load_arms(self.infiles, **self.white_flags)
+                cube = aps_ifu_membership.Cube(arms, aps_ids, self.segmap.shape)
+                aps_ifu_membership.classify(cube, self.segmap, layers, centres, np.isfinite(result['white']),
+                                            result['pixscale'])
+                del arms, cube
+            except Exception as _e:
+                print("WARNING: membership by velocity not done: %s: %s" % (type(_e).__name__, _e))
+        summary = dict(
+            mode='layered', ext_thresh=result['thresh'], thresh_rule=self.thresh_rule, false_rate=self.false_rate,
+            noise_rms=result['rms'], noise_source=(cal or {}).get('noise_source'),
+            counts=(cal or {}).get('counts'), calibration_ok=None if cal is None else cal['thresh'] is not None,
+            minarea=result['minarea'], psf_arcsec=result['psf'], white_fill=self.white_fill,
+            n_detected=int(n_detected), n_kept=int(len(objects)),
+            n_large=sum(row['kind'] == 'large' for row in layers),
+            n_on_large=sum(row['parent_id'] > 0 for row in layers),
+            n_linked=sum(row.get('velocity_class') == 'same' for row in layers))
+        self.seg2d_summary = summary
+        try:
+            import json as _json
+            print("SEG2D_SUMMARY " + _json.dumps(summary, sort_keys=True))
+            with open(Path(self.outpath).joinpath(self.headname + '_seg2d_summary.json'), 'w') as _fh:
+                _json.dump(summary, _fh, indent=1, sort_keys=True)
+        except Exception as _e:
+            print("WARNING: SEG2D summary not written: %s" % _e)
+        self.layers = layers
+        aps_ifu_layered.write_layers(Path(self.outpath).joinpath(self.headname + '_seg2d_layers.fits'), layers, result)
+        aps_ifu_layered.write_noise(Path(self.outpath).joinpath(self.headname + '_seg2d_noise.fits'), result)
+        sys.stdout.flush()
+        self.create_aps_targets()
+        try:
+            blank = ~np.isfinite(result['white'])
+            source_fig = _build_source_detection_figure(
+                self.extc_wcs, result['model'], np.full(blank.shape, result['rms']),
+                np.where(blank, np.nan, result['residual']), np.where(blank, np.nan, 0.0), objects, self.segmap,
+                gaia_pix=None, mask_dim_pix=None, radii_factor=self.radii_factor, headname=self.headname)
+            write_image(source_fig, str(Path(self.figdir).joinpath(self.headname + '_source_detection.pdf')))
+        except Exception as _e:
+            print("WARNING: source detection figure not written: %s: %s" % (type(_e).__name__, _e))
 
 
 
@@ -1457,6 +1546,8 @@ def ifu_worker_prepare(
     seg2d_white_images=None,
     seg2d_white_src="weave",
     seg2d_aps_thresh=2.5,
+    seg2d_mode="sep",
+    seg2d_false_rate=0.5,
     seg2d_search_gaia=True,
     seg2d_extract=True,
     seg2d_exclude_ctarg=True,
@@ -1733,6 +1824,8 @@ def ifu_worker_prepare(
             white_images=seg2d_white_images,
             white_src=seg2d_white_src,
             aps_thresh=seg2d_aps_thresh,
+            mode=seg2d_mode,
+            false_rate=seg2d_false_rate,
             white_flags=dict(sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
                              tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio),
             search_gaia=seg2d_search_gaia,
@@ -2009,6 +2102,16 @@ After this script completes, run in parallel:
 import argparse
 
 
+def _false_rate_arg(value):
+    """argparse type of --seg2d_false_rate: a positive number, or 'off' (returned as None)."""
+    if str(value).strip().lower() in ('off', 'none'):
+        return None
+    number = float(value)
+    if not number > 0:
+        raise ValueError("--seg2d_false_rate must be positive or 'off'")
+    return number
+
+
 def _aps_thresh_arg(value):
     """argparse type of --seg2d_aps_thresh: a positive number, or 'calibrate' (returned as None)."""
     text = str(value).strip().lower()
@@ -2050,6 +2153,11 @@ def ifu_runner(options=None):
             (("--seg2d_aps_thresh",), dict(type=_aps_thresh_arg, default=2.5,
                 help="threshold on the APS white image of a full-coverage cube when --seg2d_ext_thresh is "
                      "None: a number (default 2.5) or 'calibrate' (per-image calibration)")),
+            (("--seg2d_mode",), dict(type=str, default="sep", choices=("sep", "layered"),
+                help="'sep' (default): one SEP pass; 'layered': large objects first (needs seg2d_white_src APS)")),
+            (("--seg2d_false_rate",), dict(type=_false_rate_arg, default=0.5,
+                help="layered mode: false detections per field that set the threshold on the field's noise images, "
+                     "or 'off' for the fixed value of --seg2d_aps_thresh")),
             (("--seg2d_search_gaia",), dict(type=str2bool, default=True)),
             (("--seg2d_extract",), dict(type=str2bool, default=True)),
             (("--seg2d_exclude_ctarg",), dict(type=str2bool, default=True)),
@@ -2164,6 +2272,8 @@ def ifu_runner(options=None):
         seg2d_white_images=seg2d_white_images,
         seg2d_white_src=args.seg2d_white_src,
         seg2d_aps_thresh=args.seg2d_aps_thresh,
+        seg2d_mode=args.seg2d_mode,
+        seg2d_false_rate=args.seg2d_false_rate,
         seg2d_search_gaia=args.seg2d_search_gaia,
         seg2d_extract=args.seg2d_extract,
         seg2d_exclude_ctarg=args.seg2d_exclude_ctarg,
