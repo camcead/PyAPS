@@ -12,6 +12,10 @@ All notable changes to PyAPS are documented here. The format follows
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
+### Added (IFU: Gaia catalogue module, not yet wired in, 2026-12-27)
+- `aps_ifu_catalog`: a saved, repeatable Gaia DR3 catalogue per field (three TAP services, then VizieR; no 50-row cut; works offline once saved), proper motion applied, a star rule with a galaxy veto, mask radius by magnitude and seeing, and flags for line candidates on stars. `aps_ifu_prepare` is unchanged for now.
+- Tests: `tests/test_ifu_catalog.py`; doc `doc/aps_ifu_catalog.md`.
+
 ### Fixed (arm joining no longer removes 5800-6800 A because of noise, 2026-12-27)
 - **Why:** `APSTARG.join_arms` compared the two arms' median flux in the overlap, over different wavelengths (their gap masks differ) and without any uncertainty, and with a relative difference above 0.2 zeroed the IVAR of 5800-6800 A. In faint spaxels and fibres the medians are noise: in two low-resolution LIFU cubes 97% and 75% of spaxels lost the H-alpha region, and most sky and faint fibres of the MOS files checked were flagged.
 - **Now** (`aps_utils.arm_overlap_state`): the arms are compared on common valid pixels and a difference must be significant (`bad_overlap_nsigma` = 8). A significant step above 0.2 drops only the overlap (the arms are not averaged); only above `bad_overlap_fault_epsilon` = 0.5 is 5800-6800 A dropped as well.
