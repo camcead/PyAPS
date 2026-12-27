@@ -12,6 +12,9 @@ All notable changes to PyAPS are documented here. The format follows
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
+### Added (IFU: the emission line tying is a setting, 2026-12-28)
+- `EMI_TIE_MODE` in the ExGal configurations of the LIFU and MIFU (`optimised`, as before, `aggressive` or `legacy`). No change of results with the shipped configurations. Tests: `tests/test_ifu_tie_mode.py`.
+
 ### Fixed (IFU 3D detection loads the measured ivar of each arm, 2026-12-27)
 - The `seg3d` cube load still rescaled the two arms' ivar to equal chi-square before joining them. It now keeps the measured ivars, as the Gal and ExGal loads do. Where the arms overlap, the joined flux is weighted by the measured noise.
 

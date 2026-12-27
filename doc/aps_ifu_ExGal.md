@@ -577,6 +577,14 @@ The JSON config file (`LIFULR11.json`, `LIFUHR11.json`, etc.) controls all scien
 
 `LMIN_PPXF` and `LMAX_PPXF` define the preferred low-z optical window. These values are also used as the Ca H&K blue clamp at intermediate redshift. At high redshift the window adapts automatically. `PPXF_LIB_LMIN/LMAX` are the hard limits of your template library.
 
+### Emission line tying (`EMI_TIE_MODE`)
+
+```json
+"EMI_TIE_MODE"    : "optimised"
+```
+
+Which tie settings of `EMI_FILE` the gas fit uses: `optimised` (default), `aggressive` or `legacy` (`tie_settings_<mode>` of the emission line file; `default` and `custom` are also accepted by `IFUExGalEMIPPXF.runModule_EMIPPXF`). Tied lines share one velocity and dispersion, so the choice changes the number of free gas components. An unknown value stops the patch with an error.
+
 ### pPXF penalisation (`BIAS_PPXF`)
 
 ```json
