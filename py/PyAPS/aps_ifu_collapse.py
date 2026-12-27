@@ -133,9 +133,12 @@ def to_grid(values: np.ndarray, aps_ids: np.ndarray, shape: tuple[int, int], fil
 
 
 def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, tellurics=False,
-              vacuum=False, arms_ratio=None, crr=False):
+              vacuum=False, arms_ratio=None, crr=False, fibres=False):
     """(arms, aps_ids) through aps_utils.APSOB: full wavelength range of every file, sky
-    subtracted, arms kept apart and their inverse variances not rescaled against each other."""
+    subtracted, arms kept apart and their inverse variances not rescaled against each other.
+
+    With fibres=True (single-exposure files) also (ra, dec, targuse) of each spectrum, as APSOB read them.
+    The APS id is not the fibre number there, so positions must not be looked up by id."""
     from PyAPS.aps_utils import APSOB
 
     targs = APSOB(list(infiles), sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
@@ -154,6 +157,10 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
             flux[i] = t.spectra[k].flux
             ivar[i] = t.spectra[k].ivar
         arms.append((wave, flux, ivar))
+    if fibres:
+        return arms, aps_ids, (np.array([t.targra for t in targets], dtype=float),
+                               np.array([t.targdec for t in targets], dtype=float),
+                               np.array([str(t.targuse).strip().upper() for t in targets]))
     return arms, aps_ids
 
 

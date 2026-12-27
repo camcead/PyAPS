@@ -58,3 +58,15 @@ def test_band_image_uses_only_its_wavelengths():
     arms = [(wave, flux, np.ones_like(flux))]
     assert np.allclose(C.band_image(arms).image, 2.0)
     assert C.band_image([(wave[:4], flux[:, :4], np.ones((4, 4)))]) is None
+
+
+def test_fibre_positions_come_with_the_spectra_not_from_the_id(monkeypatch):
+    """APS ids of single exposures are not fibre numbers (gaps): value i must keep position i."""
+    wave = np.arange(5000.0, 5100.0, 1.0)
+    flux = np.array([1.0, 2.0, 3.0, 4.0])[:, None] * np.ones((4, wave.size))
+    arms = [(wave, flux.astype(np.float32), np.ones_like(flux, dtype=np.float32))]
+    ra, dec, use = np.array([10.0, 11.0, 12.0, 13.0]), np.array([1.0, 2.0, 3.0, 4.0]), np.array(["T", "S", "T", "T"])
+    monkeypatch.setattr(C, "load_arms", lambda files, fibres=False, **kw: (arms, np.array([1, 2, 7, 9]), (ra, dec, use)))
+    got_ra, got_dec, value = N.exposure_fibres(["x"])
+    assert list(got_ra) == [10.0, 12.0, 13.0] and list(got_dec) == [1.0, 3.0, 4.0]
+    assert np.allclose(value, [1.0, 3.0, 4.0])

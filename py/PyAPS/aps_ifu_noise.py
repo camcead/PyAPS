@@ -31,14 +31,10 @@ def exposure_groups(stack_files) -> list[list[str]]:
 
 def exposure_fibres(files, **apsob_flags) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(ra, dec, value) of the object fibres of one exposure; value is the fibre's white-light flux."""
-    arms, ids = aps_ifu_collapse.load_arms(files, **apsob_flags)
+    arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, **apsob_flags)
     white = aps_ifu_collapse.collapse_spectra(arms)
-    nspec, ra, dec, _status, targuse = aps_ifu_spaxel_contrib.read_fibtable_positions(files[0])
-    row = {int(n): i for i, n in enumerate(nspec)}
-    index = np.array([row.get(int(i), -1) for i in ids])
-    use = (index >= 0) & np.isfinite(white.image)
-    use &= np.array([i >= 0 and targuse[i] != "S" for i in index])
-    return ra[index[use]], dec[index[use]], white.image[use]
+    use = np.isfinite(white.image) & np.isfinite(ra) & np.isfinite(dec) & (targuse != "S")
+    return ra[use], dec[use], white.image[use]
 
 
 def grid_fibres(ra, dec, value, header: fits.Header, shape) -> np.ndarray:
