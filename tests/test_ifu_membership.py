@@ -50,7 +50,9 @@ def _rows(clumps, parent=1):
 def test_velocity_classes(parent):
     clumps = {(20, 20): 0.0, (20, 40): 1200.0, (40, 20): None, (42, 42): -60.0}
     segmap, layers = _rows(clumps, parent)
+    before, rows = segmap.copy(), [(r["id"], r["kind"], r["parent_id"]) for r in layers]
     out = M.classify(_cube(clumps), segmap, layers, {1: (30.0, 30.0)}, np.ones(SHAPE, bool), 0.5)
+    assert np.array_equal(segmap, before) and [(r["id"], r["kind"], r["parent_id"]) for r in out] == rows   # labels only
     by_id = {row["id"]: row for row in out}
     assert by_id[2]["velocity_class"] == "same" and abs(by_id[2]["dv_kms"]) < 60
     assert by_id[3]["velocity_class"] == "different" and by_id[3]["dv_kms"] == pytest.approx(1200.0, abs=80)
