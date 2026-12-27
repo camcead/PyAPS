@@ -14,6 +14,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ### Added (IFU seg2d: white-light image built by APS, `seg2d_white_src = APS`, 2026-12-27; new module `aps_ifu_collapse.py`)
 - The image comes from the spectra APSOB delivers (sensitivity function, sky subtraction, gap masks), full range of both arms, one weight per wavelength from the field's median variance; `<headname>_white_maps.fits` holds error and coverage maps. The default stays `weave` (CPS COLLAPSE3).
+- Templates: PyAPS no longer looks for templates in the personal scratch area of a checkout. An installation that
+  keeps them only there sets `PYAPS_TEMPLATES_DIR`.
+
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
