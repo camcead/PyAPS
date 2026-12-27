@@ -1,0 +1,265 @@
+"""Corrections APS applies to WEAVE L1 IFU stackcubes when it reads them.
+
+The L1 files are never changed. Two properties of the cubes made by CPS (``weave_cube``) are handled here:
+
+1. **Flux scale.** A cube spaxel holds the weighted mean of the fibres that overlap it, i.e. flux per *fibre*
+   area, not the flux falling on the spaxel. Adding spaxels as they are counts the light once per spaxel inside
+   each fibre footprint (21.24 times for LIFU, 0.5" spaxels and 2.6" fibres). :func:`cube_flux_scale` gives the
+   factor spaxel area / fibre area that turns a spaxel into flux per spaxel.
+2. **Position.** The overlap weights of ``weave_cube`` place the light of a fibre about (+0.87, +0.71) pixel
+   from the position its own WCS gives (LIFU geometry). :func:`cube_wcs` and :func:`corrected_header` move the
+   WCS reference pixel by that amount.
+
+Both can be switched off, for data from a CPS that has changed: by the environment variables
+``APS_CUBE_FLUX_SCALE=0`` and ``APS_CUBE_WCS_FIX=0``, or by adding the CPS version (header ``CASUVERS``) from
+which it is fixed to :data:`CPS_FIXED_FROM`. A cube whose header carries ``APSWCSFX`` already has a corrected WCS.
+"""
+import os
+
+import numpy as np
+from astropy import wcs as astropy_wcs
+from astropy.io import fits
+from scipy import sparse
+
+from PyAPS import aps_constants
+
+#: modes of APS whose spaxels come from a CPS cube
+CUBE_MODES = ("IFU", "LIFU", "MIFU")
+
+#: pixels added to (CRPIX1, CRPIX2). LIFU only: mIFU uses another fibre radius and has no cube to check against.
+WCS_OFFSET = {"LIFU": (0.87, 0.71)}
+
+#: CPS versions (header CASUVERS) that already carry a fix, per correction. Empty today: list a version
+#: here when CASU releases it.
+#:   flux      spaxels already hold flux per spaxel
+#:   wcs       light placed where the WCS says
+#:   variance  cube variance formed with squared overlap weights, sum(f^2 v)/sum(f)^2
+CPS_FIXED_VERSIONS = {"flux": [], "wcs": [], "variance": []}
+
+
+def _switched_off(name):
+    return os.environ.get(name, "").strip().lower() in ("0", "false", "off", "no")
+
+
+def _fixed_by_cps(what, primary_header):
+    if primary_header is None:
+        return False
+    have = str(primary_header.get("CASUVERS", "")).strip()
+    return bool(have) and have in [str(v).strip() for v in CPS_FIXED_VERSIONS.get(what, [])]
+
+
+def ifu_mode(primary_header, mode=None):
+    """'LIFU' or 'MIFU' from the primary header of a cube (falls back to ``mode``)."""
+    for key in ("OBSMODE", "FPMODE"):
+        value = str((primary_header or {}).get(key, "")).upper().replace(" ", "")
+        if value in ("LIFU", "MIFU"):
+            return value
+    value = str(mode or "").upper()
+    return value if value in ("LIFU", "MIFU") else None
+
+
+def spaxel_area_arcsec2(header):
+    """sky area of one spaxel from the cube header"""
+    scales = astropy_wcs.utils.proj_plane_pixel_scales(astropy_wcs.WCS(header).celestial)
+    return float(abs(scales[0] * scales[1])) * 3600.0 ** 2
+
+
+def cube_flux_scale(header, primary_header, mode=None):
+    """Factor that turns a CPS spaxel value (flux per fibre area) into flux per spaxel.
+
+    1.0 when the mode is not known to be a CPS cube, or the correction is switched off.
+    """
+    instrument = ifu_mode(primary_header, mode)
+    diameter = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get(instrument)
+    if diameter is None or _switched_off("APS_CUBE_FLUX_SCALE") or _fixed_by_cps("flux", primary_header):
+        return 1.0
+    return spaxel_area_arcsec2(header) / (np.pi * (diameter / 2.0) ** 2)
+
+
+def wcs_offset(header, primary_header, mode=None):
+    """(dx, dy) pixels to add to CRPIX; (0, 0) when nothing is to be done."""
+    none = (0.0, 0.0)
+    if _switched_off("APS_CUBE_WCS_FIX") or _fixed_by_cps("wcs", primary_header):
+        return none
+    if header.get("APSWCSFX") or (primary_header or {}).get("APSWCSFX"):
+        return none
+    return WCS_OFFSET.get(ifu_mode(primary_header, mode), none)
+
+
+def corrected_header(header, primary_header, mode=None):
+    """A copy of a cube (or collapsed image) header with the CPS position offset applied to CRPIX."""
+    out = header.copy()
+    dx, dy = wcs_offset(header, primary_header, mode)
+    if (dx or dy) and "CRPIX1" in out:
+        out["CRPIX1"] = out["CRPIX1"] + dx
+        out["CRPIX2"] = out["CRPIX2"] + dy
+        out["APSWCSFX"] = (True, "CRPIX moved by APS for the CPS light offset")
+    return out
+
+
+def cube_wcs(header, primary_header, mode=None):
+    """WCS of a cube header with the CPS position offset applied."""
+    return astropy_wcs.WCS(corrected_header(header, primary_header, mode))
+
+
+# --------------------------------------------------------------------------- #
+# Errors of sums of spaxels
+# --------------------------------------------------------------------------- #
+# Spaxels of a cube share fibres, so their noise is correlated and the errors of a sum of spaxels are larger
+# than the quadrature sum of the spaxel errors. eta = true sigma / quadrature-sum sigma depends only on where
+# the fibres were and which spaxels are summed. It is computed exactly from the fibre positions of the single
+# exposures (equal fibre variance assumed); a table in the number of spaxels is the fallback.
+
+FIBRE_RADIUS = 1.3      # arcsec, as weave_cube.c (LIFU; mIFU uses half)
+MIN_OVERLAP = 0.25      # weave_cube.c ignores smaller overlaps
+
+#: fallback when the single exposures cannot be read: (spaxels in the sum, eta), one LR LIFU cube of three
+#: dithered exposures with the variance CPS writes today. Interpolated in log(spaxels).
+ETA_TABLE = ((1, 1.0), (2, 1.31), (8, 2.33), (48, 3.48), (196, 3.88), (996, 4.06))
+
+
+def cps_overlap(xpix, ypix, xc, yc, radius):
+    """The overlap of a pixel with a fibre as ``fraction()`` of weave_cube.c computes it (vectorised).
+
+    The C code takes abs(dx) twice and never abs(dy); this is kept, the aim being CPS's own weights.
+    """
+    dx = np.asarray(xpix - xc, dtype="f4")
+    dy = np.asarray(ypix - yc, dtype="f4")
+    rad = np.sqrt(dx * dx + dy * dy)
+    out = np.zeros(dx.shape, "f4")
+    inside = rad < radius - 0.5 * np.sqrt(2)
+    out[inside] = 1.0
+    part = (rad <= radius + 0.5 * np.sqrt(2)) & ~inside
+    a = np.abs(dx[part]).astype("f8")
+    b = dy[part].astype("f8")
+    rd = rad[part].astype("f8")
+    swap = b > a
+    a, b = np.where(swap, b, a), np.where(swap, a, b)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tan = np.where(a != 0, b / a, 1.0e6)
+        cot = np.where(b != 0, a / b, 1.0e6)
+    sec = np.sqrt(1.0 + tan * tan)
+    zero = (a == 0) & (b == 0)
+    tan[zero], sec[zero], cot[zero] = 0.0, 1.0, 1.0e6
+    x_a = a - 0.5 * tan + (radius - rd) * sec
+    x_b = a + 0.5 * tan + (radius - rd) * sec
+    frac = np.ones(a.shape)
+    hit = x_a < a + 0.5
+    left = hit & (x_a < a - 0.5)
+    dd = np.maximum(0.0, x_b - (a - 0.5))
+    frac[left] = (0.5 * dd * dd * cot)[left]
+    right = hit & ~left & (x_b > a + 0.5)
+    dd2 = a + 0.5 - x_a
+    frac[right] = (1.0 - 0.5 * dd2 * dd2 * cot)[right]
+    mid = hit & ~left & ~right
+    frac[mid] = (0.5 - (a - x_a) + 0.5 * (x_b - x_a))[mid]
+    out[part] = frac
+    return out
+
+
+def cps_weight_matrix(xfib, yfib, nx, ny, radius_pix):
+    """(npixel, nfibre) overlap weights as weave_cube.c forms them; xfib, yfib are 1-based pixel positions."""
+    xfib = np.asarray(xfib, "f4")
+    yfib = np.asarray(yfib, "f4")
+    reach = int(np.ceil(radius_pix)) + 3
+    offsets = np.arange(-reach, reach + 1)
+    ox, oy = np.meshgrid(offsets, offsets)
+    finite = np.isfinite(xfib) & np.isfinite(yfib)
+    fib = np.flatnonzero(finite)
+    ix = np.floor(xfib[fib]).astype(int)[:, None] + ox.ravel()[None, :]
+    iy = np.floor(yfib[fib]).astype(int)[:, None] + oy.ravel()[None, :]
+    x = np.broadcast_to(xfib[fib][:, None], ix.shape)
+    y = np.broadcast_to(yfib[fib][:, None], iy.shape)
+    # the box test of the C code uses the 1-based pixel (ix + 1), the overlap the 0-based one
+    keep = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny) & ~(
+        (ix + 1.5 < x - radius_pix) | (ix + 0.5 > x + radius_pix)
+        | (iy + 1.5 < y - radius_pix) | (iy + 0.5 > y + radius_pix))
+    f = cps_overlap(ix[keep], iy[keep], x[keep], y[keep], radius_pix)
+    good = f > MIN_OVERLAP
+    cols = np.broadcast_to(fib[:, None], ix.shape)[keep][good]
+    rows = iy[keep][good] * nx + ix[keep][good]
+    return sparse.csr_matrix((f[good], (rows, cols)), shape=(nx * ny, len(xfib)), dtype="f8")
+
+
+def eta_from_weights(weights, bins, squared_variance=False):
+    """eta per bin. ``bins`` = list of arrays of 0-based pixel indices (iy * nx + ix).
+
+    ``squared_variance``: the cube's own variance was formed with squared weights (a fixed CPS).
+    """
+    total = np.asarray(weights.sum(axis=1)).ravel()
+    inverse = np.where(total > 0, 1.0 / np.where(total > 0, total, 1.0), 0.0)
+    normalised = sparse.diags(inverse) @ weights
+    if squared_variance:
+        reported = np.asarray(normalised.multiply(normalised).sum(axis=1)).ravel()
+    else:
+        reported = inverse                        # CPS: var = sum(f v) / sum(f)^2 = v / sum(f)
+    lengths = np.array([len(b) for b in bins], int)
+    if not lengths.sum():
+        return np.ones(len(bins))
+    pixels = np.concatenate([np.asarray(b, int) for b in bins])
+    rows = np.repeat(np.arange(len(bins)), lengths)
+    member = sparse.csr_matrix((np.ones(len(pixels)), (rows, pixels)), shape=(len(bins), weights.shape[0]))
+    true_var = np.asarray((member @ normalised).power(2).sum(axis=1)).ravel()
+    naive_var = member @ reported
+    with np.errstate(divide="ignore", invalid="ignore"):
+        eta = np.sqrt(true_var / naive_var)
+    return np.where(np.isfinite(eta) & (eta > 0), eta, 1.0)
+
+
+def eta_from_table(sizes):
+    """fallback eta from the number of spaxels in each bin"""
+    n, e = np.array(ETA_TABLE, float).T
+    return np.interp(np.log(np.maximum(np.asarray(sizes, float), 1.0)), np.log(n), e)
+
+
+def fibre_pixel_positions(cube_path):
+    """1-based pixel positions of every fibre of every single exposure behind a cube, on the cube's own grid,
+    and (nx, ny, header, primary header). None when the single exposures cannot be read."""
+    from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
+
+    with fits.open(cube_path, memmap=True) as hdul:
+        primary = hdul[0].header.copy()
+        header = hdul[1].header.copy()
+    singles = resolve_single_exposure_files(cube_path)
+    expected = sum(1 for key in primary
+                   if key.startswith("PROV") and key != "PROV0000" and str(primary[key]).strip())
+    if not singles or len(singles) < expected:
+        return None
+    wcs = astropy_wcs.WCS(header).celestial          # the grid CPS built, not the corrected one
+    xs, ys = [], []
+    for path in singles:
+        table = fits.getdata(path, "FIBTABLE")
+        x, y = wcs.all_world2pix(np.asarray(table["FIBRERA"], float), np.asarray(table["FIBREDEC"], float), 1)
+        used = np.char.strip(np.asarray(table["TARGUSE"], str)) != "S"
+        xs.append(np.where(used, x, np.nan))
+        ys.append(np.where(used, y, np.nan))
+    return (np.concatenate(xs), np.concatenate(ys), header["NAXIS1"], header["NAXIS2"], header, primary)
+
+
+def bin_error_factors(cube_path, bins):
+    """eta for each bin of spaxels of one cube.
+
+    Parameters
+    ----------
+    cube_path : str
+        The L1 stackcube.
+    bins : list of int arrays
+        0-based pixel indices (iy * nx + ix, i.e. APS_ID - 1) of each bin.
+
+    Returns
+    -------
+    eta : array, one factor per bin, to multiply the quadrature-sum errors with
+    method : "geometry" (exact, from the fibre positions) or "table"
+    """
+    try:
+        found = fibre_pixel_positions(cube_path)
+        if found is not None:
+            xfib, yfib, nx, ny, header, primary = found
+            instrument = ifu_mode(primary)
+            radius = FIBRE_RADIUS * (0.5 if instrument == "MIFU" else 1.0)
+            pixel = np.sqrt(spaxel_area_arcsec2(header))
+            weights = cps_weight_matrix(xfib, yfib, nx, ny, radius / pixel)
+            return eta_from_weights(weights, bins, _fixed_by_cps("variance", primary)), "geometry"
+    except Exception as err:
+        print("WARNING: bin errors: fibre geometry of %s not usable (%s); using the table" % (cube_path, err))
+    return eta_from_table([len(b) for b in bins]), "table"

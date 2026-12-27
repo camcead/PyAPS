@@ -604,10 +604,14 @@ def ifu_ExGal_prepare(
         arms_ratio=arms_ratio, join_arms=join_arms,
         catdir=catdir, caldir=caldir, configdir=IFU_config_dir,
         spaxel_weighted_lsf=spaxel_weighted_lsf,
+        # the bin errors written to L2 are formed from these ivars: keep them as measured, without the
+        # equal-chi2 rescaling of the arms that APSOB applies by default for classification
+        normalize_ivar=False,
         **extinction_kwargs,
     )
 
     targs             = APSOBJ_inst.data()
+    configs["CUBE_CARDS"] = ExGalPrepare.cube_cards(infiles, APSOBJ_inst.cube_flux_factor())
     targs_infiles     = APSOBJ_inst.infiles()
     targs_id          = APSOBJ_inst.id()
     targs_idfx        = APSOBJ_inst.idfx()
@@ -931,6 +935,8 @@ def ifu_ExGal_prepare(
         for k, spatial_pos in enumerate(idx_inside):
             for raw_id in spatial_bins["aps_ids"][spatial_pos]:
                 aps_id_to_bin[int(raw_id)] = int(binNum[k])
+        bin_eta = ExGalPrepare.bin_error_correction(
+            infiles, aps_id_to_bin, configs, headname, outpath)
 
         log_spec, log_error, logLam = IFUExGalPrepare.log_rebinning(
             spatial_bins, configs, headname, outpath, save=False)
@@ -938,11 +944,13 @@ def ifu_ExGal_prepare(
         if configs["VORONOI"] == 1:
             ExGalPrepare.apply_voronoi_bins(
                 binNum, log_spec[:, idx_inside], log_error[:, idx_inside],
-                headname, outpath, logLam, "log", "IFU")
+                headname, outpath, logLam, "log", "IFU",
+                eta=bin_eta, cards=configs["CUBE_CARDS"])
         else:
             ExGalPrepare.save_binned_spectra_novor(
                 log_spec[:, idx_inside], log_error[:, idx_inside],
-                logLam, headname, outpath, flag="log", binNum=binNum)
+                logLam, headname, outpath, flag="log", binNum=binNum,
+                eta=bin_eta, cards=configs["CUBE_CARDS"])
 
     # ==================================================================
     # PATH B — no spatial pre-binning (direct Voronoi on raw spaxels)
@@ -980,6 +988,8 @@ def ifu_ExGal_prepare(
             int(cube["aps_id"][pos]): int(binNum[k])
             for k, pos in enumerate(idx_inside)
         }
+        bin_eta = ExGalPrepare.bin_error_correction(
+            infiles, aps_id_to_bin, configs, headname, outpath)
 
         log_spec, log_error, logLam = \
             IFUExGalPrepare.log_rebinning(cube, configs, headname, outpath)
@@ -987,11 +997,13 @@ def ifu_ExGal_prepare(
         if configs["VORONOI"] == 1:
             ExGalPrepare.apply_voronoi_bins(
                 binNum, log_spec[:, idx_inside], log_error[:, idx_inside],
-                headname, outpath, logLam, "log", "IFU")
+                headname, outpath, logLam, "log", "IFU",
+                eta=bin_eta, cards=configs["CUBE_CARDS"])
         else:
             ExGalPrepare.save_binned_spectra_novor(
                 log_spec[:, idx_inside], log_error[:, idx_inside],
-                logLam, headname, outpath, flag="log", binNum=binNum)
+                logLam, headname, outpath, flag="log", binNum=binNum,
+                eta=bin_eta, cards=configs["CUBE_CARDS"])
 
     # ==================================================================
     # Diagnostic plots — both paths land here
