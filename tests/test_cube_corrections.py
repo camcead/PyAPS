@@ -240,3 +240,30 @@ def test_3d_detection_uses_the_corrected_header(tmp_path, monkeypatch):
     monkeypatch.setattr(aps_ifu_seg3d, "_native_wave_range", lambda name: (4000.0, 6000.0))
     loaded = aps_ifu_seg3d.load_wavelength_range([cube], 5000.0, 5003.0)
     assert loaded.header["CRPIX1"] == pytest.approx(cube_header()["CRPIX1"] + 0.87)
+
+
+def test_mos_line_strength_reads_the_error_as_a_standard_deviation(tmp_path, monkeypatch):
+    from PyAPS import MOSExGalLS
+
+    npix, sigma = 64, 7.0
+    loglam = np.tile(np.log(np.linspace(4800.0, 4900.0, npix)), (2, 1))
+    fits.BinTableHDU.from_columns([fits.Column(name="ID", format="J", array=[1, 2])]).writeto(tmp_path / "x_table.fits")
+    fits.BinTableHDU.from_columns([
+        fits.Column(name="FLUX_CLEAN_EMI", format="%dD" % npix, array=np.full((2, npix), 100.0)),
+        fits.Column(name="ERROR_EMI", format="%dD" % npix, array=np.full((2, npix), sigma)),
+        fits.Column(name="LOGLAM_EMI", format="%dD" % npix, array=loglam),
+    ]).writeto(tmp_path / "x_emippxf_spec_BIN.fits")
+
+    class Stop(Exception):
+        pass
+
+    seen = {}
+
+    def capture(spec, espec, wave, npix, outdir, rootname):
+        seen["espec"] = espec
+        raise Stop
+
+    monkeypatch.setattr(MOSExGalLS, "saveCleanedLinearSpectra", capture)
+    with pytest.raises(Stop):
+        MOSExGalLS.runModule_LINESTRENGTH(1, "ORIGINAL", 1, {}, 50.0, str(tmp_path) + "/", "", "", "x")
+    assert np.median(seen["espec"][:, 1:-1]) == pytest.approx(sigma, rel=0.02)

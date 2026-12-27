@@ -17,8 +17,8 @@ spaxels (patches, spatial and Voronoi bins, collapsed spectra, the 3D detection)
 
 A surface brightness is the spaxel flux divided by the spaxel area.
 
-`ESPEC` of bin spectra is a standard deviation. The IFU line-strength step took its square root before 2026-12-27,
-which made the index errors depend on the flux unit.
+`ESPEC` of bin spectra is a standard deviation. The line-strength steps (IFU, and MOS on `ERROR_EMI`) took its square
+root before 2026-12-27, which made the index errors depend on the flux unit.
 
 The factor of each arm is in the target metadata (`meta[arm]["CUBE_FLUX_SCALE"]`, IFU cubes only; a list after
 `join_arms`), in `APSOB.cube_flux_factor()` and in the header card `APSFSCAL` (section 4).
