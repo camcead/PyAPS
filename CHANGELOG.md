@@ -16,7 +16,7 @@ All notable changes to PyAPS are documented here. The format follows
 - The `seg3d` cube load still rescaled the two arms' ivar to equal chi-square before joining them. It now keeps the measured ivars, as the Gal and ExGal loads do. Where the arms overlap, the joined flux is weighted by the measured noise.
 
 ### Added (IFU: Gaia catalogue module, not yet wired in, 2026-12-27)
-- `aps_ifu_catalog`: a saved, repeatable Gaia DR3 catalogue per field (three TAP services, then VizieR; no 50-row cut; works offline once saved), proper motion applied, a star rule with a galaxy veto, mask radius by magnitude and seeing, and flags for line candidates on stars. `aps_ifu_prepare` is unchanged for now.
+- `aps_ifu_catalog`: a saved, repeatable Gaia DR3 catalogue per field (three TAP services, then VizieR; no 50-row cut; works offline once saved), proper motion applied, a star rule with a galaxy veto, mask radius by magnitude and seeing, and a label for line candidates that sit on a star (they stay in the list and are not made into patches). `aps_ifu_prepare` is unchanged for now.
 - Tests: `tests/test_ifu_catalog.py`; doc `doc/aps_ifu_catalog.md`.
 
 ### Added (IFU: measured noise of collapsed images and cubes, not yet used by the pipeline, 2026-12-27)

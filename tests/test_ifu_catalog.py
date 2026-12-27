@@ -68,16 +68,17 @@ def test_matching_and_field_offset():
     assert cat.field_offset(star_ra[:2], found_dec[:2], star_ra[:2], star_dec[:2]) is None
 
 
-def test_line_candidates_on_stars_are_flagged_not_removed():
+def test_line_candidates_on_stars_are_labelled_and_not_promoted():
     stars = table(source(source_id=7, phot_g_mean_mag=15.0),
                   source(source_id=8, ra=150.02, parallax_over_error=0.5, pmra=0.0))
     classes = cat.classify(stars)
     ra = np.array([150.0, 150.0, 150.02])
     dec = np.array([30.0 + 2.0 / 3600, 30.0 + 30.0 / 3600, 30.0])
-    result = cat.reject_candidates(ra, dec, stars, classes, MJD_2026)
-    assert [r["flag"] for r in result] == [True, False, False]
+    result = cat.label_candidates(ra, dec, stars, classes, MJD_2026)
+    assert [r["label"] for r in result] == ["star", "", ""]
+    assert [r["promote"] for r in result] == [False, True, True]     # every candidate stays in the list
     assert result[0]["source_id"] == 7 and result[0]["separation"] == pytest.approx(2.0, abs=1e-3)
-    assert len(cat.reject_candidates(ra, dec, None, [], MJD_2026)) == 3
+    assert [r["promote"] for r in cat.label_candidates(ra, dec, None, [], MJD_2026)] == [True] * 3
 
 
 TAP_ANSWER = ("source_id," + ",".join(cat.COLUMNS[1:]) + "\n"

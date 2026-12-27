@@ -37,6 +37,8 @@ tests and the galaxy veto are needed. No catalogue of galaxy centres is shipped 
   FWHM / 2.4 arcsec.
 * `match()`, `field_offset()`: detections to stars (1.5" without a field offset) and the offset of a field from
   three stars or more.
-* `reject_candidates()`: line candidates of the 3D detection that fall on a star are flagged, never deleted.
+* `label_candidates()`: a line candidate of the 3D detection that sits on a star's position is labelled `star` and
+  marked not to be made into a patch. It stays in the candidate list. Only the position counts: no redshift, velocity
+  or line match removes or demotes a candidate.
 
 Tests: `tests/test_ifu_catalog.py` (no network).
