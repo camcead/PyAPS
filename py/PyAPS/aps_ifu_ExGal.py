@@ -1265,8 +1265,8 @@ def ifu_ExGal(
             continue
 
         if zwarn > 0:
-            print("** ExGAL: WARNING: id=%d is analysed at Z=%.5f, which has ZWARN=%d (card APSZWARN)"
-                  % (trgs["id"], z, zwarn))
+            print("** ExGAL: NOTE: id=%d is analysed at Z=%.5f, ZWARN=%d (redrock bits %d, APS bits %d; "
+                  "see doc/aps_rr.md)" % (trgs["id"], z, zwarn, int(zwarn) & 0xFFFF, int(zwarn) & ~0xFFFF))
 
         tasks.append({
             "id": int(trgs["id"]), "z": z, "zerr": zerr, "zwarn": zwarn, "class_value": class_value,
