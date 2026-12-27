@@ -10,8 +10,6 @@ scatter would count galaxy and nebula light as noise: few fields have a part wit
 """
 from __future__ import annotations
 
-from collections import OrderedDict
-
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
@@ -23,17 +21,26 @@ FIBRE_RADIUS = 1.3          # arcsec
 LARGE_SCALE_ARCSEC = 4.0    # Gaussian sigma of the light taken off before scatters are compared
 FAINT_PERCENT = 30.0        # "no source": the pixels with the least large-scale light
 MIN_PIXELS = 500
+SAME_EXPOSURE_DAYS = 0.001  # the arms of one exposure start within this; the next exposure much later
 
 
 def exposure_groups(stack_files) -> list[list[str]]:
     """The single-exposure files behind the cube(s), one list per exposure (its arms), in time order."""
-    groups: dict[float, list[str]] = {}
+    timed, alone = {}, []
     for stack in stack_files:
         for single in aps_ifu_spaxel_contrib.resolve_single_exposure_files(str(stack)):
-            header = fits.getheader(single)
-            key = round(float(header.get("MJD-OBS", len(groups))), 4)
-            groups.setdefault(key, []).append(single)
-    return list(OrderedDict(sorted(groups.items())).values())
+            start = fits.getheader(single).get("MJD-OBS")
+            if start is None:
+                alone.append(single)
+            else:
+                timed[str(single)] = (float(start), single)
+    groups, first = [], None
+    for start, single in sorted(timed.values(), key=lambda item: (item[0], str(item[1]))):
+        if first is None or start - first > SAME_EXPOSURE_DAYS:
+            groups.append([])
+            first = start
+        groups[-1].append(single)
+    return groups + [[single] for single in alone]
 
 
 def exposure_fibres(files, **apsob_flags) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

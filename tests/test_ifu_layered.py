@@ -220,3 +220,21 @@ def test_a_lopsided_galaxy_does_not_hide_a_faint_source_beside_it():
     assert result["large"]
     near = [o for o in result["objects"] if np.hypot(o["x"] - 64, o["y"] - 100) * PIX < 2.5]
     assert len(near) == 1 and near[0]["kind"] == "compact"
+
+
+def test_fixed_threshold_on_a_field_filled_by_a_galaxy_still_finds_the_star():
+    shape = (100, 100)
+    image = _exp_disc(shape, 50, 50, 200.0, 25.0) + _star(shape, 80, 30, 40.0) + _noise(shape)
+    out = L.detect(image, image, PIX, PSF, 5.0)
+    assert np.isfinite(out["rms"]) and out["rms"] == pytest.approx(NOISE, rel=0.6)
+    assert len(_near(out["objects"], 80, 30)) == 1
+
+
+def test_star_on_a_nucleus_keeps_the_galaxy_and_a_bright_halo_is_no_galaxy():
+    shape = (200, 200)
+    galaxy = _exp_disc(shape, 100, 100, 100.0, 6.0) + _star(shape, 100, 100, 100.0) + _noise(shape)
+    assert len(L.find_large(galaxy, PIX, stars_xy=[(100.0, 100.0)])) == 1
+    r = SZ._elliptical_radius(shape, 100, 100, 1.0, 0.0, PIX)
+    bright = 3000.0 * (1.0 + (r / 2.3) ** 2) ** -2.5 + _noise(shape)     # a saturating star with its wings
+    assert len(L.find_large(bright, PIX)) == 1
+    assert L.find_large(bright, PIX, stars_xy=[(100.0, 100.0)]) == []

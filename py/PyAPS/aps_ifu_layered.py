@@ -30,7 +30,9 @@ from PyAPS import aps_ifu_size as SZ
 
 SMOOTH_ARCSEC = 2.0          # Gaussian sigma used to find large objects
 LARGE_RADIUS = SZ.MIN_ISOPHOTE_RADIUS
-STAR_MATCH_ARCSEC = 3.0      # a large candidate this close to a confirmed star is not a galaxy
+STAR_MATCH_ARCSEC = 3.0      # a large candidate this close to a confirmed star may be only its halo
+STAR_CORE_ARCSEC = 4.0       # it is when this radius round the star holds
+STAR_CORE_FRACTION = 0.7     # at least this part of the light inside the candidate's isophote
 MODEL_FLOOR = 0.25           # the model ends where the ring median falls below this times the noise
 LOCAL_ARCSEC = 9.0           # window of the level and texture of what is left after a large object
 DEBLEND_NTHRESH = 32
@@ -78,6 +80,33 @@ def _extract(data, thresh, minarea, err=None, mask=None, **kw):
     return sep.extract(data, thresh, minarea=max(int(round(minarea)), 1), mask=mask, **kw)
 
 
+def _star_halo(band: np.ndarray, obj, star_xy, pixscale: float) -> bool:
+    """True when the candidate `obj` is the star itself: its light is gathered round the star. A galaxy with a
+    star on its nucleus keeps most of its light further out."""
+    size = SZ.isophotal_sizes(band, [obj["x"]], [obj["y"]], [obj["a"]], [obj["b"]], [obj["theta"]], pixscale)[0]
+    if size["method"] != "isophote":
+        return True
+    yy, xx = np.indices(band.shape)
+    r = np.hypot(xx - star_xy[0], yy - star_xy[1]) * pixscale
+    light = _filled(band)
+    total = light[r <= size["radius"]].sum()
+    return total <= 0 or light[r <= STAR_CORE_ARCSEC].sum() >= STAR_CORE_FRACTION * total
+
+
+def _noise_beside(image: np.ndarray, covered: np.ndarray | None, pixscale: float) -> float:
+    """Noise of `image` outside `covered` (the large objects). Where they leave less than MIN_FREE of the field,
+    what is left is their own light: then the small-scale scatter where the image has the least of it."""
+    have = np.isfinite(image)
+    if covered is None or (have & ~covered).sum() >= MIN_FREE * have.sum():
+        noise = noise_rms(image, mask=covered)
+    else:
+        from PyAPS import aps_ifu_noise  # it imports this module
+        noise = aps_ifu_noise.faint_rms(image, image, covered, pixscale)
+    if not noise > 0:
+        raise ValueError("seg2d layered: no noise can be measured on this image")
+    return noise
+
+
 def find_large(band: np.ndarray, pixscale: float, stars_xy=()) -> list[dict]:
     """Large objects of the 5500-7000 A image: x, y, q, theta, radius (arcsec, semi-major), lower_limit."""
     level = SZ.isophote_level()
@@ -88,7 +117,8 @@ def find_large(band: np.ndarray, pixscale: float, stars_xy=()) -> list[dict]:
     found = found[np.argsort(-found["flux"])]
     star = np.zeros(len(found), bool)
     for sx, sy in stars_xy:
-        star |= np.hypot(found["x"] - sx, found["y"] - sy) * pixscale < STAR_MATCH_ARCSEC
+        for i in np.flatnonzero(np.hypot(found["x"] - sx, found["y"] - sy) * pixscale < STAR_MATCH_ARCSEC):
+            star[i] |= _star_halo(band, found[i], (sx, sy), pixscale)
     found = found[~star]
     sizes = SZ.isophotal_sizes(band, found["x"], found["y"], found["a"], found["b"], found["theta"], pixscale)
     out = []
@@ -170,7 +200,9 @@ def detect(white: np.ndarray, band: np.ndarray, pixscale: float, psf_fwhm: float
                 for g in large]
     residual = np.where(blank, np.nan, white)
     model = np.zeros(white.shape)
-    floor = MODEL_FLOOR * (rms if rms else noise_rms(white, mask=np.any(ellipses, axis=0) if ellipses else None))
+    any_large = np.any(ellipses, axis=0) if ellipses else np.zeros(white.shape, bool)
+    covered = any_large if ellipses else None
+    floor = MODEL_FLOOR * (rms if rms else _noise_beside(white, covered, pixscale))
     for i, gal in enumerate(large):
         other = np.zeros(white.shape, bool)
         for j, ell in enumerate(ellipses):
@@ -179,11 +211,10 @@ def detect(white: np.ndarray, band: np.ndarray, pixscale: float, psf_fwhm: float
         m, _index = ring_model(residual, gal, pixscale, floor, other)
         model += m
         residual = residual - m
-    any_large = np.any(ellipses, axis=0) if ellipses else np.zeros(white.shape, bool)
     values = residual[np.isfinite(residual) & ~any_large]
     sky = float(np.median(values)) if values.size > 100 else 0.0
     if rms is None:
-        rms = noise_rms(residual, mask=any_large)
+        rms = _noise_beside(residual, covered, pixscale)
     data, err = residual - sky, np.full(white.shape, rms)
     if large:
         # where a large object is bright, or was: its own level and texture, not the sky's. Where the model is

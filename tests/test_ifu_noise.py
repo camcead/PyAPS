@@ -85,3 +85,10 @@ def test_fibre_positions_come_with_the_spectra_not_from_the_id(monkeypatch):
     got_ra, got_dec, value = N.exposure_fibres(["x"])
     assert list(got_ra) == [10.0, 12.0, 13.0] and list(got_dec) == [1.0, 3.0, 4.0]
     assert np.allclose(value, [1.0, 3.0, 4.0])
+
+
+def test_arms_of_one_exposure_stay_together_across_a_rounding_step(monkeypatch):
+    starts = {"r1": 61360.84565, "b1": 61360.84566, "r2": 61360.85954, "b2": 61360.85956}
+    monkeypatch.setattr(N.aps_ifu_spaxel_contrib, "resolve_single_exposure_files", lambda stack: list(starts))
+    monkeypatch.setattr(N.fits, "getheader", lambda path: {"MJD-OBS": starts[path]})
+    assert N.exposure_groups(["stack_red", "stack_blue"]) == [["r1", "b1"], ["r2", "b2"]]

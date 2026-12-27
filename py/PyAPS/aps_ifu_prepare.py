@@ -1076,7 +1076,8 @@ class ifu_seg2d ():
         summary = dict(
             mode='layered', ext_thresh=result['thresh'], thresh_rule=self.thresh_rule, false_rate=self.false_rate,
             noise_rms=result['rms'], noise_source=(cal or {}).get('noise_source'),
-            counts=(cal or {}).get('counts'), calibration_ok=None if cal is None else cal['thresh'] is not None,
+            counts=(cal or {}).get('counts'),
+            calibration_ok=None if cal is None else cal['noise_source'] != 'blank-field threshold',
             minarea=result['minarea'], psf_arcsec=result['psf'], white_fill=self.white_fill,
             n_detected=int(n_detected), n_kept=int(len(objects)),
             n_large=sum(row['kind'] == 'large' for row in layers),

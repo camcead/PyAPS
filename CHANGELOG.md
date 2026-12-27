@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU seg2d after review, 2026-12-28)
+- With these configs a LIFU cube is run by default in `seg2d_mode = sep` on the APS white image with the fixed 2.5 (calibrated on gappy cubes). This is neither the earlier default (`sep` on the CPS image, "today" in comparisons) nor `layered`; comparisons report it on its own.
+- `layered`: a field filled by a large object no longer gets an unusable noise value with a fixed threshold (compact sources vanished silently); a confirmed star close to a nucleus no longer removes the galaxy (only a candidate whose light is gathered round the star); the arms of one exposure are grouped by start time within a tolerance; `calibration_ok` is false when the blank-field threshold was taken.
+
 ### Changed (layered IFU seg2d after the cube corrections, 2026-12-27; doc/aps_ifu_seg2d_layered.md)
 - The APS white image and the noise images are in flux per fibre beam (the cube-spaxel factor is divided out) and on the corrected position grid.
 - `aps_ifu_ExGal`: the aperture of a large object from `seg2d_mode = layered` is not tripled (it is the isophotal diameter already); other targets as before. The sidecar gets `ra`, `dec`.
