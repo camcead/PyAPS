@@ -414,6 +414,25 @@ A FITS binary table with one row per detected source. Key columns:
 | `CLASS` | str array | Classification: `GALAXY`, `QSO`, `STAR`, `WD` |
 | `SUBCLASS` | str array | Redrock sub-classification |
 
+### Sky-subtraction quality flag
+
+A stacked cube has no sky fibres, so the preparation stage reads the single exposures named in its
+`PROV####` header cards and looks at their sky fibres (`aps_ifu_skyqc`). Per exposure and arm, in units of
+the typical single-pixel error: `level` (median sky-fibre flux) and `spread` (half the 16-84 % range), and
+`objneg` (fraction of object fibres with negative median flux).
+
+| State | Rule |
+|---|---|
+| `failed` | `abs(level) > 1`, or `spread > 2` with more than half of the object fibres negative |
+| `suspect` | `spread > 2` only: the sky fibres disagree, for instance because some fall on stars |
+| `ok` | neither |
+| `unknown` | no provenance, files missing, or fewer than 5 live sky fibres |
+
+The limits come from the sky fibres of 2026 observations: low-resolution exposures have a spread below
+1 in most cases and above 3 when something is wrong; a blank field has many negative object fibres with a small
+spread, so that fraction is not used alone. The result is a flag only: a `SKYQC` line, a warning, and
+`<head>_skyqc.json`. Nothing is removed or changed.
+
 ### Optional: 3D Matched-Filter Emission-Line Detection (seg3d)
 
 `seg2d` collapses the cube to a single white-light image before running

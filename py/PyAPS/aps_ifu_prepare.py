@@ -42,7 +42,7 @@ from reproject import reproject_interp
 from scipy.interpolate import interp1d
 
 import PyAPS
-from PyAPS import aps_constants
+from PyAPS import aps_constants, aps_ifu_skyqc
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
@@ -1675,6 +1675,12 @@ def ifu_worker_prepare(
     # 1. Determine operational mode
     # ------------------------------------------------------------------
     preparation_mode = (patch_file is None)
+
+    # Quality flag of the sky subtraction, from the sky fibres of the single exposures (a flag only).
+    try:
+        aps_ifu_skyqc.report(infiles, outpath, headname)
+    except Exception as err:
+        print("WARNING: sky quality check not run: %s: %s" % (type(err).__name__, err))
 
     if preparation_mode:
         print("INFO: PREPARATION MODE — generating patch files")

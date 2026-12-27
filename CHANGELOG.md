@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (quality flag for a failed sky subtraction in IFU preparation, 2026-12-27)
+- The preparation stage reads the sky fibres of the single exposures behind each cube (`aps_ifu_skyqc`) and reports `ok`, `suspect` (sky fibres disagree) or `failed` (sky over- or under-subtracted): a `SKYQC` line, a warning and `<head>_skyqc.json`. A flag only; no data change. Tests: `tests/test_ifu_skyqc.py`.
+
 ### Fixed (seg3d merge added one object many times, 2026-12-27)
 - Candidates were compared with the existing targets but not with each other. Of the candidates within 3 arcsec only the one of highest S/N is now merged. On candidate tables of earlier runs, 22-61 % of the targets merged at the floor of 15 were such repeats.
 
