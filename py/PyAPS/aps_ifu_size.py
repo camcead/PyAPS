@@ -10,6 +10,9 @@ The image must be in calibrated units (1e-18 erg/s/cm2/A per fibre beam), as the
 """
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import numpy as np
 from astropy.coordinates import SkyCoord
 from astropy.table import Table
@@ -121,6 +124,40 @@ def isophotal_sizes(image: np.ndarray, x, y, a, b, theta, pixscale: float,
             entry.update(method="isophote", radius=float(radius), lower_limit=not reached, x=x0, y=y0)
             hosts.append((i, _elliptical_radius(image.shape, x0, y0, q, float(theta[i]), pixscale), radius))
     return out
+
+
+def isophotal_apertures(patch_file) -> list[tuple[float, float, float]]:
+    """(ra, dec, diameter in arcsec) of the large objects of a patch table made by seg2d_mode = layered, from the
+    sidecar next to it (<head>_seg2d_layers.fits); [] without one. Their size is the isophotal diameter."""
+    path = Path(str(patch_file))
+    sidecar = path.with_name(re.sub(r"_targets(_mod)?$", "", path.stem) + "_seg2d_layers.fits")
+    if sidecar == path or not sidecar.is_file():
+        return []
+    table = Table.read(sidecar)
+    if "ra" not in table.colnames:
+        return []
+    return [(float(r["ra"]), float(r["dec"]), 2.0 * float(r["radius_arcsec"]))
+            for r in table if str(r["kind"]).strip() == "large"]
+
+
+def is_isophotal(row, apertures, tolerance: float = 1.0) -> bool:
+    """True when a patch-table row is one of `apertures`: same place and same major axis, within `tolerance`
+    arcsec. (Ids are renumbered when rows are split by class, so they do not identify a row.)"""
+    ra, dec, axis = float(row["RA_icrs"]), float(row["DEC_icrs"]), float(row["A_world"]) * 3600.0
+    for a_ra, a_dec, diameter in apertures:
+        sep = np.hypot((ra - a_ra) * np.cos(np.radians(dec)), dec - a_dec) * 3600.0
+        if sep <= tolerance and abs(axis - diameter) <= tolerance:
+            return True
+    return False
+
+
+def aperture_factor(row, n_targets: int, ctarg_excluded: bool, apertures=()) -> float:
+    """The factor the extragalactic route puts on a target's aperture: 3 for a single or large target when the
+    central target was excluded (moment sizes fall short of a galaxy), 1 for an isophotal size."""
+    if not ctarg_excluded or is_isophotal(row, apertures):
+        return 1.0
+    large = float(row["A_world"]) * float(row["B_world"]) > 0.4 * 0.00054
+    return 3.0 if n_targets == 1 or large else 1.0
 
 
 def _column(table: Table, names):

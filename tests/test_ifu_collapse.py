@@ -100,3 +100,64 @@ def test_shipped_lifu_configs_use_the_aps_image():
         cfg = json.loads((root / f"LIFU{name}.json").read_text())
         flat = json.dumps(cfg)
         assert '"seg2d_white_src": "APS"' in flat and '"seg2d_aps_thresh": "2.5"' in flat
+
+
+class _FakeSpectrum:
+    def __init__(self, wave, flux, ivar):
+        self.wave, self.flux, self.ivar = wave, flux, ivar
+
+
+def _fake_apsob(scale, flux, wave):
+    """APSOB as it hands over cube spaxels: flux multiplied by `scale`, inverse variance divided by its square."""
+    class Target:
+        def __init__(self, i):
+            self.id = i + 1
+            self.spectra = [_FakeSpectrum(wave, scale * flux[i], np.full(wave.size, 4.0) / scale ** 2)]
+
+    class Loaded:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def data(self):
+            return [Target(i) for i in range(len(flux))]
+
+        def cube_flux_factor(self):
+            return {} if scale == 1.0 else {0: scale}
+
+    return Loaded
+
+
+def test_the_flux_scale_of_the_cube_changes_no_size(monkeypatch):
+    """Spaxels handed over as flux per spaxel come back per fibre beam: same image, errors and isophotal size."""
+    from PyAPS import aps_ifu_size as Z
+    from PyAPS import aps_utils
+    shape, pix = (101, 101), 0.5
+    radius = Z._elliptical_radius(shape, 50, 50, 1.0, 0.0, pix).ravel()
+    wave = np.arange(5500.0, 7000.0, 10.0)
+    flux = (Z.isophote_level() * np.exp((15.0 - radius) / 5.0))[:, None] * np.ones(wave.size)
+    out = []
+    for scale in (1.0, 1.0 / 21.24):
+        monkeypatch.setattr(aps_utils, "APSOB", _fake_apsob(scale, flux, wave))
+        arms, _ids = C.load_arms(["no_such_cube.fit"])
+        image = C.band_image(arms).image.reshape(shape)
+        size = Z.isophotal_sizes(image, [50], [50], [10], [10], [0.0], pix)[0]
+        out.append((image, C.collapse_spectra(arms).error, size["radius"]))
+    assert np.allclose(out[0][0], out[1][0], rtol=1e-5) and np.allclose(out[0][1], out[1][1], rtol=1e-5)
+    assert out[0][2] == out[1][2] == pytest.approx(15.0, abs=2.0)
+
+
+def test_the_cube_grid_is_the_one_the_spaxel_positions_are_on(tmp_path):
+    from astropy.io import fits
+    primary = fits.Header({"OBSMODE": "LIFU"})
+    hdr = fits.Header()
+    for key, value in (("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"), ("CRVAL1", 150.0), ("CRVAL2", 30.0),
+                       ("CRPIX1", 10.0), ("CRPIX2", 12.0), ("CDELT1", -0.5 / 3600), ("CDELT2", 0.5 / 3600),
+                       ("CUNIT1", "deg"), ("CUNIT2", "deg")):
+        hdr[key] = value
+    path = tmp_path / "stackcube_1.fit"
+    fits.HDUList([fits.PrimaryHDU(header=primary)]
+                 + [fits.ImageHDU(np.zeros((20, 30), np.float32), hdr) for _ in range(6)]).writeto(path)
+    shape, header = C.cube_grid([str(path)])
+    assert shape == (20, 30)
+    assert header["CRPIX1"] == pytest.approx(10.87) and header["CRPIX2"] == pytest.approx(12.71)
+    assert header["APSWCSFX"]

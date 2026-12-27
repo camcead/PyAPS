@@ -70,3 +70,20 @@ def test_galaxy_table_match(tmp_path, columns):
     near, far = Z.match_galaxy_sizes(path, [10.0, 11.0], [20.0, 20.0])
     assert near["name"] == "NGC1" and near["r24"] == 30.0 and near["r25"] == 40.0
     assert far == {}
+
+
+def test_isophotal_rows_are_not_tripled_downstream(tmp_path):
+    Table({"kind": ["large", "compact"], "radius_arcsec": [40.0, np.nan], "ra": [150.0, 150.01],
+           "dec": [30.0, 30.0]}).write(tmp_path / "x_seg2d_layers.fits")
+    for name in ("x_targets.fits", "x_targets_mod.fits"):
+        apertures = Z.isophotal_apertures(tmp_path / name)
+        assert apertures == [(150.0, 30.0, 80.0)]
+    large = dict(RA_icrs=150.0, DEC_icrs=30.0, A_world=80.0 / 3600, B_world=60.0 / 3600)
+    other = dict(large, A_world=90.0 / 3600)                 # same place, another size: a moment size
+    assert Z.aperture_factor(large, 1, True, apertures) == 1.0
+    assert Z.aperture_factor(other, 5, True, apertures) == 3.0
+    assert Z.aperture_factor(large, 5, True) == 3.0           # no sidecar: as before
+    assert Z.aperture_factor(large, 5, False) == 1.0
+    small = dict(large, A_world=6.0 / 3600, B_world=6.0 / 3600)
+    assert Z.aperture_factor(small, 1, True) == 3.0 and Z.aperture_factor(small, 2, True) == 1.0
+    assert Z.isophotal_apertures(tmp_path / "y_targets.fits") == []

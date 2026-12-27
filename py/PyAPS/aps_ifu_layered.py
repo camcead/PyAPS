@@ -321,6 +321,8 @@ def field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_
     if result["thresh"] is None:
         blank.update(counts=result["counts"], noise_images=images)
         return blank
+    if source == "inverted image":      # one side of one image that still holds the sky: a weak measurement
+        result["thresh"] = max(result["thresh"], FALLBACK_THRESH)
     result.update(noise_source=source, noise_images=images, mask=mask)
     return result
 
@@ -365,7 +367,7 @@ def as_seg2d_objects(result: dict, radii_factor: float):
         scale = 2.0 / (radii_factor * pix) if o["kind"] == "large" else 1.0 / pix
         table[n] = (o["x"], o["y"], o["a"] * scale, o["b"] * scale, o["theta"], o["flux"], 0)
         layers.append(dict(id=n + 1, kind=o["kind"], radius_arcsec=o["a"] if o["kind"] == "large" else np.nan,
-                           lower_limit=o["lower_limit"],
+                           lower_limit=o["lower_limit"], x=float(o["x"]), y=float(o["y"]),
                            parent_id=new_id[o["parent"]] if o["parent"] >= 0 else 0))
     lookup = np.zeros(len(objs) + 1, np.int32)
     for old, n in new_id.items():
@@ -375,11 +377,17 @@ def as_seg2d_objects(result: dict, radii_factor: float):
 
 def write_layers(path, layers, result) -> None:
     """Sidecar of the patch table (its format does not change): kind, radius, lower-limit flag, the large object
-    whose ellipse holds the target (parent_id) and whether it moves with it (velocity_class 'same' = linked)."""
-    names = ("id", "kind", "radius_arcsec", "lower_limit", "parent_id", "velocity_class", "dv_kms", "ccf_peak")
+    whose ellipse holds the target (parent_id) and whether it moves with it (velocity_class 'same' = linked).
+    ra and dec (ICRS, degrees) identify the patch-table row: its ids change when rows are split by class."""
+    names = ("id", "kind", "radius_arcsec", "lower_limit", "parent_id", "velocity_class", "dv_kms", "ccf_peak",
+             "ra", "dec")
+    wcs = WCS(result["header"]).celestial
     rows = [{"velocity_class": "", "dv_kms": np.nan, "ccf_peak": np.nan, **row} for row in layers]
+    for row in rows:
+        at = wcs.pixel_to_world(row["x"], row["y"]).icrs
+        row["ra"], row["dec"] = float(at.ra.deg), float(at.dec.deg)
     table = Table(rows=[[row[n] for n in names] for row in rows], names=names) if rows \
-        else Table(names=names, dtype=(int, "U8", float, bool, int, "U9", float, float))
+        else Table(names=names, dtype=(int, "U8", float, bool, int, "U9", float, float, float, float))
     table.meta.update(THRESH=result["thresh"], NOISERMS=result["rms"], PSFFWHM=round(result["psf"], 2))
     cal = result.get("calibration")
     table.meta["THRFROM"] = cal["noise_source"] if cal else "setting"

@@ -152,6 +152,9 @@ def test_field_run_gives_the_patch_table_form_and_the_sidecar(tmp_path):
     L.write_layers(tmp_path / "layers.fits", layers, result)
     table = Table.read(tmp_path / "layers.fits")
     assert list(table["id"]) == [1, 2, 3] and table.meta["THRFROM"] == "inverted image"
+    assert result["thresh"] >= L.FALLBACK_THRESH           # a single exposure does not go below it
+    star = [i for i, row in enumerate(layers) if row["id"] == linked[0]["id"]][0]
+    assert table["ra"][star] == pytest.approx(150.0 - 30 * PIX / 3600 / np.cos(np.radians(30.0)), abs=2 * PIX / 3600)
     L.write_noise(tmp_path / "noise.fits", result)
     assert (tmp_path / "noise.fits").exists()
     fixed = L.run_field([], white, maps, thresh=4.0)

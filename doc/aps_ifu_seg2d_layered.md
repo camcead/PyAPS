@@ -6,9 +6,13 @@ layered path has passed its test.
 
 Outputs beside the usual patch table (whose format does not change) and segmentation map:
 `<head>_seg2d_layers.fits` (per target: `kind` large or compact, isophotal radius, lower-limit flag, parent
-target, velocity class) and `<head>_seg2d_noise.fits` (the scaled noise images and the source mask used for the threshold).
-For a large object the patch-table axes are the isophotal diameter. Note that the times-3 rule of
-`aps_ifu_ExGal` still applies downstream and must go before this mode is used for extraction.
+target, velocity class, RA and Dec) and `<head>_seg2d_noise.fits` (the scaled noise images and the source mask used
+for the threshold). For a large object the patch-table axes are the isophotal diameter; `aps_ifu_ExGal` reads the
+sidecar and leaves such a row's aperture as it is (its times-3 rule is for moment sizes). A row is recognised by
+place and major axis, not by its id, which changes when rows are split by class.
+
+All values are flux per fibre beam: the factor `APSOB` puts on cube spaxels (flux per spaxel,
+`aps_cube_corrections`) is divided out on loading, and positions are on the corrected grid.
 
 1. **Large objects first.** The 5500-7000 A image is smoothed (sigma 2") and searched at the surface
    brightness of 24 mag/arcsec2. Each object found is sized on the elliptical isophote (`aps_ifu_size`):
@@ -46,7 +50,10 @@ light as noise: it put the threshold at 8 to 10 noise units on several tuning fi
 A detection must cover at least one resolution element (the disc of the image FWHM). Where less than a quarter
 of the field is free of sources, or no threshold up to 10 gives few enough false detections, the threshold is
 4 noise units (about the value the blank tuning fields give for 0.5 false per field), the noise is that of the
-faint part of the image, and the output says `blank-field threshold`.
+faint part of the image, and the output says `blank-field threshold`. Such a field has no usable noise image: its
+false-detection rate is not measurable.
+
+A field without two usable exposures takes the threshold from the sign-inverted image, but not below 4 noise units.
 
 ## Tuning results (20 dev fields, none from the test set, 27 Dec 2026)
 
@@ -65,14 +72,13 @@ given to either run.
 - Sizes against the atlas (3 galaxies only): one measured within 25 % (23" against 29"); the other two are larger
   than the field and come out as flagged lower limits.
 - Thresholds from exposure differences: 2.25 to 4.75 noise units, at most 0.5 false per field on the noise images.
-- Single-exposure fields use the inverted image; their thresholds range from 2.0 to 8.25 and the lowest one
-  gives many detections without a counterpart. This method is weak.
+- Single-exposure fields use the inverted image; their thresholds ranged from 2.0 to 8.25, so a floor of 4 noise
+  units was added after this run. This method is weak.
 - Where a galaxy fills the field or a nebula covers it, the noise images hold source light: the false-detection
   rate cannot be measured there.
 - Velocity classes, on the galaxy's own spectrum faded, shifted and with added noise (five fields): velocities
   recovered to a few km/s, no wrong class, none of 200 noise-only spectra linked. Optimistic, because the clump
   and its reference have the same spectral shape.
-- **Not for use yet:** `aps_ifu_ExGal` still triples the aperture of a single or large target when the science
-  target is excluded, which would triple a large galaxy's isophotal diameter.
+- These numbers were measured before the positions were corrected and before the floor.
 
 Tests: `tests/test_ifu_layered.py`, `tests/test_ifu_size.py`, `tests/test_ifu_noise.py` (synthetic data).

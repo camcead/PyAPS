@@ -9,7 +9,9 @@ subtraction, gap masks), full wavelength range of both arms, instead of the CPS 
   variance is not used (it would give every spaxel its own bandpass).
 - The arms are read with `join_arms=False, normalize_ivar=False`: APSOB otherwise rescales each arm's inverse
   variance, which would distort the weights.
-- Image values are mean flux density per fibre beam, 1e-18 erg/(s cm2 A), as in CPS cubes. A spaxel with less than
+- Image values are mean flux density per fibre beam, 1e-18 erg/(s cm2 A), as in CPS cubes. `APSOB` gives cube
+  spaxels as flux per spaxel; the factor it applied is divided out again (`load_arms`). Positions are on the
+  corrected grid (`aps_cube_corrections.file_header`, card `APSWCSFX`). A spaxel with less than
   half of the total weight valid is blank.
 - Products: `<head>_white.fits` (as before) and `<head>_white_maps.fits` (`ERROR`, `COVERAGE`). The error map is
   diagonal and is NOT the detection noise: in empty sky the scatter does not average down with wavelength. SEP keeps

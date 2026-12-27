@@ -57,6 +57,7 @@ from PyAPS.aps_ifu_utils import (
 from PyAPS.aps_L2merge import ifuExGalL2merge
 from PyAPS.aps_utils import APSOB, apply_redshift_to_fwhm_corrected, gen_targlist
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
+from PyAPS.aps_ifu_size import aperture_factor, isophotal_apertures
 from PyAPS import IFUExGalEMIPPXF, IFUExGalLS, IFUExGalPPXF
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
 from PyAPS import ExGalPrepare as ExGalPrepare
@@ -1206,6 +1207,9 @@ def ifu_ExGal(
     from PyAPS import aps_ifu_patch_pool as pool
     tally = PatchTally('ExGal', outpath, headname)
 
+    # large objects of seg2d_mode = layered: their aperture is the isophotal diameter already
+    isophotal = [] if patch_array_mode else isophotal_apertures(patch_file)
+
     # Pass 1 (cheap, in table order): which rows are patches to run
     tasks = []
     for trgs in wp_table:
@@ -1224,17 +1228,14 @@ def ifu_ExGal(
             proper_targets -= 1
             continue
 
-        # Radius enhancement for single / large targets
-        path_area = float(trgs["A_world"]) * float(trgs["B_world"])
+        # Radius enhancement for single / large targets (not for isophotal sizes)
         if patch_array_mode:
             enhanced_rad_factor = 1.0
-        elif (
-            len(wp_table[wp_table["type"] == "T"]) == 1 and ctarg_excluded
-        ) or (path_area > 0.4 * 0.00054 and ctarg_excluded):
-            enhanced_rad_factor = 3.0
-            print(f"  Single/large ExGal target — radius x{enhanced_rad_factor}")
         else:
-            enhanced_rad_factor = 1.0
+            enhanced_rad_factor = aperture_factor(
+                trgs, len(wp_table[wp_table["type"] == "T"]), ctarg_excluded, isophotal)
+            if enhanced_rad_factor != 1.0:
+                print(f"  Single/large ExGal target — radius x{enhanced_rad_factor}")
 
         patch_area = [
             float(trgs["RA_icrs"]),  float(trgs["DEC_icrs"]),

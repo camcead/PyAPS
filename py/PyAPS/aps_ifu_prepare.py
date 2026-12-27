@@ -703,6 +703,9 @@ class ifu_seg2d ():
                   'using fixed default = 4 (not data-driven by design)')
 
         ## in case use set extract = False, then, the code will only generate the table for the central target and apply masking (if set)
+        # a sidecar of an earlier run would describe rows this run does not have
+        Path(self.outpath).joinpath(self.headname + '_seg2d_layers.fits').unlink(missing_ok=True)
+
         if extract and self.mode == 'layered':
             self.object_extract_layered()
         elif extract:

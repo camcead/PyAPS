@@ -26,6 +26,8 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from scipy import ndimage
 
+from PyAPS import aps_cube_corrections
+
 WEIGHTINGS = ("common", "voxel", "uniform")
 DEFAULT_MIN_COVERAGE = 0.5
 _CPS_COLLAPSE_EXT = 6   # only its WCS is used
@@ -137,6 +139,10 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
     """(arms, aps_ids) through aps_utils.APSOB: full wavelength range of every file, sky
     subtracted, arms kept apart and their inverse variances not rescaled against each other.
 
+    The flux is per fibre beam, as CPS cubes store it: APSOB hands cube spaxels over as flux per spaxel
+    (aps_cube_corrections), and the factor it applied (or the APSFSCAL card of a file written by APS) is
+    divided out again. The surface-brightness level, the depth and the single exposures are in that unit.
+
     With fibres=True (single-exposure files) also (ra, dec, targuse) of each spectrum, as APSOB read them.
     The APS id is not the fibre number there, so positions must not be looked up by id."""
     from PyAPS.aps_utils import APSOB
@@ -156,12 +162,31 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
         for i, t in enumerate(targets):
             flux[i] = t.spectra[k].flux
             ivar[i] = t.spectra[k].ivar
+        scale = _flux_scale(targs, infiles, k)
+        if scale != 1.0:
+            flux /= scale
+            ivar *= scale * scale
         arms.append((wave, flux, ivar))
     if fibres:
         return arms, aps_ids, (np.array([t.targra for t in targets], dtype=float),
                                np.array([t.targdec for t in targets], dtype=float),
                                np.array([str(t.targuse).strip().upper() for t in targets]))
     return arms, aps_ids
+
+
+def _flux_scale(targs, infiles, k: int) -> float:
+    """Factor on the flux of the k-th file's spaxels: the one APSOB applied, else the APSFSCAL card of a file
+    whose flux APS had already scaled, else 1 (single exposures, mIFU without a cube, switched off)."""
+    applied = targs.cube_flux_factor()
+    if k in applied:
+        return float(applied[k])
+    path = Path(str(infiles[k]))
+    if path.is_file():
+        for ext in (1, 0):
+            card = fits.getheader(path, ext).get("APSFSCAL")
+            if card:
+                return float(card)
+    return 1.0
 
 
 def footprint_fill(image: np.ndarray) -> float:
@@ -176,8 +201,9 @@ def footprint_fill(image: np.ndarray) -> float:
 
 
 def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:
-    """((ny, nx), celestial header) of the cube; the arms must share one spatial grid."""
-    headers = [fits.getheader(f, _CPS_COLLAPSE_EXT) for f in infiles]
+    """((ny, nx), celestial header) of the cube; the arms must share one spatial grid. The position is the one
+    APSOB gives the spaxels (aps_cube_corrections.file_header); APSWCSFX is kept in the header returned."""
+    headers = [aps_cube_corrections.file_header(f, _CPS_COLLAPSE_EXT) for f in infiles]
     shape = (headers[0]["NAXIS2"], headers[0]["NAXIS1"])
     ref = WCS(headers[0]).celestial
     corners = ref.calc_footprint(axes=(shape[1], shape[0]))
@@ -186,7 +212,10 @@ def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:
         if (h["NAXIS2"], h["NAXIS1"]) != shape or np.abs(
                 other.calc_footprint(axes=(shape[1], shape[0])) - corners).max() > 0.1 / 3600.0:
             raise ValueError(f"{f} and {infiles[0]} are not on the same spatial grid")
-    return shape, ref.to_header()
+    out = ref.to_header()
+    if headers[0].get("APSWCSFX"):          # to_header drops it; without it the grid would be moved again
+        out["APSWCSFX"] = (True, "CRPIX moved by APS for the CPS light offset")
+    return shape, out
 
 
 def write_white(white: WhiteImage, aps_ids, shape, header: fits.Header, outfile, maps_file,
