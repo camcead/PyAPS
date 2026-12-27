@@ -17,6 +17,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ### Fixed (seg3d group purity scan ignored the configured minimum number of lines, 2026-12-27)
 - The scan counted groups of 2 lines while the merge asked for `seg3d_merge_group_min_lines` (3 in the shipped LIFU configs). It now uses the same number. Tests: `tests/test_seg3d_merge.py`.
+- Templates: PyAPS no longer looks for templates in the personal scratch area of a checkout. An installation that
+  keeps them only there sets `PYAPS_TEMPLATES_DIR`.
+
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
