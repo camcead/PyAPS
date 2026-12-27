@@ -1,0 +1,100 @@
+"""seg3d: group purity scan settings, purity threshold grid and merged-list duplicates (synthetic data only)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from astropy.io import fits
+
+from PyAPS import aps_ifu_seg3d as sg
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _cube(nwave=60, ny=24, nx=24, seed=3):
+    rng = np.random.default_rng(seed)
+    hdr = fits.Header()
+    for key, value in (("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"), ("CRVAL1", 150.0), ("CRVAL2", 30.0),
+                       ("CRPIX1", nx / 2), ("CRPIX2", ny / 2), ("CDELT1", -0.5 / 3600), ("CDELT2", 0.5 / 3600),
+                       ("CUNIT1", "deg"), ("CUNIT2", "deg")):
+        hdr[key] = value
+    data = rng.normal(0.0, 1.0, (nwave, ny, nx)).astype(np.float32)
+    ivar = np.ones_like(data)
+    wave = 5000.0 + np.arange(nwave, dtype=float)
+    return sg.Cube(data=data, ivar=ivar, header=hdr, wave=wave, collapse=data.mean(axis=0),
+                   collapse_ivar=ivar.sum(axis=0))
+
+
+def _run(monkeypatch, **kw):
+    monkeypatch.setattr(sg, "load_wavelength_range", lambda *a, **k: _cube())
+    seen = {}
+    real = sg.post_veto_group_purity_scan
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sg, "post_veto_group_purity_scan", spy)
+    out = sg.run_seg3d(["x"], "x", ".", spatial_bin=2, continuum_method="running", ivar_calibration="global", **kw)
+    return out, seen
+
+
+def test_group_purity_scan_uses_the_configured_minimum_number_of_lines(monkeypatch):
+    assert _run(monkeypatch, group_min_lines=3)[1]["min_lines"] == 3
+    assert _run(monkeypatch)[1]["min_lines"] == 2
+    assert _run(monkeypatch, group_min_lines=None)[1]["min_lines"] == 2    # group path off: scan still reported
+    text = (ROOT / "py/PyAPS/aps_ifu_prepare.py").read_text()
+    assert "group_min_lines=seg3d_merge_group_min_lines,\n            )\n            candidates_fname" in text
+
+
+def test_purity_scan_reaches_above_the_shipped_merge_floors(monkeypatch):
+    out, _ = _run(monkeypatch)
+    for scan in (out["purity_scan"], out["group_purity_scan"]):
+        thresholds = [row[0] for row in scan]
+        assert max(thresholds) >= 3 * 15.0 and 15.0 in thresholds
+
+
+def test_measured_purity_below_target_at_the_floor_raises_the_threshold():
+    # passes at 8, measured and failing at the floor of 15, passes again at 18
+    scan = [(8.0, 100, 2, 0.98), (15.0, 40, 8, 0.80), (18.0, 30, 0, 1.0), (30.0, 3, 0, 1.0)]
+    assert sg.resolve_merge_min_snr(scan, min_snr_floor=15.0, purity_target=0.95)[0] == 18.0
+    assert sg.resolve_group_min_snr(scan, min_snr_floor=15.0, purity_target=0.95)[0] == 18.0
+    # nothing above the floor passes: no merge
+    assert sg.resolve_merge_min_snr(scan[:2], min_snr_floor=15.0, purity_target=0.95)[0] is None
+    assert sg.resolve_group_min_snr(scan[:2], min_snr_floor=15.0, purity_target=0.95)[0] is None
+    # too few candidates at and above the floor to measure: the floor stays, as before
+    assert sg.resolve_merge_min_snr([(8.0, 100, 2, 0.98), (15.0, 4, 2, 0.5)], 15.0, 0.95)[0] == 15.0
+    # the floor passes: unchanged
+    assert sg.resolve_merge_min_snr([(8.0, 100, 2, 0.98), (15.0, 40, 0, 1.0)], 15.0, 0.95)[0] == 15.0
+
+
+def _patch_table():
+    from astropy.table import Table
+    nan3 = [[np.nan] * 3]
+    return Table([[1], [150.1], [30.1], [1e-3], [1e-3], [0.0], [0.0], ["T"], nan3, nan3, nan3, [["", "", ""]]],
+                 names=("id", "RA_icrs", "DEC_icrs", "A_world", "B_world", "angle", "flag", "type", "Z", "ZERR",
+                        "ZWARN", "CLASS"),
+                 dtype=[int, float, float, float, float, float, float, "U1", float, float, float, "U18"])
+
+
+def _candidates(offsets_arcsec, snrs):
+    from astropy.table import Table
+    n = len(snrs)
+    return Table(dict(id=np.arange(1, n + 1), RA_icrs=np.full(n, 150.0),
+                      DEC_icrs=30.0 + np.asarray(offsets_arcsec) / 3600.0, wave_A=np.arange(n) * 100.0 + 5000.0,
+                      snr=np.asarray(snrs, float), no_continuum_counterpart=np.ones(n, bool),
+                      group_id=np.arange(n), n_group_lines=np.ones(n, int)))
+
+
+def test_one_object_is_merged_once():
+    # four detections of one object (0, 1, 2 and 2.9 arcsec) and a separate one at 20 arcsec
+    cands = _candidates([1.0, 0.0, 2.0, 2.9, 20.0], [30.0, 40.0, 25.0, 20.0, 22.0])
+    merged, n_new, n_dup, ids = sg.merge_into_patch_table(_patch_table(), cands, min_snr=15.0, class_ntop=3)
+    assert n_new == 2 and n_dup == 3
+    assert sorted(ids.tolist()) == [2, 5]          # the brightest of the clump, and the separate one
+    assert len(merged) == 3
+
+
+def test_neighbours_further_than_the_radius_are_all_kept():
+    cands = _candidates([0.0, 3.5, 7.0], [20.0, 19.0, 18.0])
+    assert sg.merge_into_patch_table(_patch_table(), cands, min_snr=15.0, class_ntop=3)[1] == 3

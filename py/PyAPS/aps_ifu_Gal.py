@@ -387,6 +387,9 @@ def ifu_Gal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
+        shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, spatial_bins["aps_ids"], "TARGET_SNR_GAL") \
+            if configs_gal["VORONOI_GAL"] == 1 else {}
+
         binNum = ExGalPrepare.define_voronoi_bins(
             configs_gal["VORONOI_GAL"],
             spatial_bins["aps_ids"], spatial_bins["targid"],
@@ -397,7 +400,7 @@ def ifu_Gal_prepare(
             spatial_bins["signal"],  spatial_bins["noise"],
             gal_targ["pixelsize"],   spatial_bins["snr"],
             configs_gal["TARGET_SNR_GAL"], configs_gal["COVAR_VOR"],
-            idx_inside, idx_outside, headname, outpath, configs_gal,
+            idx_inside, idx_outside, headname, outpath, configs_gal, **shared,
         )
 
         # aps_id (raw spaxel) -> final bin id, composed through spatial
@@ -434,6 +437,9 @@ def ifu_Gal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
+        shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, gal_targ["aps_id"], "TARGET_SNR_GAL") \
+            if configs_gal["VORONOI_GAL"] == 1 else {}
+
         binNum = ExGalPrepare.define_voronoi_bins(
             configs_gal["VORONOI_GAL"],
             gal_targ["aps_id"],  gal_targ["targid"],
@@ -444,7 +450,7 @@ def ifu_Gal_prepare(
             gal_targ["signal"],  gal_targ["noise"],
             gal_targ["pixelsize"], gal_targ["snr"],
             configs_gal["TARGET_SNR_GAL"], configs_gal["COVAR_VOR"],
-            idx_inside, idx_outside, headname, outpath, configs_gal,
+            idx_inside, idx_outside, headname, outpath, configs_gal, **shared,
         )
 
         # No spatial pre-binning stage here -- binNum maps directly onto
@@ -739,14 +745,18 @@ def ifu_Gal(
             float(trgs["angle"]),
         ]
 
-        z, zerr, _ = first_valid_z(trgs)
+        z, zerr, zwarn = first_valid_z(trgs)
         if np.isnan(z):
             print("** GAL: skip — NaN redshift  id=%d" % trgs["id"])
             proper_targets -= 1
             continue
 
+        if zwarn > 0:
+            print("** GAL: NOTE: id=%d is analysed at Z=%.5f, ZWARN=%d (redrock bits %d, APS bits %d; "
+                  "see doc/aps_rr.md)" % (trgs["id"], z, zwarn, int(zwarn) & 0xFFFF, int(zwarn) & ~0xFFFF))
+
         tasks.append({
-            "id": int(trgs["id"]), "z": z, "zerr": zerr, "class_value": class_value,
+            "id": int(trgs["id"]), "z": z, "zerr": zerr, "zwarn": zwarn, "class_value": class_value,
             "patch_area": patch_area,
             "cost": pool.estimate_bins(patch_area[2], patch_area[3]),
         })
@@ -912,7 +922,7 @@ def _run_gal_patch(task, inner, ctx):
         ifuGalL2merge(
             infiles, outpath, patch_headname,
             wlranges=ctx["wlranges"], outfile_suffix="_APS",
-            patch_area=patch_area, patch_id=patch_id,
+            patch_area=patch_area, patch_id=patch_id, zwarn=task.get("zwarn"),
             UAPSID=ctx["UAPSID"], no_spec_ext=ctx["no_spec_ext"])
         answer["outcome"] = "written"
 
