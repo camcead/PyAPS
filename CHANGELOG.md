@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (layered IFU seg2d core: large objects first on the 24 mag isophote, compact objects on the rest, threshold from noise, 2026-12-27; not wired in yet)
+- New modules `aps_ifu_layered`, `aps_ifu_size`; `doc/aps_ifu_seg2d_layered.md`.
+
 ### Changed (IFU LIFU seg2d now runs on the APS white-light image; fixed threshold 2.5 on full-coverage cubes, 2026-12-27; doc/aps_ifu_seg2d_aps.md)
 - LIFU configs: `seg2d_white_src = APS`, `seg2d_aps_thresh = 2.5` (new key and `--seg2d_aps_thresh`: a number or `calibrate`). Gappy cubes keep the per-image calibration. Checked on held-out cubes; targets and therefore L2 patches can differ from before.
 

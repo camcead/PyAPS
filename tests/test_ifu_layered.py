@@ -1,0 +1,114 @@
+"""Layered seg2d: large objects first, their light removed, compact ones on the rest, threshold from noise."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from scipy import ndimage
+
+from PyAPS import aps_ifu_layered as L
+from PyAPS import aps_ifu_size as SZ
+
+PIX = 0.5
+PSF = 2.6
+NOISE = 0.5
+
+
+def _noise(shape, seed=1, rms=NOISE):
+    """Noise correlated on the fibre scale, with standard deviation `rms`."""
+    n = ndimage.gaussian_filter(np.random.default_rng(seed).normal(size=shape), 1.0 / PIX * 0.8)
+    return n * rms / n.std()
+
+
+def _exp_disc(shape, x0, y0, peak, scale_arcsec, q=1.0, theta=0.0):
+    r = SZ._elliptical_radius(shape, x0, y0, q, theta, PIX)
+    return peak * np.exp(-r / scale_arcsec)
+
+
+def _star(shape, x0, y0, peak):
+    y, x = np.indices(shape)
+    r2 = (x - x0) ** 2 + (y - y0) ** 2
+    return peak * np.exp(-4 * np.log(2) * r2 * PIX ** 2 / PSF ** 2)
+
+
+MINAREA = 0.5 * np.pi * (0.5 * PSF / PIX) ** 2
+
+
+@pytest.fixture(scope="module")
+def thresh():
+    """The threshold a field gets: calibrated on noise-only images (0.5 false detections per 100" x 100")."""
+    return L.calibrate_threshold([_noise((200, 200), seed) for seed in (3, 4, 5)], MINAREA, false_rate=0.5,
+                                 rms=NOISE)["thresh"]
+
+
+def _near(objects, x, y, tol=2.0):
+    return [o for o in objects if np.hypot(o["x"] - x, o["y"] - y) * PIX <= tol]
+
+
+def test_large_galaxy_is_one_object_sized_on_the_isophote(thresh):
+    shape = (200, 200)
+    image = _exp_disc(shape, 100, 100, 100.0, 6.0, q=0.6, theta=0.5) + _noise(shape)
+    out = L.detect(image, image, PIX, PSF, thresh, rms=NOISE)
+    large = [o for o in out["objects"] if o["kind"] == "large"]
+    assert len(large) == 1 and not large[0]["lower_limit"]
+    expected = 6.0 * np.log(100.0 / SZ.isophote_level())
+    assert large[0]["a"] == pytest.approx(expected, rel=0.12)
+    assert large[0]["b"] / large[0]["a"] == pytest.approx(0.6, abs=0.1)
+    # a smooth disc must not be split into extra sources
+    assert [o for o in out["objects"] if o["kind"] == "compact"] == []
+
+
+def test_compact_objects_on_and_off_the_galaxy_are_found_and_linked(thresh):
+    shape = (200, 200)
+    image = _exp_disc(shape, 100, 100, 100.0, 6.0) + _star(shape, 130, 100, 30.0) + _star(shape, 30, 40, 8.0)
+    out = L.detect(image + _noise(shape), image + _noise(shape, 2), PIX, PSF, thresh, rms=NOISE)
+    on_disc = _near(out["objects"], 130, 100)
+    away = _near(out["objects"], 30, 40)
+    assert len(on_disc) == 1 and on_disc[0]["parent"] == 0
+    assert len(away) == 1 and away[0]["parent"] == -1
+    assert len(out["objects"]) == 3
+    assert out["segmap"][100, 130] == out["objects"].index(on_disc[0]) + 1
+
+
+def test_close_pair_is_two_objects(thresh):
+    shape = (80, 80)
+    image = _star(shape, 34, 40, 20.0) + _star(shape, 46, 40, 14.0) + _noise(shape)   # 6 arcsec apart
+    out = L.detect(image, image, PIX, PSF, thresh, rms=NOISE)
+    assert len(_near(out["objects"], 34, 40)) == 1 and len(_near(out["objects"], 46, 40)) == 1
+    assert len(out["objects"]) == 2
+
+
+def test_galaxy_larger_than_the_field_is_a_lower_limit(thresh):
+    shape = (80, 80)
+    image = _exp_disc(shape, 40, 40, 100.0, 15.0) + _noise(shape)
+    out = L.detect(image, image, PIX, PSF, thresh, rms=NOISE)
+    large = [o for o in out["objects"] if o["kind"] == "large"]
+    assert len(large) == 1 and large[0]["lower_limit"]
+
+
+def test_a_confirmed_star_is_not_taken_for_a_galaxy(thresh):
+    shape = (120, 120)
+    image = _star(shape, 60, 60, 3000.0) + _noise(shape)
+    assert [o["kind"] for o in L.detect(image, image, PIX, PSF, thresh, rms=NOISE, stars_xy=[(60, 60)])["objects"]] == ["compact"]
+
+
+def test_pixels_without_data_are_not_searched(thresh):
+    shape = (100, 100)
+    image = _noise(shape)
+    image[:, :30] = np.nan
+    image += _star(shape, 70, 50, 10.0)
+    out = L.detect(image, image, PIX, PSF, thresh, rms=NOISE)
+    assert len(out["objects"]) == 1 and out["segmap"][:, :30].max() == 0
+
+
+def test_threshold_gives_the_stated_false_rate():
+    noise = [_noise((200, 200), seed) for seed in (3, 4, 5)]
+    result = L.calibrate_threshold(noise, MINAREA, false_rate=0.5)
+    assert result["rms"] == pytest.approx(NOISE, rel=0.15)
+    counts = dict(result["counts"])
+    assert result["thresh"] is not None and counts[result["thresh"]] <= 0.5
+    assert counts[1.0] > 0.5
+    # on fresh noise the rate holds to within counting errors
+    fresh = L.false_counts([_noise((200, 200), seed) for seed in range(10, 16)], MINAREA, result["rms"],
+                           thresholds=(result["thresh"],))
+    assert fresh[0] <= 2.0
+    assert L.calibrate_threshold([], MINAREA, 0.5)["thresh"] is None
