@@ -8,6 +8,7 @@ All notable changes to PyAPS are documented here. The format follows
 
 ### Added (layered IFU seg2d core: large objects first on the 24 mag isophote, compact objects on the rest, threshold from noise, 2026-12-27; `seg2d_mode = layered`, default stays `sep`)
 - New modules `aps_ifu_layered`, `aps_ifu_size`, `aps_ifu_membership` (velocity relative to the large object, labels only), `aps_ifu_noise` (noise-only images from exposure differences); the APS white maps file gets a 5500-7000 A image (`SIZEBAND`); `doc/aps_ifu_seg2d_layered.md`.
+- Noise is judged where the image has the least light, and light above 3 noise units is left out of the noise images: a plain scatter took galaxy and nebula light for noise (thresholds of 8-10 noise units on several tuning fields). Without a usable threshold the blank-field value (4) is taken.
 
 ### Changed (IFU LIFU seg2d now runs on the APS white-light image; fixed threshold 2.5 on full-coverage cubes, 2026-12-27; doc/aps_ifu_seg2d_aps.md)
 - LIFU configs: `seg2d_white_src = APS`, `seg2d_aps_thresh = 2.5` (new key and `--seg2d_aps_thresh`: a number or `calibrate`). Gappy cubes keep the per-image calibration. Checked on held-out cubes; targets and therefore L2 patches can differ from before.

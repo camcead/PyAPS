@@ -34,10 +34,17 @@ noise on the fibre scale is correlated over several pixels.
 **Noise images** (`aps_ifu_noise`): no per-exposure cubes exist, so the object fibres of the single exposures
 are collapsed like the white image and placed on the cube grid with the fibre-to-spaxel overlap weights, all
 together, half of the exposures with a minus sign, after the white image at its own position is taken off each
-fibre. A noise image so covers the same area as the cube. Each is scaled to the
-scatter of the white image (large objects removed) outside every detection (large objects included). A detection must cover at least one resolution element
-(the disc of the image FWHM). Where less than a quarter of the field is free of sources (a galaxy fills it), the
-noise images cannot be judged: the threshold is then 4 noise units, the value that gave 0.5 false detections per
-field on blank tuning fields, and the output says `blank-field threshold` (this gridding is not the one of the cube).
+fibre. A noise image so covers the same area as the cube.
+
+Left out when noise is judged: every detection (large objects included) and all light above 3 noise units (the
+wings of a source do not cancel between dithered exposures). Each noise image is scaled so that its small-scale
+scatter equals that of the white image where the white image has the least large-scale light (the faintest 30 %;
+4" Gaussian taken off both). A plain scatter over everything outside the detections counts galaxy and nebula
+light as noise: it put the threshold at 8 to 10 noise units on several tuning fields.
+
+A detection must cover at least one resolution element (the disc of the image FWHM). Where less than a quarter
+of the field is free of sources, or no threshold up to 10 gives few enough false detections, the threshold is
+4 noise units (about the value the blank tuning fields give for 0.5 false per field), the noise is that of the
+faint part of the image, and the output says `blank-field threshold`.
 
 Tests: `tests/test_ifu_layered.py`, `tests/test_ifu_size.py`, `tests/test_ifu_noise.py` (synthetic data).

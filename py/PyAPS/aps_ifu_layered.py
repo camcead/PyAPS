@@ -267,6 +267,8 @@ FIRST_PASS_THRESH = 3.0      # only to find what to leave out of the noise image
 MIN_FREE = 0.25              # less of the field than this without sources: noise images cannot be judged
 FALLBACK_THRESH = 4.0        # then this, in noise units (0.5 false per field on the blank tuning fields)
 MASK_GROW_ARCSEC = 2.0
+LIGHT_SMOOTH_ARCSEC = 2.0
+LIGHT_LIMIT = 3.0            # light above this many noise units is a source, not noise
 
 
 def read_white(white_path, maps_path):
@@ -281,9 +283,10 @@ def read_white(white_path, maps_path):
 
 def field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy=(),
                     apsob_flags=None) -> dict:
-    """Threshold and noise of one field from its noise images (see calibrate_threshold). Every detection of the
-    image, large objects included, is left out of them; where too little of the field remains, thresh is
-    FALLBACK_THRESH and the noise is measured on the image itself."""
+    """Threshold and noise of one field from its noise images (see calibrate_threshold). Left out of them: every
+    detection of the image, large objects included, and all light above LIGHT_LIMIT noise units. Where too
+    little of the field remains, or no threshold of the grid is low enough, thresh is FALLBACK_THRESH and the
+    noise is that of the image where it has the least light."""
     from PyAPS import aps_ifu_noise  # it imports this module
     first = detect(white, band, pixscale, psf, FIRST_PASS_THRESH, stars_xy=stars_xy)
     grow = max(int(round(MASK_GROW_ARCSEC / pixscale)), 1)
@@ -296,18 +299,28 @@ def field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_
         mask |= SZ._elliptical_radius(white.shape, gal["x"], gal["y"], gal["q"], gal["theta"], pixscale) \
             <= gal["radius"]
     have = np.isfinite(white)
+    images = aps_ifu_noise.field_noise_images(infiles, white, header, **(apsob_flags or {})) if infiles else []
+    # light of a source beyond its detection does not cancel between exposures either
+    if images:
+        free = mask if (have & ~mask).sum() >= aps_ifu_noise.MIN_PIXELS else None
+        noise = float(np.median([noise_rms(im, free) for im in images]))
+    else:
+        noise = aps_ifu_noise.faint_rms(reference, reference, mask, pixscale)
+    mask = mask | (have & (smooth_image(reference, LIGHT_SMOOTH_ARCSEC / pixscale) > LIGHT_LIMIT * noise))
+    quiet = aps_ifu_noise.faint_rms(reference, reference, mask, pixscale)
+    blank = dict(thresh=FALLBACK_THRESH, rms=quiet, counts=[], noise_source="blank-field threshold",
+                 noise_images=[], mask=mask)
     if (have & ~mask).sum() < MIN_FREE * have.sum():
-        return dict(thresh=FALLBACK_THRESH, rms=None, counts=[], noise_source="blank-field threshold",
-                    noise_images=[], mask=mask)
-    images, source = [], "exposure differences"
-    if infiles:
-        images = aps_ifu_noise.field_noise_images(infiles, white, header, **(apsob_flags or {}))
-        images = aps_ifu_noise.scale_to(images, reference, mask)
+        return blank
+    source, rms, signs = "exposure differences", None, (1.0, -1.0)
+    images = aps_ifu_noise.scale_to(images, reference, mask, pixscale)
     if not images:
         # fewer than two usable exposures: the image itself (large objects removed), sources masked, inverted
-        images, source = [reference], "inverted image"
-    result = calibrate_threshold(images, minarea, false_rate, mask=mask,
-                                 signs=(-1.0,) if source == "inverted image" else (1.0, -1.0))
+        images, source, rms, signs = [reference], "inverted image", quiet, (-1.0,)
+    result = calibrate_threshold(images, minarea, false_rate, rms=rms, mask=mask, signs=signs)
+    if result["thresh"] is None:
+        blank.update(counts=result["counts"], noise_images=images)
+        return blank
     result.update(noise_source=source, noise_images=images, mask=mask)
     return result
 
@@ -326,8 +339,7 @@ def run_field(infiles, white_path, maps_path, *, thresh=None, false_rate=0.5, st
     if thresh is None:
         cal = field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy,
                               apsob_flags)
-        rms = cal["rms"]
-        thresh = cal["thresh"] if cal["thresh"] is not None else THRESHOLD_GRID[-1]
+        rms, thresh = cal["rms"], cal["thresh"]
     out = detect(white, band, pixscale, psf, thresh, rms=rms, minarea=minarea, stars_xy=stars_xy,
                  skip_radius=skip_radius)
     out.update(white=white, header=header, pixscale=pixscale, psf=psf, minarea=minarea, thresh=float(thresh),

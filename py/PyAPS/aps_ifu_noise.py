@@ -5,7 +5,8 @@ fibre-to-spaxel overlap weights of aps_ifu_spaxel_contrib, all together as in th
 with a minus sign. Before that the white image at its own position is taken off every fibre, so that what is on
 the sky does not come through where the signs do not balance. The result covers the same area as the cube. The
 gridding is not the one CPS uses, so each noise image is scaled to the scatter of the white image where that has
-no source.
+no source: the small-scale scatter of both where the white image has the least large-scale light. (A plain
+scatter would count galaxy and nebula light as noise: few fields have a part without any.)
 """
 from __future__ import annotations
 
@@ -18,7 +19,10 @@ from scipy import ndimage
 
 from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_spaxel_contrib
 
-FIBRE_RADIUS = 1.3  # arcsec
+FIBRE_RADIUS = 1.3          # arcsec
+LARGE_SCALE_ARCSEC = 4.0    # Gaussian sigma of the light taken off before scatters are compared
+FAINT_PERCENT = 30.0        # "no source": the pixels with the least large-scale light
+MIN_PIXELS = 500
 
 
 def exposure_groups(stack_files) -> list[list[str]]:
@@ -86,20 +90,44 @@ def signed_images(exposures, reference: np.ndarray, header: fits.Header, shape) 
     return [grid_fibres(ra, dec, signs[which] * rest, header, shape) for signs in patterns]
 
 
-def scale_to(noise_images, white: np.ndarray, mask: np.ndarray | None = None) -> list[np.ndarray]:
-    """Each noise image scaled so that its scatter outside `mask` equals that of `white` there (the white image
-    with the light of large objects removed).
-    Images with too little overlap are dropped."""
+def _large_scale(image: np.ndarray, pixscale: float) -> np.ndarray:
+    return aps_ifu_layered.smooth_image(image, LARGE_SCALE_ARCSEC / pixscale)
+
+
+def faint_pixels(white: np.ndarray, use: np.ndarray, pixscale: float) -> np.ndarray:
+    """The pixels of `use` where the large-scale light of `white` is lowest."""
+    use = use & np.isfinite(white)
+    if not use.any():
+        return use
+    level = _large_scale(white, pixscale)
+    return use & (level <= np.percentile(level[use], FAINT_PERCENT))
+
+
+def faint_rms(image: np.ndarray, white: np.ndarray, mask: np.ndarray | None, pixscale: float) -> float:
+    """Small-scale scatter of `image` where `white` has the least light, outside `mask` (anywhere, when the mask
+    leaves too little)."""
+    have = np.isfinite(image) & np.isfinite(white)
+    use = have & ~mask if mask is not None else have
+    if use.sum() < MIN_PIXELS:
+        use = have
+    use = faint_pixels(white, use, pixscale)
+    return aps_ifu_layered.noise_rms(np.where(use, image - _large_scale(image, pixscale), np.nan))
+
+
+def scale_to(noise_images, white: np.ndarray, mask: np.ndarray | None, pixscale: float) -> list[np.ndarray]:
+    """Each noise image scaled so that its scatter equals that of `white` where `white` has no source (`white`:
+    the white image with the light of large objects removed; see faint_rms). Images with too little overlap with
+    `white` outside `mask` are dropped."""
     out = []
     for image in noise_images:
         common = np.isfinite(image) & np.isfinite(white)
         if mask is not None:
             common &= ~mask
-        if common.sum() < 500:
+        if common.sum() < MIN_PIXELS:
             continue
         centred = image - np.median(image[common])
-        target = aps_ifu_layered.noise_rms(np.where(common, white, np.nan))
-        own = aps_ifu_layered.noise_rms(np.where(common, centred, np.nan))
+        target = faint_rms(white, white, ~common, pixscale)
+        own = faint_rms(centred, white, ~common, pixscale)
         if own > 0 and target > 0:
             out.append(centred * (target / own))
     return out

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from astropy.io import fits
 
 from PyAPS import aps_ifu_collapse as C
@@ -50,9 +51,20 @@ def test_signed_images_cancel_the_source_and_cover_the_cube_area():
 def test_noise_images_are_scaled_to_the_white_image():
     rng = np.random.default_rng(5)
     white = 3.0 * rng.standard_normal(SHAPE)
-    out = N.scale_to([rng.standard_normal(SHAPE) + 7.0], white)
-    assert len(out) == 1 and abs(np.std(out[0]) - 3.0) < 0.3 and abs(np.median(out[0])) < 0.2
-    assert N.scale_to([np.full(SHAPE, np.nan)], white) == []
+    out = N.scale_to([rng.standard_normal(SHAPE) + 7.0], white, None, 0.5)
+    assert len(out) == 1 and abs(np.std(out[0]) - 3.0) < 0.5 and abs(np.median(out[0])) < 0.3
+    assert N.scale_to([np.full(SHAPE, np.nan)], white, None, 0.5) == []
+
+
+def test_light_in_the_white_image_is_not_taken_for_noise():
+    """A wing of galaxy light over half the field: the noise images keep the noise level of the faint part."""
+    rng = np.random.default_rng(6)
+    yy, xx = np.indices((200, 200))
+    wing = 100.0 * np.exp(-np.hypot(xx - 40, yy - 100) * 0.5 / 10.0)
+    white = wing + rng.standard_normal((200, 200))
+    assert np.std(white) > 5.0
+    out = N.scale_to([rng.standard_normal((200, 200))], white, None, 0.5)
+    assert np.std(out[0]) == pytest.approx(1.0, rel=0.25)
 
 
 def test_band_image_uses_only_its_wavelengths():

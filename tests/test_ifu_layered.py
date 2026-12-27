@@ -191,3 +191,18 @@ def test_noise_images_are_used_where_part_of_the_field_is_free(tmp_path, monkeyp
     result = L.run_field(["cube"], white, maps)
     assert result["calibration"]["noise_source"] == "exposure differences"
     assert 2.0 <= result["thresh"] <= 5.0
+
+
+def test_without_a_usable_threshold_the_blank_field_one_is_taken(tmp_path, monkeypatch):
+    from PyAPS import aps_ifu_noise
+    shape = (200, 200)
+    white, maps = _write_field(tmp_path, _noise(shape))
+    spikes = [_noise(shape, seed) for seed in (7, 8, 9)]
+    for image in spikes:                       # defects no threshold of the grid can exclude
+        for y in range(20, 200, 40):
+            for x in range(20, 200, 40):
+                image[y - 4:y + 4, x - 4:x + 4] += 100.0 * NOISE
+    monkeypatch.setattr(aps_ifu_noise, "field_noise_images", lambda *a, **k: spikes)
+    result = L.run_field(["cube"], white, maps)
+    assert result["calibration"]["noise_source"] == "blank-field threshold"
+    assert result["thresh"] == L.FALLBACK_THRESH
