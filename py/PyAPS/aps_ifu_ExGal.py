@@ -910,6 +910,9 @@ def ifu_ExGal_prepare(
                 np.nanquantile(spatial_bins["snr"], 0.9))
             print(f"TARGET_SNR auto-set to {configs['TARGET_SNR']}")
 
+        shared = ExGalPrepare.bin_snr_setup(configs, infiles, spatial_bins["aps_ids"]) \
+            if configs["VORONOI"] == 1 else {}
+
         binNum = ExGalPrepare.define_voronoi_bins(
             configs["VORONOI"],
             spatial_bins["aps_ids"], spatial_bins["targid"],
@@ -920,7 +923,7 @@ def ifu_ExGal_prepare(
             spatial_bins["signal"],  spatial_bins["noise"],
             cube["pixelsize"],       spatial_bins["snr"],
             configs["TARGET_SNR"],   configs["COVAR_VOR"],
-            idx_inside, idx_outside, headname, outpath, configs,
+            idx_inside, idx_outside, headname, outpath, configs, **shared,
         )
 
         # aps_id (raw spaxel) -> final Voronoi/PowerBin bin id, composed
@@ -972,6 +975,8 @@ def ifu_ExGal_prepare(
                 np.nanquantile(cube["snr"], 0.9))
             print(f"TARGET_SNR auto-set to {configs['TARGET_SNR']}")
 
+        shared = ExGalPrepare.bin_snr_setup(configs, infiles, cube["aps_id"]) if configs["VORONOI"] == 1 else {}
+
         binNum = ExGalPrepare.define_voronoi_bins(
             configs["VORONOI"],
             cube["aps_id"], cube["targid"], cube["cname"],
@@ -980,7 +985,7 @@ def ifu_ExGal_prepare(
             cube["y_0"],    cube["signal"], cube["noise"],
             cube["pixelsize"], cube["snr"],
             configs["TARGET_SNR"], configs["COVAR_VOR"],
-            idx_inside, idx_outside, headname, outpath, configs,
+            idx_inside, idx_outside, headname, outpath, configs, **shared,
         )
 
         # No spatial pre-binning stage here -- binNum maps directly onto

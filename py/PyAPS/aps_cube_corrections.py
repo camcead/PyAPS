@@ -271,3 +271,26 @@ def bin_error_factors(cube_path, bins):
     except Exception as err:
         print("WARNING: bin errors: fibre geometry of %s not usable (%s); using the table" % (cube_path, err))
     return eta_from_table([len(b) for b in bins]), "table"
+
+
+def eta_by_size(cube_path, aps_ids, sizes=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024), ncentres=9):
+    """eta against the number of spaxels of a compact bin in this field, for use while bins are being built.
+
+    aps_ids : the spaxels that will be binned (APS_ID = 1 + iy * nx + ix). Returns a function of the number of
+    spaxels (scalar or array): the median eta of compact bins of that size around ``ncentres`` spaxels of the
+    field (see bin_error_factors), interpolated in log(size). The exact factor of each final bin is computed
+    afterwards by bin_error_factors.
+    """
+    pixels = np.unique(np.asarray(aps_ids, int)) - 1
+    nx = fits.getheader(cube_path, 1)["NAXIS1"]
+    y, x = np.divmod(pixels, nx)
+    centres = np.lexsort((x, y))[np.linspace(0, len(pixels) - 1, ncentres + 2).astype(int)[1:-1]]
+    used = [n for n in sizes if n <= len(pixels)] or [1]
+    near = [pixels[np.argsort(np.hypot(x - x[c], y - y[c]), kind="stable")[:used[-1]]] for c in centres]
+    eta, _method = bin_error_factors(cube_path, [order[:n] for n in used for order in near])
+    values = np.median(np.asarray(eta).reshape(len(used), len(near)), axis=1)
+
+    def factor(n):
+        return np.interp(np.log(np.maximum(np.asarray(n, float), 1.0)), np.log(used), values)
+
+    return factor

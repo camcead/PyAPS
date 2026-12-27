@@ -387,6 +387,9 @@ def ifu_Gal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
+        shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, spatial_bins["aps_ids"], "TARGET_SNR_GAL") \
+            if configs_gal["VORONOI_GAL"] == 1 else {}
+
         binNum = ExGalPrepare.define_voronoi_bins(
             configs_gal["VORONOI_GAL"],
             spatial_bins["aps_ids"], spatial_bins["targid"],
@@ -397,7 +400,7 @@ def ifu_Gal_prepare(
             spatial_bins["signal"],  spatial_bins["noise"],
             gal_targ["pixelsize"],   spatial_bins["snr"],
             configs_gal["TARGET_SNR_GAL"], configs_gal["COVAR_VOR"],
-            idx_inside, idx_outside, headname, outpath, configs_gal,
+            idx_inside, idx_outside, headname, outpath, configs_gal, **shared,
         )
 
         # aps_id (raw spaxel) -> final bin id, composed through spatial
@@ -434,6 +437,9 @@ def ifu_Gal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
+        shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, gal_targ["aps_id"], "TARGET_SNR_GAL") \
+            if configs_gal["VORONOI_GAL"] == 1 else {}
+
         binNum = ExGalPrepare.define_voronoi_bins(
             configs_gal["VORONOI_GAL"],
             gal_targ["aps_id"],  gal_targ["targid"],
@@ -444,7 +450,7 @@ def ifu_Gal_prepare(
             gal_targ["signal"],  gal_targ["noise"],
             gal_targ["pixelsize"], gal_targ["snr"],
             configs_gal["TARGET_SNR_GAL"], configs_gal["COVAR_VOR"],
-            idx_inside, idx_outside, headname, outpath, configs_gal,
+            idx_inside, idx_outside, headname, outpath, configs_gal, **shared,
         )
 
         # No spatial pre-binning stage here -- binNum maps directly onto

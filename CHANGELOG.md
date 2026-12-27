@@ -12,6 +12,12 @@ All notable changes to PyAPS are documented here. The format follows
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
+### Changed (IFU: Voronoi bins are built on the S/N with shared fibres, 2026-12-28)
+- **Why:** the binning counted neighbouring spaxels as independent, so bins reached a much lower real S/N than `TARGET_SNR` says.
+- **Now:** the binning divides by the shared-fibre factor and aims at `TARGET_SNR x TARGET_SNR_SCALE` (new setting, 0.375). Bin numbers over ten fields stay close to before; bins are smaller where the signal is high and larger where it is low. Gal binning (`VORONOI_GAL`) likewise.
+- **Fixed with it:** when the binning library's regularisation fails, its accretion bins are used instead of halving the target until the field was left unbinned.
+- Tests: `tests/test_ifu_binning.py`.
+
 ### Added (IFU products say when the patch redshift has a redrock warning, 2026-12-28)
 - A patch is analysed at the first of its redrock solutions, also when that solution has `ZWARN` > 0, and nothing in the product said so. New primary header card `APSZWARN` in the IFU ExGal and Gal patch products: the `ZWARN` of the redshift used (0 none, -1 unknown). The pipeline log prints the value for such a patch. A non-zero value is not by itself a doubtful redshift: bits 0-15 are redrock warnings, bits 16-26 record what the APS fallback did, and some of those report agreement (see [doc/aps_rr.md](doc/aps_rr.md)). Which redshift is used does not change; tables and columns are unchanged.
 

@@ -103,7 +103,12 @@ PURPOSE:
 """
 
 
-def sn_func(index, signal=None, noise=None, covar_vor=0.00):
+#: TARGET_SNR_SCALE when a configuration does not give one: the target that binning on the real S/N aims at,
+#: as a fraction of the configured target (which counts neighbouring spaxels as independent). See bin_snr_setup.
+TARGET_SNR_SCALE = 0.375
+
+
+def sn_func(index, signal=None, noise=None, covar_vor=0.00, eta_of_n=None, n_raw=None):
     """
     This function is passed to the Voronoi binning routine of Cappellari &
     Copin 2003 (ui.adsabs.harvard.edu/?#abs/2003MNRAS.342..345C) and used to
@@ -117,6 +122,12 @@ def sn_func(index, signal=None, noise=None, covar_vor=0.00):
 
     # Add the noise in the spaxels to obtain the noise in the bin
     sn = np.sum(signal[index]) / np.sqrt(np.sum(noise[index] ** 2))
+
+    if eta_of_n is not None:
+        # IFU cubes: neighbouring spaxels share fibres, measured from the geometry of the field (bin_snr_setup).
+        # n_raw = spaxels in each element (more than one after spatial pre-binning).
+        n = index.size if n_raw is None else np.sum(n_raw[index])
+        return sn / eta_of_n(n)
 
     # Account for spatial correlations in the noise by applying an empirical
     # equation (see e.g. Garcia-Benito et al. 2015;
@@ -1668,6 +1679,49 @@ def vorbin_colormap(n_colors, seed=42, verbose=False):
     return colormap
 
 
+def bin_snr_setup(configs, infiles, aps_ids, target_key="TARGET_SNR"):
+    """Prepare the Voronoi binning of cube spaxels on the real S/N, which allows for shared fibres.
+
+    aps_ids : the elements to be binned, one APS_ID each or a list of APS_IDs each (spatial pre-binning).
+    Scales ``configs[target_key]``, set for a S/N that counts spaxels as independent, by TARGET_SNR_SCALE so
+    that bins keep about their size, and returns the keyword arguments for define_voronoi_bins. With
+    ``APS_BIN_COVARIANCE=0``, or without a positive number as target, nothing changes.
+    """
+    if os.environ.get("APS_BIN_COVARIANCE", "").strip().lower() in ("0", "false", "off", "no"):
+        return {}
+    try:
+        configured = float(configs[target_key])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    if not configured > 0:
+        return {}
+    groups = [np.atleast_1d(a) for a in aps_ids]
+    eta_of_n = aps_cube_corrections.eta_by_size(infiles[0], np.concatenate(groups))
+    scale = float(configs.get("TARGET_SNR_SCALE", TARGET_SNR_SCALE))
+    configs[target_key] = configured * scale
+    print(f"Voronoi binning on the S/N with shared fibres: target {configs[target_key]:.1f} "
+          f"({configured:g} x TARGET_SNR_SCALE {scale:g})")
+    return dict(eta_of_n=eta_of_n, n_raw=np.array([len(g) for g in groups]))
+
+
+def _powerbin(powerbin, xy, capacity_spec, target_capacity, pixelsize):
+    """powerbin.PowerBin, without its regularisation step when that step fails.
+
+    With a target close to the S/N of single elements the regularisation can leave a bin empty and then stops on the
+    non-finite centroid. A lower target makes this worse, so the bins of the accretion step are kept instead
+    (measured where both work: the same number of bins and the same median S/N).
+    """
+    kwargs = dict(target_capacity=target_capacity, pixelsize=pixelsize, verbose=0)
+    try:
+        return powerbin.PowerBin(xy, capacity_spec, **kwargs)
+    except ValueError as e:
+        if "finite" not in str(e):
+            raise
+        print("             Binning regularisation failed (empty bin); using the accretion bins.")
+        logging.warning("PowerBin regularisation failed (%s); using the accretion bins", e)
+        return powerbin.PowerBin(xy, capacity_spec, regul=False, **kwargs)
+
+
 def define_voronoi_bins(
     VORONOI,
     aps_id,
@@ -1691,6 +1745,8 @@ def define_voronoi_bins(
     rootname,
     outdir,
     configs,
+    eta_of_n=None,
+    n_raw=None,
 ):
     """
     Applies the Voronoi-binning algorithm of Cappellari & Copin (2003) to the data.
@@ -1721,6 +1777,9 @@ def define_voronoi_bins(
         Directory where output files are saved.
     configs : dict
         Dictionary of configuration values used for writing FITS headers.
+    eta_of_n, n_raw : callable and array, optional
+        From bin_snr_setup: bins are then built on the S/N that allows for shared fibres. SNRBIN is written as
+        the quadrature-sum S/N either way; bin_error_correction divides it by the exact factor of each bin.
 
     Returns
     -------
@@ -1787,6 +1846,8 @@ def define_voronoi_bins(
                 sn_func_data = functools.partial(
                     sn_func_covariances,
                     signal=signal[idx_inside], noise=noise[idx_inside],
+                    eta_of_n=eta_of_n,
+                    n_raw=None if n_raw is None else np.asarray(n_raw)[idx_inside],
                 )
                 # sn_func indexes with `signal[index]` and calls
                 # `index.size` -- both need a real ndarray. PowerBin's own
@@ -1795,22 +1856,22 @@ def define_voronoi_bins(
                 # "'list' object has no attribute 'size'"), so normalize
                 # here rather than assume sn_func's own input type.
                 capacity_spec = lambda idx: sn_func_data(np.asarray(idx)) ** 2
-                pb = powerbin.PowerBin(
-                    np.column_stack([x[idx_inside], y[idx_inside]]),
-                    capacity_spec,
-                    target_capacity=float(target_snr) ** 2,
-                    pixelsize=pixelsize,
-                    verbose=0,
-                )
-                binNum = pb.bin_num
+                pb = _powerbin(powerbin, np.column_stack([x[idx_inside], y[idx_inside]]), capacity_spec,
+                               float(target_snr) ** 2, pixelsize)
+                # without the regularisation a bin number can be left without members: number the used ones 0..n-1
+                used, binNum = np.unique(pb.bin_num, return_inverse=True)
                 # PowerBin's own bin centers are always literal centroids of
                 # their member pixels (see `update_bins` in powerbin.py) --
                 # there's no separate "propagating generator" vs "mass-
                 # weighted centroid" distinction the way classic Voronoi/CVT
                 # has, so the same coordinates fill both roles downstream.
-                xNode, yNode = pb.xybin[:, 0], pb.xybin[:, 1]
+                xNode, yNode = pb.xybin[used, 0], pb.xybin[used, 1]
                 xBar,  yBar  = xNode, yNode
-                sn, nPixels  = np.sqrt(pb.bin_capacity), pb.npix
+                sn, nPixels  = np.sqrt(pb.bin_capacity[used]), pb.npix[used]
+                if eta_of_n is not None:
+                    # the table holds the quadrature-sum S/N; bin_error_correction corrects it per bin
+                    sn = np.array([sn_func(np.flatnonzero(binNum == b), signal=signal[idx_inside],
+                                           noise=noise[idx_inside]) for b in range(len(sn))])
 
                 ExGalutil.prettyOutput_Done(
                     f"Defining the Voronoi bins with target_snr = {target_snr}"
