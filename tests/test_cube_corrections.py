@@ -275,3 +275,16 @@ def test_mos_target_noise_has_the_units_of_the_error_spectrum():
     espec = np.array([3.0, 3.0, np.nan, 3.0])
     assert target_noise(espec) == pytest.approx(3.0)
     assert target_noise(100.0 * espec) == pytest.approx(300.0)
+
+
+def test_monte_carlo_errors_repeat_for_the_same_data():
+    from PyAPS import aps_seed, lsindex_spec
+
+    spectrum = np.linspace(1.0, 2.0, 100)
+    errors = np.full(100, 0.1)
+    first = aps_seed.seed_monte_carlo(spectrum, errors), np.random.normal(size=5)
+    np.random.normal(size=17)     # other use of the generator in between
+    again = aps_seed.seed_monte_carlo(spectrum, errors), np.random.normal(size=5)
+    assert first[0] == again[0] and np.array_equal(first[1], again[1])
+    assert aps_seed.seed_monte_carlo(2 * spectrum, errors) != first[0]
+    assert callable(lsindex_spec.lsindex)

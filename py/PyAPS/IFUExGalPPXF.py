@@ -11,6 +11,7 @@ import sys
 import PyAPS
 from PyAPS import ExGalutil
 from PyAPS import aps_native
+from PyAPS import aps_seed
 from PyAPS import ExGalPrepare
 from PyAPS import IFUExGalPrepare    as IFUExGalPrepare
 
@@ -98,6 +99,7 @@ def run_ppxf( templates, log_bin_data, log_bin_error, velscale, start, goodpixel
         # Do MC-Simulations
         sol_MC     = np.zeros((nsims,nmoments)); sol_MC[:,:] = np.nan
         mc_results = np.zeros(nmoments);         mc_results  = np.nan
+        aps_seed.seed_monte_carlo(log_bin_data, log_bin_error)   # same data, same errors
         for o in range(0, nsims):
             # Add noise to bestfit:
             #   - Draw random numbers from normal distribution with mean of 0 and sigma of 1 (np.random.normal(0,1,npix)
