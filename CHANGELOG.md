@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg2d: white-light image built by APS, `seg2d_white_src = APS`, 2026-12-27; new module `aps_ifu_collapse.py`)
+- The image comes from the spectra APSOB delivers (sensitivity function, sky subtraction, gap masks), full range of both arms, one weight per wavelength from the field's median variance; `<headname>_white_maps.fits` holds error and coverage maps. The default stays `weave` (CPS COLLAPSE3).
+
 ### Fixed (arm joining no longer removes 5800-6800 A because of noise, 2026-12-27)
 - **Why:** `APSTARG.join_arms` compared the two arms' median flux in the overlap, over different wavelengths (their gap masks differ) and without any uncertainty, and with a relative difference above 0.2 zeroed the IVAR of 5800-6800 A. In faint spaxels and fibres the medians are noise: in two low-resolution LIFU cubes 97% and 75% of spaxels lost the H-alpha region, and most sky and faint fibres of the MOS files checked were flagged.
 - **Now** (`aps_utils.arm_overlap_state`): the arms are compared on common valid pixels and a difference must be significant (`bad_overlap_nsigma` = 8). A significant step above 0.2 drops only the overlap (the arms are not averaged); only above `bad_overlap_fault_epsilon` = 0.5 is 5800-6800 A dropped as well.

@@ -1,0 +1,189 @@
+"""White-light image of an IFU cube built by APS, for 2D segmentation.
+
+The CPS collapse (COLLAPSE3) is a plain sum of counts over wavelength: no sensitivity
+function, no masks, every channel with the same weight. Here the image is built from the
+spectra APSOB delivers (sensitivity function, sky subtraction, gap masks), with both arms:
+
+    image(x) = sum_l w_l v(x,l) f(x,l) / sum_l w_l v(x,l)
+
+f is the flux density, v is 1 where the voxel is valid (ivar > 0), and w_l depends on
+wavelength only: channel width over the median variance of the field in that channel
+('common', the default). A weight that depended on the voxel's own variance would follow
+the source's photon noise and give every spaxel its own bandpass; it is kept as 'voxel'
+for comparison, as is 'uniform' (equal weight per Angstrom).
+
+The image is in the units of the input spectra (per fibre beam, as CPS cubes are), with
+an error map (diagonal only: neighbouring spaxels are correlated) and a coverage map
+(the fraction of the total channel weight that is valid in each spaxel).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+from astropy.io import fits
+from astropy.wcs import WCS
+
+WEIGHTINGS = ("common", "voxel", "uniform")
+DEFAULT_MIN_COVERAGE = 0.5
+_CPS_COLLAPSE_EXT = 6   # only its WCS is used
+_SAMPLE_SPAXELS = 2000  # spaxels used for the median variance of each channel
+_CHUNK = 2048
+
+
+class WhiteImage(NamedTuple):
+    image: np.ndarray     # NaN where coverage < min_coverage
+    error: np.ndarray
+    coverage: np.ndarray  # 0..1
+
+
+def _valid(flux, ivar):
+    return np.isfinite(flux) & np.isfinite(ivar) & (ivar > 0)
+
+
+def channel_weights(flux: np.ndarray, ivar: np.ndarray, wave: np.ndarray,
+                    weighting: str) -> tuple[np.ndarray, np.ndarray]:
+    """(w, present) for one arm; flux and ivar are (nspaxel, nwave). `present` is the common
+    weight (used for coverage whatever the weighting); w is the common or the uniform weight."""
+    dlam = np.abs(np.gradient(np.asarray(wave, dtype=np.float64)))
+    has_data = np.flatnonzero(_valid(flux, ivar).any(axis=1))
+    if has_data.size == 0:
+        zero = np.zeros(len(wave))
+        return zero, zero
+    step = max(1, has_data.size // _SAMPLE_SPAXELS)
+    pick = has_data[::step]
+    f, iv = flux[pick], ivar[pick]
+    var = np.full(f.shape, np.nan)
+    ok = _valid(f, iv)
+    var[ok] = 1.0 / iv[ok]
+    used = ok.any(axis=0)
+    med = np.full(len(wave), np.nan)
+    med[used] = np.nanmedian(var[:, used], axis=0)
+    good = np.isfinite(med) & (med > 0)
+    common = np.zeros(len(wave))
+    common[good] = dlam[good] / med[good]
+    if weighting == "uniform":
+        return np.where(good, dlam, 0.0), common
+    return common, common
+
+
+def collapse_spectra(arms, weighting: str = "common",
+                     min_coverage: float = DEFAULT_MIN_COVERAGE) -> WhiteImage:
+    """Collapse spectra to one value per spaxel.
+
+    arms: list of (wave, flux, ivar), flux and ivar (nspaxel, nwave), the same spaxels in every
+    arm. Returns 1-D arrays of length nspaxel."""
+    if weighting not in WEIGHTINGS:
+        raise ValueError(f"weighting must be one of {WEIGHTINGS}, not {weighting!r}")
+    nspax = arms[0][1].shape[0]
+    num = np.zeros(nspax)
+    den = np.zeros(nspax)
+    var = np.zeros(nspax)
+    cov = np.zeros(nspax)
+    total = 0.0
+    for wave, flux, ivar in arms:
+        if flux.shape != ivar.shape or flux.shape != (nspax, len(wave)):
+            raise ValueError("every arm needs (nspaxel, nwave) flux and ivar for the same spaxels")
+        w, present = channel_weights(flux, ivar, wave, weighting)
+        total += present.sum()
+        dlam = np.abs(np.gradient(np.asarray(wave, dtype=np.float64)))
+        for i in range(0, nspax, _CHUNK):
+            f = np.asarray(flux[i:i + _CHUNK], dtype=np.float64)
+            iv = np.asarray(ivar[i:i + _CHUNK], dtype=np.float64)
+            ok = _valid(f, iv)
+            f = np.where(ok, f, 0.0)
+            s2 = np.divide(1.0, iv, out=np.zeros_like(iv), where=ok)
+            if weighting == "voxel":
+                wv = np.where(ok & (present > 0), dlam * iv, 0.0)
+            else:
+                wv = np.where(ok, w, 0.0)
+            num[i:i + _CHUNK] += (wv * f).sum(axis=1)
+            den[i:i + _CHUNK] += wv.sum(axis=1)
+            var[i:i + _CHUNK] += (wv * wv * s2).sum(axis=1)
+            cov[i:i + _CHUNK] += (ok * present).sum(axis=1)
+    coverage = cov / total if total > 0 else cov
+    good = (den > 0) & (coverage >= min_coverage)
+    image = np.full(nspax, np.nan)
+    error = np.full(nspax, np.nan)
+    image[good] = num[good] / den[good]
+    error[good] = np.sqrt(var[good]) / den[good]
+    return WhiteImage(image, error, coverage)
+
+
+def to_grid(values: np.ndarray, aps_ids: np.ndarray, shape: tuple[int, int], fill=np.nan) -> np.ndarray:
+    """Per-spaxel values to an (ny, nx) image; IFU cubes number spaxels APS_ID = 1 + iy*nx + ix."""
+    ny, nx = shape
+    out = np.full(ny * nx, fill, dtype=np.float64)
+    out[np.asarray(aps_ids, dtype=int) - 1] = values
+    return out.reshape(ny, nx)
+
+
+def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, tellurics=False,
+              vacuum=False, arms_ratio=None, crr=False):
+    """(arms, aps_ids) through aps_utils.APSOB: full wavelength range of every file, sky
+    subtracted, arms kept apart and their inverse variances not rescaled against each other."""
+    from PyAPS.aps_utils import APSOB
+
+    targs = APSOB(list(infiles), sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
+                  tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio, crr=crr, skysub=True,
+                  join_arms=False, normalize_ivar=False, collapse=False)
+    targets = targs.data()
+    if not targets:
+        raise ValueError(f"APSOB returned no spectra for {list(infiles)}")
+    aps_ids = np.array([t.id for t in targets], dtype=int)
+    arms = []
+    for k in range(len(targets[0].spectra)):
+        wave = np.asarray(targets[0].spectra[k].wave, dtype=np.float64)
+        flux = np.empty((len(targets), len(wave)), dtype=np.float32)
+        ivar = np.empty_like(flux)
+        for i, t in enumerate(targets):
+            flux[i] = t.spectra[k].flux
+            ivar[i] = t.spectra[k].ivar
+        arms.append((wave, flux, ivar))
+    return arms, aps_ids
+
+
+def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:
+    """((ny, nx), celestial header) of the cube; the arms must share one spatial grid."""
+    headers = [fits.getheader(f, _CPS_COLLAPSE_EXT) for f in infiles]
+    shape = (headers[0]["NAXIS2"], headers[0]["NAXIS1"])
+    ref = WCS(headers[0]).celestial
+    corners = ref.calc_footprint(axes=(shape[1], shape[0]))
+    for f, h in zip(infiles[1:], headers[1:]):
+        other = WCS(h).celestial
+        if (h["NAXIS2"], h["NAXIS1"]) != shape or np.abs(
+                other.calc_footprint(axes=(shape[1], shape[0])) - corners).max() > 0.1 / 3600.0:
+            raise ValueError(f"{f} and {infiles[0]} are not on the same spatial grid")
+    return shape, ref.to_header()
+
+
+def write_white(white: WhiteImage, aps_ids, shape, header: fits.Header, outfile, maps_file,
+                weighting: str, min_coverage: float) -> None:
+    hdr = header.copy()
+    hdr["APSWHITE"] = ("APS", "white image built by APS from calibrated spectra")
+    hdr["APSCOLW"] = (weighting, "wavelength weighting of the collapse")
+    hdr["APSCOLMC"] = (float(min_coverage), "blank below this coverage")
+    hdr["BUNIT"] = ("1e-18 erg/(s cm2 A)", "mean flux density per fibre beam")
+    fits.writeto(outfile, to_grid(white.image, aps_ids, shape).astype(np.float32), hdr, overwrite=True)
+    hdus = [fits.PrimaryHDU(),
+            fits.ImageHDU(to_grid(white.error, aps_ids, shape).astype(np.float32), hdr, name="ERROR"),
+            fits.ImageHDU(to_grid(white.coverage, aps_ids, shape, fill=0.0).astype(np.float32),
+                          header, name="COVERAGE")]
+    fits.HDUList(hdus).writeto(maps_file, overwrite=True)
+
+
+def build_white(infiles, headname, outpath, *, weighting: str = "common",
+                min_coverage: float = DEFAULT_MIN_COVERAGE, **apsob_flags) -> str:
+    """Build <headname>_white.fits (and <headname>_white_maps.fits) from the cube files.
+    Returns the path of the image."""
+    shape, header = cube_grid(infiles)
+    arms, aps_ids = load_arms(infiles, **apsob_flags)
+    white = collapse_spectra(arms, weighting=weighting, min_coverage=min_coverage)
+    outfile = Path(outpath) / f"{headname}_white.fits"
+    maps_file = Path(outpath) / f"{headname}_white_maps.fits"
+    write_white(white, aps_ids, shape, header, outfile, maps_file, weighting, min_coverage)
+    ranges = ", ".join(f"{w[0]:.0f}-{w[-1]:.0f}" for w, _f, _i in arms)
+    print(f"APS white image: {len(arms)} arm(s) [{ranges}] A, weighting={weighting}, "
+          f"{int(np.isfinite(white.image).sum())} of {shape[0] * shape[1]} pixels filled -> {outfile}")
+    return str(outfile)

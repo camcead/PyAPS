@@ -68,6 +68,7 @@ from PyAPS.apsPlot.export import write_image
 from PyAPS.apsPlot.region_plot import plot_region
 from PyAPS.apsPlot.source_detection import build_figure as _build_source_detection_figure
 from PyAPS.apsPlot.source_detection_3d import build_figure as _build_source_detection_3d_figure
+from PyAPS import aps_ifu_collapse
 from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_seg3d
 
@@ -544,7 +545,7 @@ def getimages(ra, dec, size=240, filters="giryz"):
 #############################################################
 class ifu_seg2d ():
 
-    def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None):
+    def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -616,8 +617,15 @@ class ifu_seg2d ():
                 print('Something goes wrong with the white_images param. Try2: Using white_src input, instead...')
 
 
-        ### Creating white-light image: 2 possible scenarios
-        if (white_src).upper().replace(" ", "") in ['PANSTARR1', 'PS1', 'PAN', 'PS']:
+        ### Creating white-light image: 2 possible scenarios, or an image built by APS
+        if (white_src).upper().replace(" ", "") == 'APS':
+            # No fallback to the CPS collapse: the two images differ (units, weights, masks), so a
+            # silent switch would make the result depend on a failure.
+            print('Building the white-light image with APS (calibrated, masked, inverse-variance weighted)')
+            self.whiteimage = aps_ifu_collapse.build_white(infiles, self.headname, self.outpath,
+                                                           **(white_flags or {}))
+
+        elif (white_src).upper().replace(" ", "") in ['PANSTARR1', 'PS1', 'PAN', 'PS']:
             print('Using PS1 to create white-light image')
             try:
                 self.get_ps1()
@@ -869,7 +877,7 @@ class ifu_seg2d ():
         extc_mask_bool = np.isnan(extc_mask) | (np.nan_to_num(extc_mask) > 0)
         extc_clean, _blank = aps_ifu_seg3d.prepare_white(extc_data)
         extc_bkg, extc_rms, sky_info = aps_ifu_seg3d.robust_background(extc_clean, extc_mask_bool, bw=64, bh=64)
-        print("seg2d sky: level=%.0f rms=%.0f (plain sep.Background would give back=%s rms=%s); %.1f%% of the pixels "
+        print("seg2d sky: level=%.6g rms=%.6g (plain sep.Background would give back=%s rms=%s); %.1f%% of the pixels "
               "rejected as outliers; %s" % (sky_info.get('level', float('nan')), sky_info.get('rms', float('nan')),
                                             sky_info.get('sep_back'), sky_info.get('sep_rms'),
                                             100 * sky_info.get('rejected_fraction', 0.0),
@@ -1710,6 +1718,8 @@ def ifu_worker_prepare(
             infiles, headname, outpath,
             white_images=seg2d_white_images,
             white_src=seg2d_white_src,
+            white_flags=dict(sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
+                             tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio),
             search_gaia=seg2d_search_gaia,
             extract=seg2d_extract,
             mask_stars=seg2d_mask_stars,
