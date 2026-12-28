@@ -59,6 +59,12 @@ def load_galaxies(path):
     return out
 
 
+def class_names(classes):
+    """the ranked classes of one spectrum as upper-case strings; redrock gives them as one row of bytes"""
+    return [(c.decode() if isinstance(c, bytes) else str(c)).strip().upper()
+            for c in np.ravel(np.asarray(classes))]
+
+
 def pixel_scale(wcs):
     """arcsec per pixel"""
     return float(wcs.proj_plane_pixel_scales()[0].value) * 3600.0
@@ -364,7 +370,8 @@ class FieldRules:
         ``chi2_margin`` of the best (9, redrock's min_deltachi2; it needs the patch noise to include the
         shared-fibre factor). Otherwise everything stays and the star's mask row is withdrawn.
         """
-        names = [str(c).strip().upper() for c in classes]
+        names = class_names(classes)
+        chi2 = None if chi2 is None else np.ravel(np.asarray(chi2, float))
         keep = np.ones(len(names), bool)
         if not self.is_star(row):
             return keep

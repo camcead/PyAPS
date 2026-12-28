@@ -1611,11 +1611,12 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
         trgs['CLASS'] = np.array(trgs_class_list)
 
         if field_rules is not None and field_rules.is_star(trgs):
-            chi2 = np.ravel(np.asarray(zbest['CHI2'], float)) if 'CHI2' in zbest.colnames else None
-            keep = field_rules.keep_classes(trgs, trgs_class_list, chi2)
-            if keep.all() and str(trgs_class_list[0]).strip().upper() not in aps_ifu_gaia.STAR_CLASSES:
+            chi2 = zbest['CHI2'] if 'CHI2' in zbest.colnames else None
+            keep = field_rules.keep_classes(trgs, zbest['CLASS'], chi2)
+            best = aps_ifu_gaia.class_names(zbest['CLASS'])[0]
+            if keep.all() and best not in aps_ifu_gaia.STAR_CLASSES:
                 withdrawn.append((float(trgs['RA_icrs']), float(trgs['DEC_icrs'])))
-                print('NOTE: patch %d is on a Gaia star but STAR is not its best class: all classes kept' % trgs['id'])
+                print('NOTE: patch %d is on a Gaia star but its best class is %s: all classes kept' % (trgs['id'], best))
             for k in np.flatnonzero(~keep):
                 trgs['CLASS'][k] = ''
                 trgs['Z'][k] = trgs['ZERR'][k] = trgs['ZWARN'][k] = np.nan

@@ -203,3 +203,10 @@ def test_a_field_across_ra_zero_has_its_centre_on_the_field():
 def test_a_whole_sky_galaxy_table_is_cut_to_the_field():
     near, big, far = (RA0, DEC0, 30.0), (RA0, DEC0 + 0.5, 1800.0), (RA0, DEC0 + 5.0, 30.0)
     assert gaia.galaxies_near([near, big, far], RA0, DEC0, 0.02) == [near, big]
+
+
+def test_star_rule_reads_redrock_output_as_it_comes(tmp_path):
+    rules = field(tmp_path, stars=[(40, 40)])
+    out = rules.apply(patch_table((40, 40, 8)), image())
+    keep = rules.keep_classes(out[1], np.array([[b"STAR", b"STAR", b"GALAXY"]]), np.array([[10.0, 11.0, 40.0]]))
+    assert list(keep) == [True, True, False]
