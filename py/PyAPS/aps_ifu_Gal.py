@@ -770,7 +770,7 @@ def ifu_Gal(
 
         region, patch_area, is_area = patch_map.for_row(trgs, patch_area)
         if is_area:
-            exclusive = None     # detected areas do not overlap
+            exclusive = None     # an area keeps all its spaxels, also those it shares with a patch inside it
         if patch_map.path is not None:
             source = "detected area" if is_area else "patch map" if region is not None else "ellipse (not in the map)"
             print("** GAL: id=%d  spaxels from the %s" % (trgs["id"], source))

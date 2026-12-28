@@ -17,7 +17,9 @@ Layout of the map file:
 
 With ``seg2d_region = segment`` (aps_ifu_segment) the rows of the detections have AREA set: their spaxels are the
 detected area (RULE: 'large' or 'compact'; TRUNCATED: it touches the edge of the field), the aperture is the ellipse
-with the same moments, and the stages apply no size factor to them.
+with the same moments, and the stages apply no size factor to them. A patch inside another one (PARENT: the id of
+that row, else 0) shares its spaxels with it: both spectra are made from them, so their fluxes must not be added.
+BLEND: the patch holds a component that was not secure enough to be a patch of its own.
 """
 from pathlib import Path
 
@@ -48,7 +50,7 @@ def build_regions(infile, rows, areas=()):
 
     The spaxels are selected by `gen_targlist`, the function the stages use, so a region is exactly what the
     ellipse selects. A row whose aperture is that of an entry of `areas` (dict(aperture, spaxels, rule, truncated))
-    takes the spaxels of the detected area instead.
+    takes the spaxels of the detected area instead (dict keys parent_id and blend are optional).
     """
     from astropy.coordinates import SkyCoord
     from PyAPS.aps_utils import gen_targlist, normalised_radius
@@ -69,7 +71,8 @@ def build_regions(infile, rows, areas=()):
         if found is not None:
             area = areas[found]
             region.update(spaxels=np.asarray(area["spaxels"], dtype=np.int32), area=True, rule=area["rule"],
-                          truncated=bool(area["truncated"]))
+                          truncated=bool(area["truncated"]), parent=int(area.get("parent_id", 0)),
+                          blend=bool(area.get("blend", False)))
         regions.append(region)
 
     owner = np.zeros(shape if shape is not None else (0, 0), dtype=np.int32)
@@ -109,6 +112,9 @@ def write_map(path, regions, owner, wcs2d=None):
                fits.Column(name="RULE", format="8A", array=np.array([r.get("rule", "ellipse") for r in regions], "U8")),
                fits.Column(name="TRUNCATED", format="L",
                            array=np.array([r.get("truncated", False) for r in regions], bool)),
+               fits.Column(name="PARENT", format="K",
+                           array=np.array([r.get("parent", 0) for r in regions], dtype=np.int64)),
+               fits.Column(name="BLEND", format="L", array=np.array([r.get("blend", False) for r in regions], bool)),
                fits.Column(name="SPAXELS", format="PJ()", array=spaxels)]
     table = fits.BinTableHDU.from_columns(columns, name="REGIONS")
     fits.HDUList([primary, image, table]).writeto(str(path), overwrite=True, checksum=True)

@@ -192,42 +192,88 @@ def test_the_large_pass_takes_the_galaxy_and_not_the_star():
     assert np.allclose(flat[np.isfinite(flat)], 3.0)
 
 
-def test_the_compact_pass_splits_what_sits_on_a_galaxy_and_keeps_its_centre():
+def test_a_star_on_a_galaxy_is_a_patch_inside_it_and_the_galaxy_keeps_its_pixels():
     rng = np.random.default_rng(7)
     sources = [(70, 100, 20.0, 3.0), (70, 100, 2.2, 25.0), (100, 100, 2.2, 25.0), (160, 40, 2.2, 20.0)]
     white, images, outline = scene(rng, (200, 200), sources)
     noise = seg.NoiseMap(outline, 10.4, images=images)
     large = seg.large_pass(white, noise, 10.4)
     compact = seg.compact_pass(white, noise, 5.2, large)
-    objects, segmap = seg.combine_passes(large, compact, 5.2)
-    real = [k for k, o in enumerate(objects) if compact["snr"][int(o["y"]), int(o["x"])] > 6]
-    assert [objects[k]["rule"] for k in real] == ["large", "compact", "compact"]
-    assert len(objects) <= 4                     # at most the false detections the rate allows
-    assert segmap[100, 70] == 1 and segmap[115, 70] == 1
-    on, star = segmap[100, 100], segmap[40, 160]
-    assert {on, star} == {real[1] + 1, real[2] + 1}
-    assert abs(objects[on - 1]["x"] - 100) < 2 and abs(objects[star - 1]["y"] - 40) < 2
-    assert not segmap[~outline].any()
+    arms = [seg.arm_snr(np.where(np.isfinite(white), white + rng.normal(0.0, 0.5, white.shape), np.nan), 5.2, outline)
+            for _ in range(2)]
+    secure = seg.secure_split(compact["full"], compact["threshold"], arms, 5.2)
+    patches = seg.combine_passes(large, compact, 5.2, secure)
+    real = [p for p in patches if compact["snr"][int(p["y"]), int(p["x"])] > 6]
+    assert [p["rule"] for p in real] == ["large", "compact", "compact"]
+    galaxy = real[0]
+    child = next(p for p in real[1:] if abs(p["x"] - 100) < 2)
+    alone = next(p for p in real[1:] if abs(p["y"] - 40) < 2)
+    assert child["parent"] == 0 and alone["parent"] == -1
+    assert child["region"].sum() > 5 and not (child["region"] & ~galaxy["region"]).any()    # shared, not taken away
+    assert (galaxy["region"] | ~large["segmap"].astype(bool)).all()
+    kept, found, segmap = seg.areas(patches, np.isfinite(white), outline, 5.2)
+    big, small = 0, kept.index(child)
+    assert found[small]["parent"] == big and segmap[100, 100] == small + 1
+    assert found[big]["region"][100, 100] == np.isfinite(white[100, 100]) and segmap[100, 70] == 1
+    # with one arm only nothing can be found again: the galaxy keeps the star, flagged
+    patches = seg.combine_passes(large, compact, 5.2, seg.secure_split(compact["full"], compact["threshold"],
+                                                                       arms[:1], 5.2))
+    assert not any(p["parent"] >= 0 for p in patches) and patches[0]["blend"] and patches[0]["region"][100, 100]
+
+
+def test_two_blended_stars_are_one_region_and_two_more_when_the_split_is_secure():
+    parent_map = np.zeros((40, 60), np.int32)
+    parent_map[15:25, 15:45] = 1
+    segmap = parent_map.copy()
+    segmap[15:25, 30:45] = 2
+    large = dict(objects=[], segmap=np.zeros((40, 60), np.int32))
+    compact = dict(objects=[dict(x=22.0, y=20.0), dict(x=38.0, y=20.0)], segmap=segmap,
+                   parents=[dict(x=30.0, y=20.0)], parent_map=parent_map)
+    whole, first, second = seg.combine_passes(large, compact, 5.2, lambda point, rivals: True)
+    assert whole["parent"] == -1 and not whole["blend"] and np.array_equal(whole["region"], parent_map == 1)
+    assert first["parent"] == second["parent"] == 0
+    assert np.array_equal(first["region"] | second["region"], whole["region"])
+    only = seg.combine_passes(large, compact, 5.2, lambda point, rivals: False)
+    assert len(only) == 1 and only[0]["blend"] and np.array_equal(only[0]["region"], parent_map == 1)
+    one = seg.combine_passes(large, compact, 5.2, lambda point, rivals: point[0] < 30)
+    assert len(one) == 2 and one[0]["blend"] and one[1]["x"] == 22.0
+
+
+def test_prominence_is_measured_from_the_saddle():
+    x = np.arange(60)
+    line = 10.0 * np.exp(-0.5 * ((x - 20) / 4.0) ** 2) + 6.0 * np.exp(-0.5 * ((x - 34) / 4.0) ** 2)
+    values = np.tile(line, (5, 1))
+    saddle = line[20:35].min()
+    assert seg.prominence(values, (34, 2), [(20, 2)], 2.0) == pytest.approx(line[32:37].max() - saddle, abs=0.01)
+    assert seg.prominence(values, (20, 2), [(34, 2)], 2.0) == pytest.approx(line[18:23].max() - saddle, abs=0.01)
 
 
 def test_the_areas_are_the_segments_with_one_psf_circle():
     outline = np.zeros((40, 40), bool)
     outline[2:38, 2:38] = True
     footprint = outline & lattice((40, 40))
-    segmap = np.zeros((40, 40), np.int32)
-    segmap[10:20, 10:20] = 1
-    segmap[14, 20] = 2                                        # a one-pixel detection beside it
-    objects = [dict(x=14.5, y=14.5, rule="large"), dict(x=20.0, y=14.0, rule="compact"),
-               dict(x=37.0, y=30.0, rule="compact"), dict(x=30.0, y=8.0, rule="compact")]
+
+    def patch(x, y, rule, pixels=(), parent=-1):
+        region = np.zeros((40, 40), bool)
+        for place in pixels:
+            region[place] = True
+        return dict(x=x, y=y, rule=rule, region=region, parent=parent, blend=False)
+
+    patches = [patch(30.0, 8.0, "compact"),                                        # its centre is masked
+               patch(14.5, 14.5, "large", [(slice(10, 20), slice(10, 20))]),
+               patch(20.0, 14.0, "compact", [(14, 20)]),                             # a one-pixel detection beside it
+               patch(37.0, 30.0, "compact"),
+               patch(12.0, 12.0, "compact", [(12, 12)], parent=1)]
     masked = np.zeros((40, 40), bool)
     masked[8, 30] = True
-    kept, found, out_map = seg.areas(objects, segmap, footprint, outline, 5.2, masked)
-    assert [o["rule"] for o in kept] == ["large", "compact", "compact"]           # the masked one is dropped
-    first, second, third = found
+    kept, found, out_map = seg.areas(patches, footprint, outline, 5.2, masked)
+    assert [o["rule"] for o in kept] == ["large", "compact", "compact", "compact"]      # the masked one is dropped
+    first, second, third, child = found
     assert not (first["region"] & second["region"]).any()
     assert out_map[14, 20] == 2 and out_map[14, 18] == 1                          # the circle takes only free pixels
     assert (out_map == 2).sum() > 5 and not first["truncated"] and third["truncated"]
     assert not out_map[~outline].any() and not (third["region"] & ~footprint).any()
+    assert child["parent"] == 0 and out_map[12, 12] == 4 and first["region"][12, 12] == footprint[12, 12]
 
 
 def test_a_field_gives_objects_that_the_preparation_can_read():
@@ -235,7 +281,7 @@ def test_a_field_gives_objects_that_the_preparation_can_read():
     sources = [(70, 100, 20.0, 3.0), (70, 100, 2.2, 25.0), (150, 60, 2.2, 20.0)]
     white, images, outline = scene(rng, (200, 200), sources)
     noise = seg.NoiseMap(outline, 10.4, images=images)
-    objects, segmap, found, info = seg.segment_field(white, noise, 5.2, 0.5)
+    objects, segmap, found, info = seg.segment_field(white, noise, 5.2, 0.5, parts=[white, white])
     assert info["n_large"] == 1 and info["n_compact"] >= 1 and info["psf_arcsec"] == pytest.approx(2.6)
     big = int(segmap[100, 70]) - 1
     star = int(segmap[60, 150]) - 1
@@ -268,6 +314,25 @@ def test_an_area_row_takes_its_spaxels_without_a_size_factor(tmp_path):
     assert np.array_equal(aps_ids, ids(cube, area=aperture))
 
 
+def test_a_patch_and_the_patch_inside_it_both_keep_the_shared_spaxels(tmp_path):
+    cube = write_cube(tmp_path / "stackcube_1.fit")
+    path = tmp_path / "x_targets_mod.fits"
+    table = patch_table([("T", 0, 0, 6, 6, 0, "GALAXY"), ("T", 0, 0, 2, 2, 0, "STAR")])
+    table.write(path)
+    whole, inside = np.arange(100, 140), np.arange(110, 114)
+    areas = [dict(aperture=pm.aperture_of(table[0]), spaxels=whole, rule="large", truncated=False, parent_id=0,
+                  blend=True),
+             dict(aperture=pm.aperture_of(table[1]), spaxels=inside, rule="compact", truncated=False,
+                  parent_id=int(table["id"][0]), blend=False)]
+    pm.write_for_tables(cube, tmp_path, "x", path, areas=areas)
+    patch_map = pm.PatchRegions(path)
+    for row, spaxels in zip(table, (whole, inside)):
+        aps_ids, _aperture, is_area = patch_map.for_row(row, pm.aperture_of(row, 3.0))
+        assert is_area and np.array_equal(aps_ids, spaxels + 1)
+    rows = fits.getdata(tmp_path / "x_patchmap.fits", "REGIONS")
+    assert list(rows["PARENT"]) == [0, int(table["id"][0])] and list(rows["BLEND"]) == [True, False]
+
+
 def test_the_preparation_takes_objects_and_areas_from_the_detection(tmp_path, monkeypatch):
     from astropy.table import Table
     from astropy.wcs import WCS
@@ -283,10 +348,12 @@ def test_the_preparation_takes_objects_and_areas_from_the_detection(tmp_path, mo
     fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(np.zeros((2,) + shape, np.float32), name="RED_DATA")]).writeto(cube)
     white, images, outline = scene(rng, shape, [(60, 80, 16.0, 3.0), (120, 40, 2.2, 25.0)])
     fits.writeto(tmp_path / "H_white.fits", white.astype(np.float32), wcs.to_header())
-    monkeypatch.setattr(seg, "slit_correction", lambda infiles, header, size, **kw: (np.zeros(size), 0.0, []))
+    monkeypatch.setattr(seg, "slit_correction",
+                        lambda infiles, header, size, **kw: ([np.zeros(size)] * 3, [0.0] * 3, []))
     monkeypatch.setattr(seg, "field_noise",
                         lambda infiles, image, header, edge, psf, pix, maps, **kw: seg.NoiseMap(edge, 2 * psf,
                                                                                                 images=images))
+    monkeypatch.setattr(seg, "arm_images", lambda infiles, size, corrections, **kw: [white, white])
     stage = aps_ifu_prepare.ifu_seg2d.__new__(aps_ifu_prepare.ifu_seg2d)
     stage.infiles, stage.whiteimage, stage.white_flags = [str(cube)], str(tmp_path / "H_white.fits"), {}
     stage._seg2d_est, stage.region = dict(fwhm_pix=5.2), "segment"

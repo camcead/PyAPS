@@ -163,10 +163,10 @@ def slit_fit(path):
 POOLED_SIGMA = 0.011          # median of 13 applied blue exposures of 5 fields, 0.8 to 3.6 per cent
 
 
-def exposure_correction(files, pair="TARG", **apsob_flags):
+def exposure_correction(files, pair="TARG", views=None, **apsob_flags):
     """One exposure: (ra, dec, delta, info). delta is what the slit correction adds to the white value of each
     object fibre, at the positions of `pair`; info has the gate's numbers and sigma, the error of the sky level left in the
-    units of the white image."""
+    units of the white image. With `views` (aps_ifu_collapse.collapse_view) delta and sigma are lists, one per view."""
     from PyAPS import aps_ifu_collapse
 
     arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, **apsob_flags)
@@ -178,51 +178,60 @@ def exposure_correction(files, pair="TARG", **apsob_flags):
     fit = slit_fit(path)
     wave, flux, ivar = arms[blue]
     sky = np.nan_to_num(total[blue][1] - flux)
-
-    def white(blue_flux):
-        changed = list(arms)
-        changed[blue] = (wave, blue_flux, ivar)
-        return aps_ifu_collapse.collapse_spectra(changed).image
-
-    plain = white(flux)
-    use = (targuse == "T") & (nspec > 0) & np.isfinite(plain)
     predicted = fit.predict(np.where(nspec > 0, nspec, 0))
-    delta = white((flux - predicted[:, None] * sky).astype(np.float32)) - plain
-    per_unit = np.abs(white((flux - sky).astype(np.float32)) - plain)        # white units of the whole sky
-    size = float(np.nanmedian(per_unit[use]))
+    deltas, sigmas = [], []
+    for view in views or [(None, None)]:
+        def image(blue_flux):
+            changed = list(arms)
+            changed[blue] = (wave, blue_flux, ivar)
+            return aps_ifu_collapse.collapse_view(changed, view).image
+
+        plain = image(flux)
+        use = (targuse == "T") & (nspec > 0) & np.isfinite(plain)
+        delta = image((flux - predicted[:, None] * sky).astype(np.float32)) - plain
+        per_unit = np.abs(image((flux - sky).astype(np.float32)) - plain)       # units of the view of the whole sky
+        size = float(np.nanmedian(per_unit[use])) if use.any() else 0.0
+        deltas.append(np.where(np.isfinite(delta), delta, 0.0))
+        sigmas.append(float((fit.sigma if fit.apply else POOLED_SIGMA) * size))
+        if view == (views or [(None, None)])[0]:
+            keep = use & np.isfinite(delta)
     info = dict(file=Path(path).name, apply=fit.apply, width=fit.width, gain=fit.gain, gain_error=fit.gain_error,
-                lit=len(fit.lit), pooled=not fit.apply,
-                sigma=float((fit.sigma if fit.apply else POOLED_SIGMA) * size))
-    keep = use & np.isfinite(delta)
-    return pra[keep], pdec[keep], delta[keep], info
+                lit=len(fit.lit), pooled=not fit.apply, sigma=sigmas[0] if views is None else sigmas)
+    deltas = [d[keep] for d in deltas]
+    return pra[keep], pdec[keep], deltas[0] if views is None else deltas, info
 
 
-def slit_correction(infiles, header, shape, **apsob_flags):
+def slit_correction(infiles, header, shape, views=None, **apsob_flags):
     """(correction, sigma_sky, infos) for the white image of a cube.
 
     correction : to add to the white image (zero where no fibre reaches), on the grid of `header`
     sigma_sky  : error of the sky level after it, in the units of the image; the pattern repeats between
                  exposures, so it is their mean and does not fall with their number
     infos      : per exposure, the gate's numbers; an exposure without a usable blue arm is not corrected
+    With `views` (aps_ifu_collapse.collapse_view) correction and sigma_sky are lists, one per view.
     """
     from PyAPS import aps_ifu_noise, aps_ifu_positions
 
+    n = 1 if views is None else len(views)
     ra, dec, delta, infos = [], [], [], []
     pair = aps_ifu_positions.placement_column(infiles)
     for files in aps_ifu_noise.exposure_groups(infiles):
         try:
-            r, d, value, info = exposure_correction(files, pair=pair, **apsob_flags)
+            r, d, value, info = exposure_correction(files, pair=pair, views=views, **apsob_flags)
         except Exception as err:
             print("WARNING: slit correction: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
             continue
         ra.append(r)
         dec.append(d)
-        delta.append(value)
+        delta.append([value] if views is None else value)
         infos.append(info)
     if not infos:
-        return np.zeros(shape), 0.0, []
-    grid = aps_ifu_noise.grid_fibres(*(np.concatenate(v) for v in (ra, dec, delta)), header, shape)
-    return np.nan_to_num(grid), float(np.mean([i["sigma"] for i in infos])), infos
+        return (np.zeros(shape), 0.0, []) if views is None else ([np.zeros(shape)] * n, [0.0] * n, [])
+    ra, dec = np.concatenate(ra), np.concatenate(dec)
+    grids = [np.nan_to_num(aps_ifu_noise.grid_fibres(ra, dec, np.concatenate([d[k] for d in delta]), header, shape))
+             for k in range(n)]
+    sigmas = [float(np.mean([i["sigma"] if views is None else i["sigma"][k] for i in infos])) for k in range(n)]
+    return (grids[0], sigmas[0], infos) if views is None else (grids, sigmas, infos)
 
 
 # ---------------------------------------------------------------- the noise map and the gap-aware image
@@ -319,26 +328,30 @@ def snr_map(image, noise, kernel):
 
 
 
-def noise_images(infiles, white, header, mask, pixscale, **apsob_flags):
+def noise_images(infiles, white, header, mask, pixscale, views=None, **apsob_flags):
     """the exposure-difference images of aps_ifu_noise, scaled to the white image; [] with fewer than two usable
-    exposures"""
+    exposures. With `views` (aps_ifu_collapse.collapse_view) `white` is one image per view and so is the result."""
     from PyAPS import aps_ifu_collapse, aps_ifu_noise, aps_ifu_positions
 
-    exposures = []
+    whites = [white] if views is None else list(white)
+    every = [(None, None)] if views is None else list(views)
+    exposures = [[] for _ in every]
     pair = aps_ifu_positions.placement_column(infiles)
     for files in aps_ifu_noise.exposure_groups(infiles):
         try:
             arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, pair=pair, **apsob_flags)
-            value = aps_ifu_collapse.collapse_spectra(arms).image
+            values = [aps_ifu_collapse.collapse_view(arms, view).image for view in every]
         except Exception as err:
             print("WARNING: noise image: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
             continue
-        use = np.isfinite(value) & np.isfinite(ra) & (targuse != "S")
-        exposures.append((ra[use], dec[use], value[use]))
-    if len(exposures) < 2:
-        return []
-    raw = aps_ifu_noise.signed_images(exposures, white, header, white.shape)
-    return aps_ifu_noise.scale_to(raw, white, mask, pixscale)
+        for value, kept in zip(values, exposures):
+            use = np.isfinite(value) & np.isfinite(ra) & (targuse != "S")
+            kept.append((ra[use], dec[use], value[use]))
+    out = []
+    for image, kept in zip(whites, exposures):
+        raw = aps_ifu_noise.signed_images(kept, image, header, image.shape) if len(kept) >= 2 else []
+        out.append(aps_ifu_noise.scale_to(raw, image, mask, pixscale))
+    return out[0] if views is None else out
 
 
 # ---------------------------------------------------------------- detection on an S/N map
@@ -466,7 +479,8 @@ COMPACT_MINAREA = 5         # pixels, SEP's default
 def compact_pass(image, noise, psf_pix, large):
     """Objects on the image minus the median of the large pass, filtered with the PSF, with SEP's default deblending.
 
-    Returns dict(snr, threshold, objects, segmap). The difference images are treated as the image is (their own
+    Returns dict(snr, threshold, objects, segmap; parents, parent_map: the same without deblending; full: the S/N of
+    the filtered image itself, without the median taken off). The difference images are treated as the image is (their own
     median taken off), so the threshold belongs to what is extracted.
     """
     outline = noise.outline
@@ -488,33 +502,124 @@ def compact_pass(image, noise, psf_pix, large):
     nulls = [ratio(i - np.nan_to_num(median_filtered(i, radius))) for i in noise.images]
     threshold = calibrated_threshold(nulls, snr, outline, element, find)
     objects, segmap = find(snr, threshold)
-    return dict(snr=snr, threshold=threshold, objects=objects, segmap=segmap,
-                on_sources=noise_on_sources(nulls, snr, threshold, find))
+    parents, parent_map = extract(snr, threshold, outline, COMPACT_MINAREA, cont=1.0)
+    return dict(snr=snr, threshold=threshold, objects=objects, segmap=segmap, parents=parents, parent_map=parent_map,
+                full=ratio(image), on_sources=noise_on_sources(nulls, snr, threshold, find))
 
 
-def combine_passes(large, compact, psf_pix):
-    """(objects, segmap) of both passes; label k of segmap is objects[k - 1] = dict(x, y, rule).
+# A component of a region becomes a patch of its own only when the split is secure; the region itself is always a
+# patch and keeps all its pixels, and no spectrum is altered (see doc/aps_ifu_prepare.md).
+PART_SIGMA = 2.0            # how far a component must stand above the saddle in each arm, in units of that arm's noise
 
-    The compact detection nearest the centre of a large object, within one PSF width, is part of it. Every other
-    compact detection is an object of its own and takes its pixels, also out of a large one.
+
+def arm_snr(image, psf_pix, outline):
+    """S/N of one arm's image filtered with the PSF; the noise is the spread of what is left without the large light"""
+    kernel = psf_kernel(psf_pix)
+    small = filtered(image - np.nan_to_num(median_filtered(image, LARGE_RADIUS_PSF * psf_pix)), kernel)
+    noise = _spread(small[outline & np.isfinite(small)])
+    return np.where(outline, np.nan_to_num(filtered(image, kernel)) / noise, 0.0)
+
+
+def prominence(values, point, rivals, radius):
+    """how far the peak of `values` at `point` (x, y) stands above the highest saddle towards any of `rivals`"""
+    yy, xx = np.indices(values.shape)
+
+    def top(x, y):
+        near = (xx - x) ** 2 + (yy - y) ** 2 <= radius ** 2
+        return np.unravel_index(np.argmax(np.where(near, values, -np.inf)), values.shape)
+
+    own = top(*point)
+    saddle = 0.0                                  # the sky
+    for rival in rivals:
+        other = top(*rival)
+        low, high = saddle, float(min(values[own], values[other]))
+        if high <= low:
+            saddle = max(saddle, high)
+            continue
+        for _ in range(16):
+            level = 0.5 * (low + high)
+            labels, _n = ndimage.label(values >= level)
+            if labels[own] and labels[own] == labels[other]:
+                low = level
+            else:
+                high = level
+        saddle = low
+    return float(values[own] - saddle)
+
+
+def secure_split(full, threshold, parts, psf_pix):
+    """secure(point, rivals): the component at `point` is apart from every rival by more than the PSF, stands above
+    the saddle by the detection threshold, and is a peak of its own in each of at least two parts (arms)."""
+    values = np.nan_to_num(full)
+
+    def secure(point, rivals):
+        if len(parts) < 2 or any(np.hypot(point[0] - x, point[1] - y) <= psf_pix for x, y in rivals):
+            return False
+        radius = 0.5 * psf_pix
+        return (prominence(values, point, rivals, radius) >= threshold
+                and all(prominence(part, point, rivals, radius) >= PART_SIGMA for part in parts))
+
+    return secure
+
+
+def combine_passes(large, compact, psf_pix, secure):
+    """The patches of both passes: dict(x, y, rule, region, parent (index of the patch it is part of, or -1),
+    blend (it holds a component that was not secure enough to be a patch of its own)).
+
+    A large object is a patch with all its pixels; the compact detection nearest its centre, within one PSF width, is
+    part of it. A region of the compact pass, taken without deblending, is part of a large object when one of its
+    components lies on it, else a patch of its own. In both cases its components are further patches only where
+    `secure(point, rivals)` says so: parent and child share those pixels.
     """
-    objects = [dict(x=float(o["x"]), y=float(o["y"]), rule="large") for o in large["objects"]]
-    segmap = np.array(large["segmap"], dtype=np.int32)
+    def patch(x, y, rule, region, parent=-1):
+        return dict(x=float(x), y=float(y), rule=rule, region=np.array(region, bool), parent=parent, blend=False)
+
+    patches = [patch(o["x"], o["y"], "large", large["segmap"] == k + 1) for k, o in enumerate(large["objects"])]
+    n_large = len(patches)
     centres = [(float(o["x"]), float(o["y"])) for o in compact["objects"]]
     joined = {}
-    for i, big in enumerate(objects):
+    for i in range(n_large):
+        big = patches[i]
         near = [(np.hypot(x - big["x"], y - big["y"]), k) for k, (x, y) in enumerate(centres) if k not in joined]
         near = [pair for pair in near if pair[0] <= psf_pix]
         if near:
-            joined[min(near)[1]] = i + 1
-    for k, (x, y) in enumerate(centres):
-        own = compact["segmap"] == k + 1
-        if k in joined:
-            segmap[own & (segmap == 0)] = joined[k]
+            joined[min(near)[1]] = i
+
+    groups = {}
+    for k in range(len(centres)):
+        labels = compact["parent_map"][compact["segmap"] == k + 1]
+        groups.setdefault(int(np.bincount(labels).argmax()), []).append(k)
+
+    def lies_on(k):
+        x, y = centres[k]
+        label = int(large["segmap"][int(round(y)), int(round(x))])
+        return label - 1 if label else None
+
+    for label, members in sorted(groups.items()):
+        region = compact["parent_map"] == label if label else np.isin(compact["segmap"], [k + 1 for k in members])
+        rest = [k for k in members if k not in joined]
+        hosts = [joined[k] for k in members if k in joined]
+        hosts += [lies_on(k) for k in rest if lies_on(k) is not None]
+        if hosts:                                   # part of a large object: it keeps all of this region
+            for host in set(hosts):
+                patches[host]["region"] |= region
+            candidates = [(k, lies_on(k) if lies_on(k) is not None else hosts[0]) for k in rest]
+        elif len(members) == 1:
+            patches.append(patch(*centres[members[0]], "compact", region))
             continue
-        objects.append(dict(x=x, y=y, rule="compact"))
-        segmap[own] = len(objects)
-    return objects, segmap
+        else:                                       # a blend: the whole region, and its secure components
+            whole = compact["parents"][label - 1] if label else compact["objects"][members[0]]
+            patches.append(patch(whole["x"], whole["y"], "compact", region))
+            candidates = [(k, len(patches) - 1) for k in rest]
+        for k, host in candidates:
+            rivals = [centres[m] for m in members if m != k]
+            if host < n_large:
+                rivals.append((patches[host]["x"], patches[host]["y"]))
+            if secure(centres[k], rivals):
+                patches.append(patch(*centres[k], "compact", compact["segmap"] == k + 1, parent=host))
+            else:
+                patches[host]["blend"] = True
+    return patches
 
 
 # ---------------------------------------------------------------- areas
@@ -524,32 +629,40 @@ OBJECT_COLUMNS = [("x", float), ("y", float), ("a", float), ("b", float), ("thet
                   ("peak", float), ("flag", int), ("npix", int)]
 
 
-def areas(objects, segmap, footprint, outline, psf_pix, masked=None):
-    """(kept objects, areas, segmap of the areas) from combine_passes.
+def areas(patches, footprint, outline, psf_pix, masked=None):
+    """(kept patches, areas, segmentation map) from combine_passes.
 
-    The area of an object is its segment joined with a circle of one PSF width at its centre (nothing is smaller than
-    the resolution), without the pixels of other objects, outside the field or masked. An object whose centre is
-    masked, or without data in its area, is dropped. Each area is dict(region: pixels with data, rule, truncated:
-    the area touches the edge of the field).
+    The area of a patch is its region joined with a circle of one PSF width at its centre (nothing is smaller than the
+    resolution; the circle takes only pixels no other patch has), without pixels outside the field or masked. A patch
+    whose centre is masked, or without data in its area, is dropped. Each area is dict(region: pixels with data, rule,
+    truncated: the area touches the edge of the field, parent: index among the kept patches or -1, blend). Areas of a
+    patch and of its parent share pixels; in the map a pixel carries the label of the smallest patch that has it.
     """
     masked = np.zeros(outline.shape, bool) if masked is None else masked
     edge = outline & ~ndimage.binary_erosion(outline)
     yy, xx = np.indices(outline.shape)
-    out_map = np.zeros(outline.shape, np.int32)
-    taken = segmap > 0
-    kept, found = [], []
-    for k, obj in enumerate(objects):
-        row, column = int(round(obj["y"])), int(round(obj["x"]))
+    taken = np.zeros(outline.shape, bool)
+    for p in patches:
+        taken |= p["region"]
+    kept, found, index = [], [], {}
+    for k, p in enumerate(patches):
+        row, column = int(round(p["y"])), int(round(p["x"]))
         if not (0 <= row < outline.shape[0] and 0 <= column < outline.shape[1]) or masked[row, column]:
             continue
-        circle = (xx - obj["x"]) ** 2 + (yy - obj["y"]) ** 2 <= (0.5 * psf_pix) ** 2
-        own = segmap == k + 1
-        area = (own | (circle & ~taken & (out_map == 0))) & outline & ~masked
+        circle = ((xx - p["x"]) ** 2 + (yy - p["y"]) ** 2 <= (0.5 * psf_pix) ** 2) & ~taken
+        area = (p["region"] | circle) & outline & ~masked
         if not (area & footprint).any():
             continue
-        out_map[area] = len(kept) + 1
-        kept.append(obj)
-        found.append(dict(region=area & footprint, rule=obj["rule"], truncated=bool((area & edge).any())))
+        taken |= circle
+        index[k] = len(kept)
+        kept.append(p)
+        found.append(dict(region=area & footprint, rule=p["rule"], truncated=bool((area & edge).any()),
+                          parent=p["parent"], blend=p["blend"], full=area))
+    out_map = np.zeros(outline.shape, np.int32)
+    for area in found:
+        area["parent"] = index.get(area["parent"], -1)
+    for label in sorted(range(len(found)), key=lambda i: (found[i]["parent"] >= 0, found[i]["rule"] != "large", i)):
+        out_map[found[label].pop("full")] = label + 1
     return kept, found, out_map
 
 
@@ -576,21 +689,25 @@ def object_table(objects, found, image, pixscale):
     return table
 
 
-def segment_field(image, noise, psf_pix, pixscale, sigma_sky=0.0, masked=None):
+def segment_field(image, noise, psf_pix, pixscale, sigma_sky=0.0, masked=None, parts=()):
     """The whole detection on a sky-subtracted white image (NaN without data).
 
+    parts: the images of the arms on the same grid; with fewer than two no component counts as secure.
     Returns (objects, segmap, areas, info): the two passes (large_pass, compact_pass), combined, and the areas; info
     holds the thresholds, and the detections on the noise images that fall on real ones.
     """
     large = large_pass(image, noise, LARGE_RADIUS_PSF * psf_pix, sigma_sky)
     compact = compact_pass(image, noise, psf_pix, large)
-    merged, segmap = combine_passes(large, compact, psf_pix)
-    kept, found, segmap = areas(merged, segmap, np.isfinite(image), noise.outline, psf_pix, masked)
+    secure = secure_split(compact["full"], compact["threshold"],
+                          [arm_snr(part, psf_pix, noise.outline) for part in parts], psf_pix)
+    patches = combine_passes(large, compact, psf_pix, secure)
+    kept, found, segmap = areas(patches, np.isfinite(image), noise.outline, psf_pix, masked)
     info = dict(threshold_large=round(large["threshold"], 2), threshold_compact=round(compact["threshold"], 2),
                 noise_on_sources_large=large["on_sources"], noise_on_sources_compact=compact["on_sources"],
                 sigma_sky=float(sigma_sky), psf_arcsec=float(psf_pix * pixscale),
                 n_large=sum(a["rule"] == "large" for a in found), n_compact=sum(a["rule"] == "compact" for a in found),
-                n_truncated=sum(a["truncated"] for a in found))
+                n_truncated=sum(a["truncated"] for a in found),
+                n_children=sum(a["parent"] >= 0 for a in found), n_blend=sum(a["blend"] for a in found))
     return object_table(kept, found, image, pixscale), segmap, found, info
 
 
@@ -607,3 +724,20 @@ def field_noise(infiles, image, header, outline, psf_pix, pixscale, maps_file, *
     ys, xs = np.nonzero(np.isfinite(image))
     eta = aps_cube_corrections.eta_by_size(str(infiles[0]), 1 + ys * image.shape[1] + xs)
     return NoiseMap(outline, window, variance=np.where(np.isfinite(image), error ** 2, np.nan), eta=eta)
+
+
+def arm_images(infiles, shape, corrections=(None, None), **apsob_flags):
+    """the white images of the two arms on the grid of the cube, each with its sky residual removed (`corrections`,
+    slit_correction of the views (None, 0) and (None, 1)); NaN without data. [] when the arms cannot be read."""
+    from PyAPS import aps_ifu_collapse
+
+    try:
+        arms, ids = aps_ifu_collapse.load_arms(infiles, **apsob_flags)
+    except Exception as err:
+        print("WARNING: arm images not made: %s: %s" % (type(err).__name__, err))
+        return []
+    images = []
+    for k, correction in enumerate(corrections[:len(arms)]):
+        value = aps_ifu_collapse.to_grid(aps_ifu_collapse.collapse_view(arms, (None, k)).image, ids, shape)
+        images.append(np.where(np.isfinite(value), value + (0.0 if correction is None else correction), np.nan))
+    return images

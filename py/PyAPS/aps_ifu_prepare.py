@@ -1069,7 +1069,9 @@ class ifu_seg2d ():
             objects = objects[keep_idx]
             n_cap_dropped = n_detected - len(objects)
             if segmented is not None:        # the areas and the labels of the map follow the objects kept
-                self.segment_areas = [self.segment_areas[i] for i in keep_idx]
+                new = {int(old): n for n, old in enumerate(keep_idx)}
+                self.segment_areas = [dict(self.segment_areas[i], parent=new.get(self.segment_areas[i]['parent'], -1))
+                                      for i in keep_idx]
                 renumber = np.zeros(n_detected + 1, np.int32)
                 renumber[keep_idx + 1] = np.arange(len(keep_idx)) + 1
                 segmap = renumber[segmap]
@@ -1256,8 +1258,10 @@ class ifu_seg2d ():
                 fwhm_pix = found[0] if isinstance(found, tuple) else found
             psf = float(fwhm_pix) * pixscale if fwhm_pix and np.isfinite(fwhm_pix) else aps_ifu_segment.PSF_MIN_ARCSEC
             psf = float(np.clip(psf, aps_ifu_segment.PSF_MIN_ARCSEC, aps_ifu_segment.PSF_MAX_ARCSEC))
-            correction, sigma_sky, slit = aps_ifu_segment.slit_correction(self.infiles, header, image.shape,
-                                                                          **self.white_flags)
+            views = [(None, None), (None, 0), (None, 1)]       # the white image, the blue arm, the red arm
+            corrections, sigmas, slit = aps_ifu_segment.slit_correction(self.infiles, header, image.shape,
+                                                                        views=views, **self.white_flags)
+            correction, sigma_sky = corrections[0], sigmas[0]
             have = np.isfinite(image)
             image = np.where(have, image + correction, np.nan)
             clean, _blank = aps_ifu_seg3d.prepare_white(image)
@@ -1267,16 +1271,18 @@ class ifu_seg2d ():
             noise = aps_ifu_segment.field_noise(self.infiles, image, header, outline, psf / pixscale, pixscale,
                                                 str(self.whiteimage).replace('_white.fits', '_white_maps.fits'),
                                                 **self.white_flags)
+            parts = aps_ifu_segment.arm_images(self.infiles, image.shape, corrections[1:], **self.white_flags)
             objects, segmap, areas, info = aps_ifu_segment.segment_field(image, noise, psf / pixscale, pixscale,
-                                                                         sigma_sky, masked)
+                                                                         sigma_sky, masked, parts)
         except Exception as err:
             print("WARNING: seg2d_region = segment failed, the ellipses are used: %s: %s" % (type(err).__name__, err))
             traceback.print_exc()
             return None
         info['slit'] = slit
         self.segment_areas, self.segment_info = areas, info
-        print("seg2d segment: %d large, %d compact, %d reaching the edge; thresholds %.2f (large) %.2f (compact); "
-              "sky error %.3g; PSF %.1f arcsec" % (info['n_large'], info['n_compact'], info['n_truncated'],
+        print("seg2d segment: %d large, %d compact (%d inside another patch), %d with a possible blend, %d reaching "
+              "the edge; thresholds %.2f (large) %.2f (compact); sky error %.3g; PSF %.1f arcsec"
+              % (info['n_large'], info['n_compact'], info['n_children'], info['n_blend'], info['n_truncated'],
                                                    info['threshold_large'], info['threshold_compact'],
                                                    info['sigma_sky'], info['psf_arcsec']))
         return objects, segmap
@@ -1286,14 +1292,17 @@ class ifu_seg2d ():
         the spaxels for the patch map."""
         pixscale = float(pxsc) * 3600.0
         self.area_regions = []
+        ids = {int(row['label']) - 1: int(row['id']) for row in extc_table}
         for row in extc_table:
             area = self.segment_areas[int(row['label']) - 1]
             a, b, angle = aps_ifu_segment.moments_ellipse(area['region'], float(row['x']), float(row['y']), pixscale)
             row['A_world'], row['B_world'], row['angle'] = a / 3600.0, b / 3600.0, angle
-            self.area_regions.append(dict(area, aperture=aps_ifu_patchmap.aperture_of(row),
+            parent = ids.get(area.get('parent', -1), 0)
+            self.area_regions.append(dict(area, parent_id=parent, aperture=aps_ifu_patchmap.aperture_of(row),
                                           spaxels=np.flatnonzero(area['region'])))
-            print("INFO: patch area id=%d %s: %d spaxels, ellipse %.1f x %.1f arcsec%s" %
-                  (row['id'], area['rule'], int(area['region'].sum()), a, b,
+            print("INFO: patch area id=%d %s%s: %d spaxels, ellipse %.1f x %.1f arcsec%s%s" %
+                  (row['id'], area['rule'], " (part of id=%d)" % parent if parent else "",
+                   int(area['region'].sum()), a, b, ", possible blend" if area.get('blend') else "",
                    ", reaches the edge of the field (lower limit)" if area['truncated'] else ""))
 
     def _apply_field_rules(self, patch_table, extc_table):

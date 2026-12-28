@@ -1501,20 +1501,29 @@ and `seg2d_mode: sep`.
    with the shared-fibre factor. The filter is gap-aware (the kernel average of the data under it), and the only mask
    is what lies outside the field outline.
 3. **Large objects first:** the median of the image in a circle of radius 2 PSF widths, no deblending.
-4. **Everything else:** SEP with its default deblending on the image minus that median. The detection at the centre of
-   a large object is part of it; others inside it take their own pixels.
-5. **Area:** the segment joined with one PSF-wide circle at the centre. It is marked truncated where it touches the edge
-   of the field. PSF: measured on the image, between 2.6 arcsec (the fibre) and 5.
+4. **Everything else:** SEP on the image minus that median, once without and once with its default deblending. The
+   detection at the centre of a large object is part of it.
+5. **Blends.** No spectrum is altered to separate sources and no pixel is taken from a region. Every region found without
+   deblending is a patch with all its pixels, or part of the large object it lies on. A component of it (or a detection on
+   a large object) is a patch of its own, sharing those pixels, only when the split is secure: its peak is more than one
+   PSF width from the others, stands above the highest saddle towards them by the detection threshold, and by 2 sigma in
+   the image of each arm separately (so never with one arm). Otherwise the region alone, flagged "possible blend".
+   Not yet used as evidence: a second secure redshift, a Gaia star with parallax or proper motion.
+6. **Area:** the region joined with one PSF-wide circle at the centre (the circle takes no pixel of another patch). It is
+   marked truncated where it touches the edge of the field. PSF: measured on the image, between 2.6 arcsec (the fibre)
+   and 5.
 
 Thresholds are the lowest, not below the Gaussian value, with at most 0.5 false detections per field on the
 exposure-difference images, counted where the real image shows no source: the rate says nothing about places on bright
 sources. `SEG2D_SUMMARY` records the thresholds, the detections on noise images that fall on real ones, and the gate of
 every exposure.
 
-The patch map (switched on with it) carries the areas (`AREA`, `RULE` = large or compact, `TRUNCATED`). The table row
+The patch map (switched on with it) carries the areas (`AREA`, `RULE` = large or compact, `TRUNCATED`, `PARENT` = id
+of the patch it is inside, else 0, `BLEND`). Fluxes of a patch and of one inside it must not be added: they share
+spaxels. The table row
 gets the ellipse with the same moments about its position. ExGal and Gal take the area and apply no size factor; rows
 without an area (the field row, seg3d rows, masks) are unchanged. Classification still extracts its own small circle.
-Not done: membership of what lies inside a large object (it keeps its own pixels), and light weights in the spectra.
+Not done: light weights in the spectra.
 
 ### Fibre positions on the cube
 

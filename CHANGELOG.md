@@ -37,7 +37,10 @@ All notable changes to PyAPS are documented here. The format follows
   the same median of the difference images and the error of the sky level in quadrature; no deblending, at least the
   area of the circle.
 - Step 6, compact objects: SEP with its default deblending on the image minus that median. The detection at the centre
-  of a large object is part of it; every other one is an object of its own and takes its pixels.
+  of a large object is part of it; the others are judged by the blend rule below.
+- Blends: every region found without deblending is a patch and keeps all its pixels; a component is a further patch,
+  sharing them, only when the split is secure (apart by more than the PSF, above the saddle by the detection threshold,
+  seen in both arms). Patch map columns `PARENT` and `BLEND`.
 - Step 7, the area: the segment joined with one PSF-wide circle, marked truncated at the edge of the field. The patch
   map has `AREA`, `RULE` and `TRUNCATED`. The growth rules built before this and their constants are removed.
 

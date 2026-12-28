@@ -74,11 +74,12 @@ def channel_weights(flux: np.ndarray, ivar: np.ndarray, wave: np.ndarray,
 
 
 def collapse_spectra(arms, weighting: str = "common",
-                     min_coverage: float = DEFAULT_MIN_COVERAGE) -> WhiteImage:
+                     min_coverage: float = DEFAULT_MIN_COVERAGE, shape=None) -> WhiteImage:
     """Collapse spectra to one value per spaxel.
 
     arms: list of (wave, flux, ivar), flux and ivar (nspaxel, nwave), the same spaxels in every
-    arm. Returns 1-D arrays of length nspaxel."""
+    arm. Returns 1-D arrays of length nspaxel. `shape(wave)` multiplies the weights (a source spectrum or a band),
+    the coverage stays that of the whole range."""
     if weighting not in WEIGHTINGS:
         raise ValueError(f"weighting must be one of {WEIGHTINGS}, not {weighting!r}")
     nspax = arms[0][1].shape[0]
@@ -92,6 +93,8 @@ def collapse_spectra(arms, weighting: str = "common",
             raise ValueError("every arm needs (nspaxel, nwave) flux and ivar for the same spaxels")
         w, present = channel_weights(flux, ivar, wave, weighting)
         total += present.sum()
+        if shape is not None:
+            w = w * np.asarray(shape(np.asarray(wave, dtype=np.float64)), dtype=np.float64)
         dlam = np.abs(np.gradient(np.asarray(wave, dtype=np.float64)))
         for i in range(0, nspax, _CHUNK):
             f = np.asarray(flux[i:i + _CHUNK], dtype=np.float64)
@@ -114,6 +117,19 @@ def collapse_spectra(arms, weighting: str = "common",
     image[good] = num[good] / den[good]
     error[good] = np.sqrt(var[good]) / den[good]
     return WhiteImage(image, error, coverage)
+
+
+def collapse_view(arms, view=(None, None)):
+    """WhiteImage of `view` = (shape, arm): `shape` as in collapse_spectra (None: none), arm None (all arms), 0 (the
+    bluest one) or 1 (the next). The image of an arm that is not there is all NaN."""
+    shape, arm = view
+    if arm is not None:
+        ordered = sorted(arms, key=lambda a: a[0][0])
+        if arm >= len(ordered):
+            nothing = np.full(arms[0][1].shape[0], np.nan)
+            return WhiteImage(nothing, nothing, np.zeros(nothing.size))
+        arms = [ordered[arm]]
+    return collapse_spectra(arms, shape=shape)
 
 
 def band_image(arms, band=SIZE_BAND, min_coverage: float = DEFAULT_MIN_COVERAGE):
