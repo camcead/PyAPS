@@ -15,7 +15,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from scipy import ndimage
 
-from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_spaxel_contrib
+from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_positions, aps_ifu_spaxel_contrib
 
 FIBRE_RADIUS = 1.3          # arcsec
 LARGE_SCALE_ARCSEC = 4.0    # Gaussian sigma of the light taken off before scatters are compared
@@ -43,9 +43,9 @@ def exposure_groups(stack_files) -> list[list[str]]:
     return groups + [[single] for single in alone]
 
 
-def exposure_fibres(files, **apsob_flags) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def exposure_fibres(files, pair="TARG", **apsob_flags) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(ra, dec, value) of the object fibres of one exposure; value is the fibre's white-light flux."""
-    arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, **apsob_flags)
+    arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, pair=pair, **apsob_flags)
     white = aps_ifu_collapse.collapse_spectra(arms)
     use = np.isfinite(white.image) & np.isfinite(ra) & np.isfinite(dec) & (targuse != "S")
     return ra[use], dec[use], white.image[use]
@@ -143,9 +143,10 @@ def scale_to(noise_images, white: np.ndarray, mask: np.ndarray | None, pixscale:
 def field_noise_images(stack_files, reference: np.ndarray, header: fits.Header, **apsob_flags) -> list[np.ndarray]:
     """Unscaled noise images of one field; [] when it has fewer than two usable exposures."""
     exposures = []
+    pair = aps_ifu_positions.placement_column(stack_files)
     for files in exposure_groups(stack_files):
         try:
-            exposures.append(exposure_fibres(files, **apsob_flags))
+            exposures.append(exposure_fibres(files, pair=pair, **apsob_flags))
         except Exception as err:
             print("WARNING: noise image: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
     return signed_images(exposures, reference, header, reference.shape)

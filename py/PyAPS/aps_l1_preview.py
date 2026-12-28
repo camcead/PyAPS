@@ -324,18 +324,19 @@ def _load_dataset(args):
 # were extracted to aps_ifu_spaxel_contrib.py rather than kept as two
 # copies. Aliased back to their original private names here so every
 # existing call site below is unchanged.
+from PyAPS import aps_ifu_positions
 from PyAPS.aps_ifu_spaxel_contrib import (
     resolve_single_exposure_files as _resolve_single_exposure_files,
     read_fibtable_positions as _read_fibtable_positions_full,
 )
 
 
-def _read_fibtable_positions(path):
+def _read_fibtable_positions(path, pair="TARG"):
     """RA/Dec/status/targuse straight from one file's own FIBTABLE
     extension (see `aps_ifu_spaxel_contrib.read_fibtable_positions` for
     the full docstring) — this wrapper just drops the NSPEC column that
     function also returns, since nothing in this module needs it."""
-    _nspec, ra, dec, status, targuse = _read_fibtable_positions_full(path)
+    _nspec, ra, dec, status, targuse = _read_fibtable_positions_full(path, pair)
     return ra, dec, status, targuse
 
 
@@ -514,9 +515,10 @@ class AppState:
                 tree = _cKDTree(stack_xy)
 
         files = []
+        pair = aps_ifu_positions.placement_column(infiles)     # the fibres where the stack has them
         for i, path in enumerate(single_paths):
             try:
-                ra, dec, status, targuse = _read_fibtable_positions(path)
+                ra, dec, status, targuse = _read_fibtable_positions(path, pair)
             except Exception as e:
                 files.append({"file": os.path.basename(path), "error": str(e)})
                 continue

@@ -42,7 +42,7 @@ from reproject import reproject_interp
 from scipy.interpolate import interp1d
 
 import PyAPS
-from PyAPS import aps_constants, aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_skyqc
+from PyAPS import aps_constants, aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_positions, aps_ifu_skyqc
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
@@ -763,6 +763,10 @@ class ifu_seg2d ():
         ## check if search_gaia starts is requested
         if search_gaia:
             self.search_gaia(parallax_over_error= self.gaia_parallax_over_error)
+        if self.gaia_stars is not None and len(self.gaia_stars):
+            # where the two pairs of fibre positions differ: which one the stars support (aps_ifu_positions)
+            aps_ifu_positions.add_gaia(self.outpath, self.headname, fits.getdata(self.whiteimage).astype(float),
+                                       WCS(fits.getheader(self.whiteimage)), self.gaia_stars)
 
         ## ext_thresh/minarea = None -> estimate them from the white-light
         ## image itself instead of trusting a fixed guess. Motivated by a
@@ -2060,6 +2064,11 @@ def ifu_worker_prepare(
         aps_ifu_skyqc.report(infiles, outpath, headname)
     except Exception as err:
         print("WARNING: sky quality check not run: %s: %s" % (type(err).__name__, err))
+    # An observation whose two pairs of fibre position columns differ is reported (header cards, as the flag above).
+    try:
+        aps_ifu_positions.report(infiles, outpath, headname)
+    except Exception as err:
+        print("WARNING: fibre position columns not compared: %s: %s" % (type(err).__name__, err))
 
     if preparation_mode:
         print("INFO: PREPARATION MODE — generating patch files")
@@ -2381,6 +2390,8 @@ def ifu_worker_prepare(
         mod = Path(patch_file).with_name(Path(patch_file).stem + "_mod" + Path(patch_file).suffix)
         aps_ifu_skyqc.mark_tables(outpath, headname, [patch_file, mod,
                                                       Path(outpath) / f"{headname}_seg3d_candidates.fits"])
+        aps_ifu_positions.mark_tables(outpath, headname, [patch_file, mod,
+                                                          Path(outpath) / f"{headname}_seg3d_candidates.fits"])
         if preparation_mode:
             _patch_map(patch_map, infiles, outpath, headname, patch_file, mod, grown_regions)
 

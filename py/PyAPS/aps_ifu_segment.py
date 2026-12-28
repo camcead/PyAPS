@@ -8,10 +8,8 @@ slit place (SlitFit). Each of the sky bundles is predicted from the others; the 
 prediction beats no correction by more than its own uncertainty (jackknife over the bundles), and bundles that hold
 light are left out. It corrects the white image the areas are made on, never a spectrum.
 
-Fibre positions. CPS builds the cube from the FIBRERA/FIBREDEC columns of the single exposures (weave_cube.c), while
-APS reads TARGRA/TARGDEC for the spaxels of a fibre file. The two agree on most observations and differ by several
-arcsec on some with one exposure. Whatever is placed on the cube here uses FIBRERA/FIBREDEC, and an observation
-where the columns differ by more than half a fibre is flagged.
+Fibre positions are placed by the pair of columns the cube itself was built with (aps_ifu_positions), which also
+reports an observation whose two pairs differ.
 """
 import warnings
 from pathlib import Path
@@ -21,69 +19,7 @@ from astropy.io import fits
 from scipy import ndimage, stats
 from scipy.signal import fftconvolve
 
-HALF_FIBRE = 1.3        # arcsec: a larger median difference of the two position columns flags the observation
-_DECIMALS = 8           # degrees: two TARG positions are one fibre to this many decimals
-
-
-def _columns(path):
-    with fits.open(path, memmap=True, lazy_load_hdus=True) as hdul:
-        table = hdul["FIBTABLE"].data
-        number = "Nspec" if "Nspec" in table.columns.names else "NSPEC"
-        out = {name: np.asarray(table[name], float) for name in ("TARGRA", "TARGDEC", "FIBRERA", "FIBREDEC")}
-        out["NSPEC"] = np.asarray(table[number], int)
-        out["TARGUSE"] = np.char.strip(np.char.upper(np.asarray(table["TARGUSE"]).astype(str)))
-    return out
-
-
-def place_on_cube(files, ra, dec):
-    """(ra, dec, nspec) on the cube of spaxels that APS returned with the positions TARGRA/TARGDEC = (ra, dec).
-
-    files : the single files of the exposure. The fibre of a spaxel is found by its TARG position; a spaxel that no
-    fibre, or two fibres at different places, answer to gets NaN and nspec -1.
-    """
-    known = {}
-    for path in files:
-        table = _columns(path)
-        for i in range(table["NSPEC"].size):
-            key = (round(float(table["TARGRA"][i]), _DECIMALS), round(float(table["TARGDEC"][i]), _DECIMALS))
-            value = (float(table["FIBRERA"][i]), float(table["FIBREDEC"][i]), int(table["NSPEC"][i]))
-            if known.setdefault(key, value) not in (value, None):
-                known[key] = None       # two fibres at one TARG position
-    out_ra, out_dec = np.full(len(ra), np.nan), np.full(len(ra), np.nan)
-    nspec = np.full(len(ra), -1, dtype=int)
-    for i, (r, d) in enumerate(zip(ra, dec)):
-        if not (np.isfinite(r) and np.isfinite(d)):
-            continue
-        found = known.get((round(float(r), _DECIMALS), round(float(d), _DECIMALS)))
-        if found is not None:
-            out_ra[i], out_dec[i], nspec[i] = found
-    return out_ra, out_dec, nspec
-
-
-def position_offset(files):
-    """(east, north) in arcsec: the median of TARG minus FIBRE over the object fibres of the single files"""
-    east, north = [], []
-    for path in files:
-        table = _columns(path)
-        use = table["TARGUSE"] == "T"
-        cos = np.cos(np.radians(table["FIBREDEC"][use]))
-        east.append((table["TARGRA"][use] - table["FIBRERA"][use]) * cos * 3600.0)
-        north.append((table["TARGDEC"][use] - table["FIBREDEC"][use]) * 3600.0)
-    east, north = np.concatenate(east), np.concatenate(north)
-    if not np.isfinite(east).any():
-        return 0.0, 0.0
-    return float(np.nanmedian(east)), float(np.nanmedian(north))
-
-
-def offset_flag(exposures):
-    """(largest offset in arcsec over the exposures, flagged) of [files of one exposure, ...]"""
-    offsets = [float(np.hypot(*position_offset(files))) for files in exposures]
-    worst = max(offsets, default=0.0)
-    if worst > HALF_FIBRE:
-        print("WARNING: TARGRA/TARGDEC and FIBRERA/FIBREDEC differ by %.1f arcsec: the positions of this cube, which "
-              "CPS builds from FIBRERA/FIBREDEC, may be wrong by that much; report it to CPS" % worst)
-    return worst, worst > HALF_FIBRE
-
+from PyAPS.aps_ifu_spaxel_contrib import fibre_columns, match_fibres
 
 # ---------------------------------------------------------------- the sky residual along the slit
 SLIT_WIDTHS = (15.0, 30.0, 60.0, 120.0)     # slit places; the width is chosen per exposure by leave-one-bundle-out
@@ -216,7 +152,7 @@ def slit_fit(path):
         data = np.asarray(hdul[arm + "_DATA"].data, np.float32)
         noss = np.asarray(hdul[arm + "_DATA_NOSS"].data, np.float32)
         ivar = np.asarray(hdul[arm + "_IVAR"].data, np.float32)
-    table = _columns(path)
+    table = fibre_columns(path)
     sky = table["TARGUSE"] == "S"
     value = sky_residual(data, noss, ivar)[sky]
     return SlitFit(table["NSPEC"][sky], value, sky_bundles(table["FIBRERA"][sky], table["FIBREDEC"][sky]))
@@ -227,15 +163,16 @@ def slit_fit(path):
 POOLED_SIGMA = 0.011          # median of 13 applied blue exposures of 5 fields, 0.8 to 3.6 per cent
 
 
-def exposure_correction(files, **apsob_flags):
+def exposure_correction(files, pair="TARG", **apsob_flags):
     """One exposure: (ra, dec, delta, info). delta is what the slit correction adds to the white value of each
-    object fibre (FIBRERA/FIBREDEC); info has the gate's numbers and sigma, the error of the sky level left in the
+    object fibre, at the positions of `pair`; info has the gate's numbers and sigma, the error of the sky level left in the
     units of the white image."""
     from PyAPS import aps_ifu_collapse
 
     arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, **apsob_flags)
     total = aps_ifu_collapse.load_arms(files, fibres=True, skysub=False, **apsob_flags)[0]
-    pra, pdec, nspec = place_on_cube(files, ra, dec)
+    fibre_ra, fibre_dec, nspec = match_fibres(files, ra, dec)        # nspec: the place on the slit
+    pra, pdec = (fibre_ra, fibre_dec) if pair == "FIBRE" else (ra, dec)
     blue = int(np.argmin([arm[0][0] for arm in arms]))
     path = next(f for f in files if "BLUE" in str(fits.getheader(f).get("CAMERA", "")).upper())
     fit = slit_fit(path)
@@ -268,12 +205,13 @@ def slit_correction(infiles, header, shape, **apsob_flags):
                  exposures, so it is their mean and does not fall with their number
     infos      : per exposure, the gate's numbers; an exposure without a usable blue arm is not corrected
     """
-    from PyAPS import aps_ifu_noise
+    from PyAPS import aps_ifu_noise, aps_ifu_positions
 
     ra, dec, delta, infos = [], [], [], []
+    pair = aps_ifu_positions.placement_column(infiles)
     for files in aps_ifu_noise.exposure_groups(infiles):
         try:
-            r, d, value, info = exposure_correction(files, **apsob_flags)
+            r, d, value, info = exposure_correction(files, pair=pair, **apsob_flags)
         except Exception as err:
             print("WARNING: slit correction: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
             continue
@@ -382,16 +320,16 @@ def snr_map(image, noise, kernel):
 
 
 def noise_images(infiles, white, header, mask, pixscale, **apsob_flags):
-    """the exposure-difference images of aps_ifu_noise with the fibres at FIBRERA/FIBREDEC, scaled to the white
-    image; [] with fewer than two usable exposures"""
-    from PyAPS import aps_ifu_collapse, aps_ifu_noise
+    """the exposure-difference images of aps_ifu_noise, scaled to the white image; [] with fewer than two usable
+    exposures"""
+    from PyAPS import aps_ifu_collapse, aps_ifu_noise, aps_ifu_positions
 
     exposures = []
+    pair = aps_ifu_positions.placement_column(infiles)
     for files in aps_ifu_noise.exposure_groups(infiles):
         try:
-            arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, **apsob_flags)
+            arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, pair=pair, **apsob_flags)
             value = aps_ifu_collapse.collapse_spectra(arms).image
-            ra, dec, _nspec = place_on_cube(files, ra, dec)
         except Exception as err:
             print("WARNING: noise image: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
             continue

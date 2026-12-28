@@ -26,7 +26,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from scipy import ndimage
 
-from PyAPS import aps_cube_corrections
+from PyAPS import aps_cube_corrections, aps_ifu_spaxel_contrib
 
 WEIGHTINGS = ("common", "voxel", "uniform")
 DEFAULT_MIN_COVERAGE = 0.5
@@ -135,7 +135,7 @@ def to_grid(values: np.ndarray, aps_ids: np.ndarray, shape: tuple[int, int], fil
 
 
 def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, tellurics=False,
-              vacuum=False, arms_ratio=None, crr=False, fibres=False, skysub=True):
+              vacuum=False, arms_ratio=None, crr=False, fibres=False, skysub=True, pair="TARG"):
     """(arms, aps_ids) through aps_utils.APSOB: full wavelength range of every file, sky
     subtracted, arms kept apart and their inverse variances not rescaled against each other.
 
@@ -145,8 +145,10 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
 
     skysub=False gives the calibrated spectra before the sky subtraction of L1.
 
-    With fibres=True (single-exposure files) also (ra, dec, targuse) of each spectrum, as APSOB read them.
-    The APS id is not the fibre number there, so positions must not be looked up by id."""
+    With fibres=True (single-exposure files) also (ra, dec, targuse) of each spectrum, as APSOB read them
+    (TARGRA/TARGDEC), or with pair="FIBRE" at FIBRERA/FIBREDEC: what places fibres on a cube passes
+    aps_ifu_positions.placement_column of the cube. The APS id is not the fibre number there, so positions must not
+    be looked up by id."""
     from PyAPS.aps_utils import APSOB
 
     targs = APSOB(list(infiles), sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
@@ -170,9 +172,13 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
             ivar *= scale * scale
         arms.append((wave, flux, ivar))
     if fibres:
-        return arms, aps_ids, (np.array([t.targra for t in targets], dtype=float),
-                               np.array([t.targdec for t in targets], dtype=float),
-                               np.array([str(t.targuse).strip().upper() for t in targets]))
+        ra = np.array([t.targra for t in targets], dtype=float)
+        dec = np.array([t.targdec for t in targets], dtype=float)
+        if pair == "FIBRE":
+            moved_ra, moved_dec, _nspec = aps_ifu_spaxel_contrib.match_fibres(list(infiles), ra, dec)
+            ra = np.where(np.isfinite(moved_ra), moved_ra, ra)
+            dec = np.where(np.isfinite(moved_dec), moved_dec, dec)
+        return arms, aps_ids, (ra, dec, np.array([str(t.targuse).strip().upper() for t in targets]))
     return arms, aps_ids
 
 

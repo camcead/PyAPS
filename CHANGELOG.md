@@ -6,9 +6,18 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU: fibres are placed on the cube by the pair of position columns the cube was built with, 2026-12-28)
+- A single exposure has TARGRA/TARGDEC and FIBRERA/FIBREDEC. APS placed fibres on cubes (spaxel-weighted LSF, noise
+  images, L1 preview) by TARGRA/TARGDEC, while the cube is built from FIBRERA/FIBREDEC, and on some observations the
+  two differ by several arcsec. New `aps_ifu_positions`: where they agree (0.26 arcsec) nothing changes; where they
+  differ the fibres are placed by the pair the cube itself was built with (found from where the cube has data), the
+  observation is reported, and the patch tables get the header cards APSPOSOF (offset), APSPOSCU (pair the cube
+  follows), APSPOSPL (pair used), APSPOSDT (pair the bundle distance from the telescope position supports), APSPOSGA
+  (pair Gaia stars support), CASUVERS, CASUDATE and DATE-OBS. The world coordinates of a cube are never changed, and
+  positions written to products are as before.
+
 ### Added (IFU seg2d: patch areas from a gap-aware detection, being built, off by default, 2026-12-28)
-- Step 1: fibres are placed on the cube by FIBRERA/FIBREDEC, the columns CPS builds the cube from, and an observation
-  where TARGRA/TARGDEC differ from them by more than 1.3 arcsec is flagged.
+- Step 1: fibres are placed on the cube by the pair of columns the cube was built with (the fix above).
 - Step 2, slit residual of the white image (blue arm). Per exposure, the sky-subtracted continuum of the sky fibres
   in per cent of the subtracted sky, smoothed along the slit, with the width chosen by leaving one sky bundle out and
   bundles with light clipped. It is applied only if it predicts the left-out bundles better than no correction by more
