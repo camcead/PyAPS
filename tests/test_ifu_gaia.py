@@ -190,3 +190,11 @@ def test_old_gaia_query_passes_the_radius_and_survives_a_failure(monkeypatch):
     seg.gaia_stars = None
     assert seg.search_gaia(parallax_over_error=1.0) is None
     assert seen["radius"] is not None
+
+
+def test_a_field_across_ra_zero_has_its_centre_on_the_field():
+    from PyAPS.aps_ifu_prepare import ra_extent
+
+    centre, width = ra_extent([359.99, 0.01, 359.99, 0.01])
+    assert min(centre, 360 - centre) < 1e-6 and width == pytest.approx(0.02)
+    assert ra_extent([10.0, 10.5]) == (10.25, 0.5)

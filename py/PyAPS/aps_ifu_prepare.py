@@ -562,6 +562,15 @@ def getimages(ra, dec, size=240, filters="giryz"):
 
 
 #############################################################
+def ra_extent(ra):
+    """(centre, width) in degrees of a set of right ascensions; a field may cross RA = 0"""
+    ra = np.asarray(ra, float)
+    if ra.max() - ra.min() <= 180.0:
+        return (ra.min() + ra.max()) / 2.0, ra.max() - ra.min()
+    turned = (ra + 180.0) % 360.0
+    return ((turned.min() + turned.max()) / 2.0 - 180.0) % 360.0, turned.max() - turned.min()
+
+
 class ifu_seg2d ():
 
     gaia_mode = 'off'
@@ -777,14 +786,14 @@ class ifu_seg2d ():
             sys.exit('Unsupported Coordinarte franme')
 
         # Extract ranges to found boundaries of the field
-        ra_range  = [sky_range_WCS.ra.value.min(), sky_range_WCS.ra.value.max()]
+        ra_centre, ra_width = ra_extent(sky_range_WCS.ra.value)
         dec_range = [sky_range_WCS.dec.value.min(), sky_range_WCS.dec.value.max()]
 
-        wcs_param['RA_CENT']  = (ra_range[0] + ra_range[1])/2
+        wcs_param['RA_CENT']  = ra_centre
         wcs_param['DEC_CENT'] = (dec_range[0] + dec_range[1])/2
-        wcs_param['RA_WIDTH']    = (ra_range[1] - ra_range[0]) % 360
+        wcs_param['RA_WIDTH']    = ra_width
         wcs_param['DEC_WIDTH']   = dec_range[1] - dec_range[0]
-        wcs_param['MAX_WIDTH']   = np.max([wcs_param['RA_WIDTH']*np.sin(np.radians(wcs_param['DEC_CENT'])), wcs_param['DEC_WIDTH']])
+        wcs_param['MAX_WIDTH']   = np.max([wcs_param['RA_WIDTH']*np.cos(np.radians(wcs_param['DEC_CENT'])), wcs_param['DEC_WIDTH']])
 
         return icrs_wcs, wcs_param
 
@@ -1364,9 +1373,8 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     ra_vals   = sky.ra.value
     dec_vals  = sky.dec.value
 
-    ra_cent  = (ra_vals.min()  + ra_vals.max())  / 2.0
+    ra_cent, ra_width = ra_extent(ra_vals)
     dec_cent = (dec_vals.min() + dec_vals.max()) / 2.0
-    ra_width  = (ra_vals.max()  - ra_vals.min())  % 360
     dec_width = dec_vals.max() - dec_vals.min()
 
     patch_table = Table()

@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU: field centre of a field across RA = 0, 2026-12-28)
+- The whole-field target of such a field was put at RA 180 with a width of 360 degrees. The radius of the earlier Gaia query also used sin(Dec) instead of cos(Dec) for the RA width.
+
 ### Changed (IFU: star mask radius law refitted, 2026-12-28)
 - `aps_ifu_catalog.mask_radius` is `max(3.75, 3.35 + 1.35 (16 - G))` arcsec (was `max(3.5, 4.0 + 1.1 (16 - G))`), a median fit to 1067 isolated stars of development observations only. Only used with `seg2d_gaia_mode = catalog`.
 
