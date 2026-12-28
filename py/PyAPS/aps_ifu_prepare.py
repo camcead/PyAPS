@@ -1847,6 +1847,8 @@ def ifu_worker_prepare(
     seg3d_verify_alpha=0.05,
     seg3d_verify_local_zones=False,
     seg3d_verify_pool=None,
+    seg3d_verify_single_line=False,
+    seg3d_static_mask=False,
     # off: the ExGal and Gal stages take the ellipses of the patch table; on: the spaxels of every patch are also
     # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
     patch_map=False,
@@ -2101,8 +2103,10 @@ def ifu_worker_prepare(
                 group_radius_px=seg3d_group_radius_px,
                 group_min_lines=seg3d_merge_group_min_lines,
                 outline=seg3d_merge and seg3d_merge_outline,
+                static_mask=seg3d_static_mask,
                 verify=(aps_ifu_seg3d_verify.VerifyConfig(alpha=seg3d_verify_alpha, local_zones=seg3d_verify_local_zones,
-                                                         pool=seg3d_verify_pool) if seg3d_verify else None),
+                                                         pool=seg3d_verify_pool,
+                                                         single_line=seg3d_verify_single_line) if seg3d_verify else None),
                 **star_labels,
             )
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
@@ -2475,6 +2479,10 @@ def ifu_runner(options=None):
                 help="never read the shifted exposures near a real detection at that place")),
             (("--seg3d_verify_pool",), dict(type=none_or_str, default=None,
                 help="file of shifted events of like fields (aps_ifu_seg3d_verify.write_pool)")),
+            (("--seg3d_verify_single_line",), dict(type=str2bool, default=False,
+                help="confirm a place with one line only if it repeats in a second exposure and is off sky lines")),
+            (("--seg3d_static_mask",), dict(type=str2bool, default=False,
+                help="do not search the arm ends, the sky line windows and, at low resolution, the arm overlap")),
             (("--patch_map",), dict(type=str2bool, default=False)),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
@@ -2597,6 +2605,8 @@ def ifu_runner(options=None):
         seg3d_verify_alpha=args.seg3d_verify_alpha,
         seg3d_verify_local_zones=args.seg3d_verify_local_zones,
         seg3d_verify_pool=args.seg3d_verify_pool,
+        seg3d_verify_single_line=args.seg3d_verify_single_line,
+        seg3d_static_mask=args.seg3d_static_mask,
         patch_map=args.patch_map,
         class_patch=args.class_patch,
         class_templates=args.class_templates,

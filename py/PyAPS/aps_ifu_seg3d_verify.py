@@ -86,6 +86,11 @@ EVENT_TS_FLOOR = 25.0
 EVENT_TS_WITHOUT_WEAK = 36.0
 EVENT_SAME_A = 5.0                  # events of one shift closer than this (or two widths) and than the reach are one
 UNCERTAIN_MIN_SCORE = 9.0           # below: rejected; no threshold goes below it (design A5, measured)
+# one line alone (setting single_line): both chosen on old development fields
+SINGLE_LINE_SECOND_SNR = 2.0        # the second best exposure shows the line at this S/N on its own
+SINGLE_LINE_SKY_RATIO = 2.0         # sky model at the wavelength over its running median: from this, a sky line
+SKY_WINDOW_A = 100.0                # width of that running median
+ONE_LINE = "one line, redshift unknown"
 POISSON_UPPER_LEVEL = 0.8413        # one-sided upper limit of the count of shifted events (1 sigma), design A3.5
 
 # sources (A4)
@@ -107,7 +112,9 @@ class VerifyConfig:
     ``fixed_waves``: table of fixed instrument wavelengths (None: the one of the package; "none": no table).
     ``local_zones``: the shifted exposures are never read near a real detection at that place, instead of leaving
     out lit wavelengths over the whole field. ``pool``: file of shifted events of like fields (``write_pool``);
-    the expected false number then comes from all of them, scaled to this field's share of the shifted fits."""
+    the expected false number then comes from all of them, scaled to this field's share of the shifted fits.
+    ``single_line``: a place with one line, at either resolution, is confirmed only if it also repeats in a second
+    exposure and is not on a sky line (nor, where rows say so, on a bright source)."""
     flux_error: float | None = None
     fixed_waves: str | None = None
     alpha: float = ALPHA
@@ -115,6 +122,7 @@ class VerifyConfig:
     seed: int = SHIFT_SEED
     local_zones: bool = False
     pool: str | None = None
+    single_line: bool = False
 
 
 def load_fixed_waves(path: str | None = None, mode: str = "LOWRES"):
@@ -176,6 +184,12 @@ def read_fibres(path: str) -> dict:
         table = hdul["FIBTABLE"].data
         ra, dec = np.asarray(table["FIBRERA"], float), np.asarray(table["FIBREDEC"], float)
         use = np.array([str(x).strip() for x in table["TARGUSE"]]) == "T"
+        sky = None
+        if arm + "_DATA_NOSS" in hdul:                        # before sky subtraction, minus after it
+            noss = np.nan_to_num(np.asarray(hdul[arm + "_DATA_NOSS"].data, np.float32))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                sky = np.nan_to_num(np.nanmedian(np.where((data != 0) & (noss != 0), noss - data, np.nan), axis=0))
     ivar = np.where((ivar > 0) & np.isfinite(ivar), ivar, 0)
     masked = np.where(ivar > 0, data, np.nan)
     block = max(1, int(round(CONTINUUM_BLOCK_A / step)))
@@ -191,13 +205,36 @@ def read_fibres(path: str) -> dict:
     smooth = np.array([np.interp(np.arange(len(wave)), centres, row) for row in cont], np.float32)
     count = (ivar > 0).sum(axis=1)
     broad_error = np.where(count > 0, 1.2533 * np.sqrt(np.nan_to_num(variance) / np.maximum(count, 1)), np.inf)
+    ratio = np.ones(len(wave))
+    if sky is not None:
+        level = ndimage.median_filter(sky, size=max(3, int(round(SKY_WINDOW_A / step))), mode="nearest")
+        ratio = np.where(level > 0, sky / np.where(level > 0, level, 1), 1.0)
     return dict(wave=wave, step=step, ra=ra, dec=dec, use=use, d=(data - smooth) * (ivar > 0), iv=ivar,
-                cont=cont, block=block, broad=np.nan_to_num(broad), broad_error=broad_error)
+                cont=cont, block=block, broad=np.nan_to_num(broad), broad_error=broad_error, sky_ratio=ratio)
 
 
 def read_arm(cube_file: str) -> list[dict]:
     """The single exposures behind one cube (empty when they cannot be found)."""
     return [read_fibres(path) for path in resolve_single_exposure_files(cube_file) or []]
+
+
+def leave_out(exposure: dict, ranges, left_out=None) -> dict:
+    """A copy of one exposure without the wavelengths of ``ranges`` and the fibres at positions ``left_out``."""
+    bad = np.zeros(len(exposure["wave"]), bool)
+    for r in ranges:
+        bad |= (exposure["wave"] >= r[0]) & (exposure["wave"] <= r[1])
+    out = dict(exposure, iv=np.where(bad[None], 0, exposure["iv"]), d=np.where(bad[None], 0, exposure["d"]), bad=bad)
+    if left_out is not None:
+        out["use"] = exposure["use"] & ~left_out(exposure["ra"], exposure["dec"])
+    return out
+
+
+def _blocked(exposure: dict, wave: float) -> bool:
+    """is this wavelength one that the exposure is not read at"""
+    if "bad" not in exposure:
+        return False
+    c = int(round((wave - exposure["wave"][0]) / exposure["step"]))
+    return 0 <= c < len(exposure["bad"]) and bool(exposure["bad"][c])
 
 
 def filtered(exposure: dict, fwhm_A: float):
@@ -270,6 +307,9 @@ class SourceModel:
         p = profile[best]
         share = np.array([(p[exposure == k] ** 2 * w1[exposure == k]).sum() for k in np.unique(exposure)])
         total = max(float(share.sum()), 1e-30)
+        each = [(p[exposure == k] * f[exposure == k] * w1[exposure == k]).sum()
+                / np.sqrt(max((p[exposure == k] ** 2 * w1[exposure == k]).sum(), 1e-30)) for k in np.unique(exposure)]
+        second = float(sorted(each)[-2]) if len(each) > 1 else 0.0
         # position error: spread of the trial positions weighted by their likelihood
         like = np.exp(-0.5 * (chi - chi.min())).sum(axis=0)
         like /= like.sum()
@@ -277,7 +317,7 @@ class SourceModel:
         spread = float(np.sqrt(np.sum(like * ((self.offsets[:, 0] - dx) ** 2 + (self.offsets[:, 1] - dy) ** 2))))
         return dict(ts=float(gain[best]), single=single, score=float(gain[best]) - single,
                     sigma=float(self.sigmas[best[0]]), dx=float(dx), dy=float(dy), amp=float(amp[best]),
-                    pos_error=spread, n_exp=int(len(share)), cover2=float(1 - share.max() / total))
+                    pos_error=spread, n_exp=int(len(share)), cover2=float(1 - share.max() / total), second=second)
 
 
 def gather(exposures, lines, ra, dec, wave, reach, *, shifts=None, sign=1.0):
@@ -433,11 +473,12 @@ def shifted_events(model, exposures, lines, width_A, continuum, flux_error, conf
                     offset = 0.0
                     for _ in range(30):
                         offset = rng.uniform(SHIFT_MIN_A, SHIFT_MAX_A) * rng.choice([-1, 1])
-                        if lo < wave + offset < hi and not near_real(ra, dec, wave + offset):
+                        if (lo < wave + offset < hi and not near_real(ra, dec, wave + offset)
+                                and not _blocked(other, wave + offset)):
                             break
                     if not lo < wave + offset < hi:
                         offset = -offset
-                    if config.local_zones and near_real(ra, dec, wave + offset):
+                    if (config.local_zones and near_real(ra, dec, wave + offset)) or _blocked(other, wave + (offset or 0.0)):
                         offset = None                        # no clean place to read: this exposure is left out
                     shifts.append(offset)
                 data = gather(exposures, lines, ra, dec, wave, model.reach, shifts=shifts)
@@ -572,14 +613,16 @@ def _n_lines(rows, members) -> int:
 
 
 def judge(rows, events, *, alpha, n_shifts, n_trials, windows, high_resolution, psf, reach, scale=1.0,
-          detection_threshold=6.0, pool=None):
+          detection_threshold=6.0, pool=None, single_line=False):
     """The outcome of every candidate.
 
     rows: one dict per candidate and sign-flipped detection: sign, wave (air), width, snr, ra, dec, pos_error,
-    score (nan without the exposure test), ts, fixed, absorption. events: of shifted_events.
+    score (nan without the exposure test), ts, fixed, absorption; with ``single_line`` also second and sky.
+    events: of shifted_events.
     n_trials: shifted fits made; with none there is no control and nothing is confirmed (no event because nothing
     was tried is not the same as no event in many tries).
-    Returns (verdicts, summary): a verdict (outcome, reason, source, warning) per row (flipped rows: empty)."""
+    Returns (verdicts, summary): a verdict (outcome, reason, source, n_lines, warning) per row (flipped rows:
+    empty). n_lines: the lines of its source, 0 without one."""
     weak = [r["ts"] for r in rows if r["sign"] > 0 and r["snr"] < detection_threshold + EVENT_TS_SNR_MARGIN
             and np.isfinite(r["ts"])]
     min_ts = max(float(np.percentile(weak, EVENT_TS_PERCENTILE)) if weak else EVENT_TS_WITHOUT_WEAK,
@@ -593,7 +636,7 @@ def judge(rows, events, *, alpha, n_shifts, n_trials, windows, high_resolution, 
     if n_trials > 0 and (pooled or any(testable(rows[i]) for i in positive)):
         threshold = field_threshold([rows[i]["score"] for i in positive if not rows[i]["fixed"]], expected, alpha,
                                     at_least=1 if pooled else 0)
-    verdicts = [dict(outcome="", reason="", source=-1, warning=False) for _ in rows]
+    verdicts = [dict(outcome="", reason="", source=-1, n_lines=0, warning=False) for _ in rows]
 
     def say(i, outcome, reason):
         verdicts[i].update(outcome=outcome, reason=reason)
@@ -613,9 +656,13 @@ def judge(rows, events, *, alpha, n_shifts, n_trials, windows, high_resolution, 
                 if threshold is None else "score below the field threshold")
     n_sources = 0
     for group in _group(rows, sorted(above, key=lambda i: (-rows[i]["score"], rows[i]["wave"])), psf, scale):
-        single = not high_resolution and _n_lines(rows, group) < 2
+        lines = _n_lines(rows, group)
         for i in group:
-            if single:
+            verdicts[i]["n_lines"] = lines
+            if lines < 2 and single_line:
+                fault = one_line_fault(rows[i])
+                say(i, UNCERTAIN if fault else CONFIRMED, "one line: " + fault if fault else ONE_LINE)
+            elif lines < 2 and not high_resolution:
                 say(i, UNCERTAIN, "single line at low resolution")
             else:
                 say(i, CONFIRMED, "score above the field threshold")
@@ -628,6 +675,7 @@ def judge(rows, events, *, alpha, n_shifts, n_trials, windows, high_resolution, 
             for i in group:
                 say(i, UNCERTAIN, "several lines, no exposure test")
                 verdicts[i]["source"] = n_sources
+                verdicts[i]["n_lines"] = _n_lines(rows, group)
             n_sources += 1
     n_false = None if threshold is None else expected(threshold)
     n_flipped = None if threshold is None else sum(
@@ -656,6 +704,30 @@ def seeing_arcsec(header) -> float:
 # Candidates of one field
 # ----------------------------------------------------------------------
 
+def sky_under(exposures, wave, width_A) -> float:
+    """The strongest sky model, relative to its running median, within one line width (median over the exposures)."""
+    values = []
+    for e in exposures:
+        if "sky_ratio" not in e:
+            continue
+        c, half = (wave - e["wave"][0]) / e["step"], max(1.0, width_A / e["step"])
+        part = e["sky_ratio"][max(int(np.floor(c - half)), 0):max(int(np.ceil(c + half)) + 1, 0)]
+        if len(part):
+            values.append(float(part.max()))
+    return float(np.median(values)) if values else 1.0
+
+
+def one_line_fault(row) -> str:
+    """Why a place with one line above the threshold may not be confirmed ("" if it may)."""
+    if row.get("bright"):
+        return "on a bright source"
+    if not row.get("second", 0.0) >= SINGLE_LINE_SECOND_SNR:
+        return "not in a second exposure"
+    if row.get("sky", 1.0) >= SINGLE_LINE_SKY_RATIO:
+        return "on a sky line"
+    return ""
+
+
 def fit_candidate(model, exposures, lines, ra, dec, wave, sign, flux_error, high_resolution):
     """Best fit over the few line centres tried around the candidate's wavelength, or None without fibre data."""
     best = None
@@ -671,13 +743,17 @@ def fit_candidate(model, exposures, lines, ra, dec, wave, sign, flux_error, high
 
 
 def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files, continuum,
-                      config: VerifyConfig | None = None, arms=None, arm_widths_A=None) -> dict:
+                      config: VerifyConfig | None = None, arms=None, arm_widths_A=None, exclusions=None,
+                      left_out=None) -> dict:
     """The exposure score of every candidate, and the events of the shifted exposures.
 
     candidates: objects with an ``arm`` index; places: (ra, dec) of each; air_waves: its wavelength in air;
     widths_A: the FWHM of the line template that found it; signs: +1 or -1; cube_files: per arm;
     continuum: (ra, dec, size in arcsec) of the continuum sources of the field; arm_widths_A: per arm, the
     line widths of the search (the shifted exposures are run for these; None: no shifted exposures).
+    exclusions: per arm, (from, to, ...) wavelengths that are not read; left_out: function (ra, dec) -> True for
+    positions that are not read. Both hold for the fits and for the shifted exposures (the flux error between
+    exposures is still measured on the continuum sources, wherever they are).
     Returns dict(results = one dict per candidate (the fit, plus ``reason``), events, flux_error, n_flux_ratios,
     mode, windows, high_resolution, scale, reach, psf).
     """
@@ -692,6 +768,9 @@ def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files
         flux_error, n_ratios = measure_flux_error(arms, [c[:2] for c in continuum], model)
     else:
         flux_error, n_ratios = float(config.flux_error), 0
+    if exclusions is not None or left_out is not None:
+        arms = [[leave_out(e, () if exclusions is None else exclusions[a], left_out) for e in exposures]
+                for a, exposures in enumerate(arms)]
     results = [None] * len(candidates)
     events, trials, shifted = [], 0, []
     for arm, exposures in enumerate(arms):
@@ -713,6 +792,7 @@ def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files
                     results[i] = dict(reason=NO_FIBRES, n_exp=0, fixed=in_windows(air_waves[i], windows))
                     continue
                 fit["fixed"] = in_windows(air_waves[i], windows)
+                fit["sky"] = sky_under(exposures, air_waves[i] + fit["dwave"], width)
                 fit["ra"] = ra + fit["dx"] / 3600 / np.cos(np.radians(dec))
                 fit["dec"] = dec + fit["dy"] / 3600
                 fit["reason"] = SEEN_ONCE if fit["cover2"] < SEEN_ONCE_COVER else SCORED

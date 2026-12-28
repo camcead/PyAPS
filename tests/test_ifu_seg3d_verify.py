@@ -217,6 +217,39 @@ def test_run_seg3d_writes_the_score_of_both_signs(tmp_path, monkeypatch):
             assert hdul["STAMPS"].data.shape[0] == len(out["uncertain_table"])
 
 
+def test_static_exclusions_follow_the_line_spread_function_and_drop_the_low_resolution_overlap():
+    lr = seg3d.static_exclusions("LOWRES", [(3600.0, 5950.0), (5825.0, 9505.0)])
+    for arm in lr:
+        assert (5825.0, 5950.0, "overlap of the arms") in arm
+    assert (3600.0, 3700.0, "arm end") in lr[0] and (9405.0, 9505.0, "arm end") in lr[1]
+    window = [r for r in lr[1] if r[2] == "sky line" and r[0] < 6300.3 < r[1]][0]
+    assert window[1] - window[0] == pytest.approx(2 * 6300.3 / 2500)
+    hr = seg3d.static_exclusions("HIGHRES", [(4700.0, 5490.0), (5945.0, 6820.0)])
+    assert not any(r[2] == "overlap of the arms" for arm in hr for r in arm)
+    window = [r for r in hr[1] if r[2] == "sky line" and r[0] < 6300.3 < r[1]][0]
+    assert window[1] - window[0] == pytest.approx(2 * 6300.3 / 20000)
+    wave = np.arange(6290.0, 6310.0, 0.5)
+    assert not seg3d.wavelength_mask(wave, excluded=lr[1])[wave == 6300.0][0]
+    assert seg3d.wavelength_mask(wave).all()
+
+
+@pytest.mark.parametrize("config", [None, verify.VerifyConfig()])
+def test_an_excluded_source_is_not_found_and_a_field_that_is_all_excluded_says_so(tmp_path, monkeypatch, config):
+    cube = write_field(tmp_path, [(0.0, 0.0, 1.5, 80.0, None)])
+    cube_with_line(monkeypatch, cube)
+    nothing = np.zeros((NY, NX), bool)
+    out = run(tmp_path, cube, verify=config, exclude=nothing)
+    assert len(at_line(out["table"])) and out["searched"].all()
+    centre = nothing.copy()
+    yy, xx = np.mgrid[:NY, :NX]
+    centre[np.hypot(yy - (NY - 1) / 2, xx - (NX - 1) / 2) <= 12] = True
+    out = run(tmp_path, cube, verify=config, exclude=centre)
+    assert not len(at_line(out["table"])) and np.array_equal(out["searched"], ~centre)
+    np.testing.assert_array_equal(fits.getdata(tmp_path / "searched.fits"), (~centre).astype(np.uint8))
+    out = run(tmp_path, cube, verify=config, exclude=~nothing)
+    assert len(out["table"]) == 0 and out["table"].meta["SRCHAREA"] == 0
+
+
 def test_run_seg3d_is_unchanged_without_verification(tmp_path, monkeypatch):
     cube = write_field(tmp_path, [(0.0, 0.0, 1.5, 80.0, None)])
     cube_with_line(monkeypatch, cube)

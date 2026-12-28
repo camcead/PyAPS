@@ -77,6 +77,7 @@ each spaxel's processed spectrum at its (y, x) position).
 """
 from __future__ import annotations
 
+import os
 import warnings
 from collections import Counter
 from copy import deepcopy
@@ -336,14 +337,68 @@ def rebin_wcs(wcs: WCS, bin_factor: int) -> WCS:
 # Preprocessing: wavelength masking + spatial binning
 # ----------------------------------------------------------------------
 
-def wavelength_mask(wave: np.ndarray, sky_dominated_min_A: float | None = None) -> np.ndarray:
+#: night-sky emission lines (air, A): the sky_ regions of configs/ExGal_configs/ppxf-emission-lines.yaml
+SKY_LINES_A = (
+    5577.40, 5889.90, 6157.50, 6300.30, 6363.80, 7275.05, 7282.99, 7314.78, 7339.48, 7400.41, 7522.58, 7711.57,
+    7715.83, 7749.48, 7759.06, 7793.17, 7807.86, 7839.90, 7852.27, 7859.77, 7869.39, 7912.33, 7920.30, 7930.87,
+    7948.00, 7963.93, 7992.44, 8024.99, 8061.98, 8280.99, 8288.57, 8344.57, 8352.76, 8382.35, 8399.12, 8415.21,
+    8430.08, 8451.99, 8465.21, 8493.34, 8504.63, 8538.57, 8761.28, 8767.88, 8776.20, 8778.31, 8791.17, 8827.07,
+    8836.54, 8867.54, 8885.80, 8903.08, 8919.73, 8943.39, 8957.92, 8988.32, 9001.58, 9049.85, 9313.32, 9323.71,
+    9375.93, 9439.70, 9476.96, 9519.53)
+SKY_HALF_WIDTH_FWHM = 1.0                      # a window reaches this many LSF FWHM to each side of its line
+ARM_TRIM_A = {"LOWRES": 100.0, "HIGHRES": 100.0}   # left out at both ends of every arm; chosen on old fields
+RESOLVING_POWER = {"LOWRES": 2500.0, "HIGHRES": 20000.0}
+
+
+def static_exclusions(mode: str, ranges: list) -> list:
+    """The wavelengths that are not searched, per arm: a list of (from, to, why) in Angstrom for every (lo, hi) of
+    ``ranges`` (the whole arms). Ends of the arm, windows round the sky lines (from the LSF FWHM) and, at low
+    resolution, everything two arms both cover."""
+    mode = "HIGHRES" if "HIGH" in mode.upper() else "LOWRES"
+    trim, power = ARM_TRIM_A[mode], RESOLVING_POWER[mode]
+    both = []
+    if mode == "LOWRES":
+        for i, (lo, hi) in enumerate(ranges):
+            for lo2, hi2 in ranges[i + 1:]:
+                if min(hi, hi2) > max(lo, lo2):
+                    both.append((max(lo, lo2), min(hi, hi2), "overlap of the arms"))
+    out = []
+    for lo, hi in ranges:
+        arm = [(lo, lo + trim, "arm end"), (hi - trim, hi, "arm end")]
+        for line in SKY_LINES_A:
+            half = SKY_HALF_WIDTH_FWHM * line / power
+            if line + half > lo and line - half < hi:
+                arm.append((line - half, line + half, "sky line"))
+        out.append(arm + [b for b in both if b[1] > lo and b[0] < hi])
+    return out
+
+
+def in_ranges(wave: np.ndarray, ranges) -> np.ndarray:
+    """True where the wavelength lies in one of the (from, to, ...) ranges."""
+    inside = np.zeros(len(wave), bool)
+    for r in ranges:
+        inside |= (wave >= r[0]) & (wave <= r[1])
+    return inside
+
+
+def write_excluded_waves(path: str, mode: str, exclusions: list) -> None:
+    """One line "LOWRES|HIGHRES from to" per stretch of wavelength that no arm searches or that an arm leaves out."""
+    mode = "HIGHRES" if "HIGH" in mode.upper() else "LOWRES"
+    with open(path, "w") as out:
+        for arm in exclusions:
+            for r in sorted(arm):
+                out.write(f"{mode} {r[0]:.2f} {r[1]:.2f}\n")
+
+
+def wavelength_mask(wave: np.ndarray, sky_dominated_min_A: float | None = None, excluded=()) -> np.ndarray:
     """Static, physics-informed bad-wavelength mask (True = usable):
     optionally excludes everything redward of sky_dominated_min_A (OH
     airglow forest dominates there -- relevant if lmax reaches into the
     RED arm, e.g. pass 8000; None=off). Complementary to coincidence_veto,
     which is data-driven and only sees problems visible in this cube's own
     statistics -- this is the static list of known-bad regions applied up
-    front, standard practice in MUSE/WEAVE-style pipelines.
+    front, standard practice in MUSE/WEAVE-style pipelines. ``excluded``: the (from, to, why) ranges of this
+    arm from ``static_exclusions``.
 
     No longer trims a fixed margin off the loaded data's own edges (an
     earlier edge_trim_A parameter did this) -- load_wavelength_range's
@@ -351,9 +406,8 @@ def wavelength_mask(wave: np.ndarray, sky_dominated_min_A: float | None = None) 
     clearance from an arm's true edge themselves, rather than the pipeline
     auto-trimming a fixed amount off of whatever was loaded.
     """
-    if sky_dominated_min_A is None:
-        return np.ones_like(wave, dtype=bool)
-    return wave < sky_dominated_min_A
+    good = ~in_ranges(wave, excluded) if len(excluded) else np.ones_like(wave, dtype=bool)
+    return good if sky_dominated_min_A is None else good & (wave < sky_dominated_min_A)
 
 
 def apply_wavelength_mask(ivar: np.ndarray, good_wave: np.ndarray) -> np.ndarray:
@@ -2317,6 +2371,8 @@ def run_seg3d(
     star_field=None,
     outline: bool = False,
     verify: aps_ifu_seg3d_verify.VerifyConfig | None = None,
+    static_mask: bool = False,
+    exclude: np.ndarray | None = None,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -2340,6 +2396,13 @@ def run_seg3d(
                           voxel, loudest_event_snr, when min_exposure_snr is 0)
       k_global     : measured ivar noise-underestimation factor (median of the arms)
       n_masked_wave, n_bright_masked, spatial_bin, pixscale_arcsec : bookkeeping
+      searched     : boolean image on the cube grid, True where a line could be found
+
+    ``static_mask``: the wavelengths of static_exclusions are left out of the search and of every control.
+    ``exclude``: boolean image on the cube grid (the seg2d sources), True = not searched; whole spatial bins that
+    touch it are left out, fibres there are left out of the verification, and the mask of bright sources of the
+    search is then not used. Both write searched.fits (and excluded_waves.txt) into ``outpath``. The spectra
+    are not changed.
     """
     if verify is not None:
         min_exposure_snr = 0        # the exposure score replaces the test without the strongest exposure
@@ -2357,6 +2420,11 @@ def run_seg3d(
     bad_waves, k_values, loudest, dwl, arm_widths = [], [], [], [], []
     n_masked_wave = n_rej_npix = 0
     wcs_use, effective_pixscale, shape = None, pixscale_arcsec, None
+    mode, exclusions = "", [() for _ in arms]
+    if static_mask:
+        mode = str(fits.getheader(arms[0][0], 0).get("MODE", ""))
+        exclusions = static_exclusions(mode, [_native_wave_range(f) for f, _, _ in arms])
+    left_out, covered, native_wcs = None, None, None
 
     # load one arm at a time and keep it binned
     loaded, collapse = [], 0.0
@@ -2373,9 +2441,16 @@ def run_seg3d(
                 print(f"  spatial binning {spatial_bin}x{spatial_bin} ({effective_pixscale}\"/bin)")
         elif cube.data.shape[1:] != shape:
             raise ValueError(f"arm {fname} has another spatial grid: {cube.data.shape[1:]} against {shape}")
-        good_wave = wavelength_mask(cube.wave, sky_dominated_min_A=sky_mask_min_A)
+        good_wave = wavelength_mask(cube.wave, sky_dominated_min_A=sky_mask_min_A, excluded=exclusions[arm])
         n_masked_wave += int((~good_wave).sum())
         cube.ivar = apply_wavelength_mask(cube.ivar, good_wave)
+        if covered is None:
+            native_wcs, covered = WCS(cube.header).celestial, np.zeros(cube.data.shape[1:], bool)
+            if exclude is not None:
+                left_out = grow_to_bins(np.asarray(exclude, bool), spatial_bin, covered.shape)
+        covered |= (cube.ivar > 0).any(axis=0)
+        if left_out is not None:
+            cube.ivar = np.where(left_out[None], 0, cube.ivar)
         if spatial_bin > 1:
             cube.data, cube.ivar = bin_cube_spatial(cube.data, cube.ivar, spatial_bin)
             cube.collapse = bin_image_spatial(cube.collapse, spatial_bin)
@@ -2392,15 +2467,26 @@ def run_seg3d(
     if len(objects) > 0:
         source_mask = bright_source_mask(collapse.shape, objects, radius_factor=bright_mask_radius_factor,
                                           min_radius=bright_mask_min_radius)
-    if not no_bright_mask and len(objects) > 0:
+    if left_out is not None:                    # the exclusion of the seg2d sources replaces this mask
+        source_mask = np.zeros(collapse.shape, dtype=bool)
+    elif not no_bright_mask and len(objects) > 0:
         bmask = source_mask
         n_bright_masked = int(bmask.sum())
         print(f"  bright-source mask: excluding {n_bright_masked}/{bmask.size} spaxels "
               f"({100 * n_bright_masked / bmask.size:.1f}%) around {len(objects)} continuum sources")
 
+    def nothing_left(arm, cube):                # the exclusion took the whole arm: an answer, not a failure
+        print(f"  arm {arm + 1}: nothing left to search outside the excluded area")
+        dwl.append(abs(float(cube.wave[1] - cube.wave[0])))
+        arm_widths.append([])
+        loudest.append(0.0)
+
     for arm in range(len(loaded)):
         cube, good_wave = loaded[arm]
         loaded[arm] = None
+        if left_out is not None and not (cube.ivar > 0).any():
+            nothing_left(arm, cube)
+            continue
         print(f"  continuum removal: {continuum_method}")
         if continuum_method == "median":
             residual = continuum_subtract_median(cube.data, cube.ivar, abs(float(cube.wave[1] - cube.wave[0])))
@@ -2436,6 +2522,9 @@ def run_seg3d(
                       coincidence_min_count=coincidence_min_count, min_npix=min_npix)
         snr_pos = [matched_filter_snr(residual, ivar_use, spatial_sigma_pix, s) for s in spectral_sigmas_pix]
         searched = np.any([np.any(snr != 0, axis=0) for snr in snr_pos], axis=0)
+        if not searched.any() and left_out is not None:
+            nothing_left(arm, cube)
+            continue
         if not searched.any():
             raise RuntimeError(f"seg3d: arm {arm + 1} ({cube.wave[0]:.0f}-{cube.wave[-1]:.0f} A) has no position "
                                "with half of the search template covered; nothing was searched")
@@ -2479,7 +2568,7 @@ def run_seg3d(
     cands = merge_arm_candidates(cands, dwave=dwave)
     cands_neg = merge_arm_candidates(cands_neg, dwave=dwave)
     bad_waves = np.asarray(sorted(bad_waves), float)
-    k_global = float(np.median(k_values))
+    k_global = float(np.median(k_values)) if k_values else 1.0
     n_cosmic = n_unchecked = 0
     loudest_tested = None
     if min_exposure_snr > 0:
@@ -2532,7 +2621,8 @@ def run_seg3d(
     if verify is not None:
         checked = _verify(cands, cands_neg, [fname for fname, _, _ in arms], dwl, arm_widths, wcs_use, objects,
                           vacuum=vacuum, pixscale_arcsec=effective_pixscale, detection_threshold=threshold,
-                          config=verify)
+                          config=verify, exclusions=exclusions if static_mask else None,
+                          outside=None if left_out is None else _at_sky(left_out, native_wcs))
         flipped_table = candidates_to_table(flag_line_only(cands_neg, objects), wcs_use,
                                             group_radius_px=group_radius_px, verify=True)
         centre = wcs_use.pixel_to_world((collapse.shape[1] - 1) / 2, (collapse.shape[0] - 1) / 2)
@@ -2557,7 +2647,19 @@ def run_seg3d(
                   f"candidates (radius={group_radius_px}px), sizes={sizes} -- see group_id/"
                   f"n_group_lines in the candidate table")
 
+    searched = covered
+    if left_out is not None:
+        searched = covered & ~left_out
+    elif bmask is not None and spatial_bin > 1:
+        searched = covered & ~np.repeat(np.repeat(bmask, spatial_bin, 0), spatial_bin, 1)[:covered.shape[0], :covered.shape[1]]
+    elif bmask is not None:
+        searched = covered & ~bmask
+    if static_mask or left_out is not None:
+        write_searched(outpath, searched, covered, native_wcs, mode, exclusions if static_mask else None,
+                       [t for t in (table, flipped_table) if t is not None])
+
     return dict(
+        searched=searched,
         candidates=flagged, table=table, objects=objects, wcs=wcs_use, collapse=collapse,
         ranges=[(lo, hi) for _, lo, hi in arms],
         bad_waves=bad_waves, purity_scan=purity_scan, group_purity_scan=group_purity_scan,
@@ -2569,8 +2671,51 @@ def run_seg3d(
     )
 
 
+def grow_to_bins(mask: np.ndarray, bin_factor: int, shape: tuple) -> np.ndarray:
+    """``mask`` (on the cube grid) with every spatial bin of the search that it touches set whole."""
+    if mask.shape != shape:
+        raise ValueError(f"the exclusion map is {mask.shape}, the cube {shape}")
+    if bin_factor <= 1:
+        return mask.copy()
+    ny, nx = (shape[0] + bin_factor - 1) // bin_factor, (shape[1] + bin_factor - 1) // bin_factor
+    pad = np.zeros((ny * bin_factor, nx * bin_factor), bool)
+    pad[:shape[0], :shape[1]] = mask
+    blocks = pad.reshape(ny, bin_factor, nx, bin_factor).any(axis=(1, 3))
+    return np.repeat(np.repeat(blocks, bin_factor, 0), bin_factor, 1)[:shape[0], :shape[1]]
+
+
+def _at_sky(mask: np.ndarray, wcs: WCS):
+    """function (ra, dec) -> is the position set in the image (False outside it)"""
+    def at(ra, dec):
+        x, y = (np.round(v).astype(int) for v in wcs.world_to_pixel_values(ra, dec))
+        inside = (x >= 0) & (y >= 0) & (x < mask.shape[1]) & (y < mask.shape[0])
+        return inside & mask[np.clip(y, 0, mask.shape[0] - 1), np.clip(x, 0, mask.shape[1] - 1)]
+    return at
+
+
+def write_searched(outpath, searched, covered, wcs, mode, exclusions, tables) -> None:
+    """searched.fits (1 = searched), excluded_waves.txt, and the same facts in the header of the candidate tables."""
+    pixel = float(np.abs(wcs.proj_plane_pixel_scales()[0].to_value("arcsec")))
+    area, whole = float(searched.sum()) * pixel ** 2, float(covered.sum()) * pixel ** 2
+    header = wcs.to_header()
+    header["SRCHAREA"] = (round(area, 1), "arcsec2 searched for lines")
+    header["DATAAREA"] = (round(whole, 1), "arcsec2 with data")
+    os.makedirs(outpath, exist_ok=True)
+    fits.PrimaryHDU(searched.astype(np.uint8), header).writeto(os.path.join(outpath, "searched.fits"), overwrite=True)
+    if exclusions is not None:
+        write_excluded_waves(os.path.join(outpath, "excluded_waves.txt"), mode, exclusions)
+    print(f"  searched {area:.0f} of {whole:.0f} arcsec2 with data"
+          + ("" if area else ": nothing in this field is searched for lines"))
+    for table in tables:
+        table.meta["SRCHAREA"], table.meta["DATAAREA"] = round(area, 1), round(whole, 1)
+        if exclusions is not None:
+            ranges = sorted({(round(r[0], 2), round(r[1], 2)) for arm in exclusions for r in arm})
+            for n, (lo, hi) in enumerate(ranges):
+                table.meta[f"XW{n:04d}"] = f"{lo:.2f} {hi:.2f}"
+
+
 def _verify(cands, cands_neg, cube_files, dwl, arm_widths, wcs, objects, *, vacuum, pixscale_arcsec,
-            detection_threshold, config):
+            detection_threshold, config, exclusions=None, outside=None):
     """Exposure score of the candidates and the sign-flipped detections, the shifted exposures and the outcomes;
     the result of each candidate is set on it. Returns the summary of the field."""
     everything = list(cands) + list(cands_neg)
@@ -2587,19 +2732,21 @@ def _verify(cands, cands_neg, cube_files, dwl, arm_widths, wcs, objects, *, vacu
     signs = [1] * len(cands) + [-1] * len(cands_neg)
     widths = [c.template_fwhm_pix * dwl[c.arm] for c in everything]
     checked = aps_ifu_seg3d_verify.verify_candidates(everything, places, waves, widths, signs, cube_files,
-                                                     continuum, config, arm_widths_A=arm_widths)
+                                                     continuum, config, arm_widths_A=arm_widths,
+                                                     exclusions=exclusions, left_out=outside)
     rows = []
     for c, place, wave, width, sign, result in zip(everything, places, waves, widths, signs, checked["results"]):
         rows.append(dict(sign=sign, wave=wave, width=width, snr=c.snr, ra=result.get("ra", place[0]),
                          dec=result.get("dec", place[1]), pos_error=result.get("pos_error", 0.0),
                          score=result.get("score", np.nan), ts=result.get("ts", np.nan),
-                         fixed=result["fixed"], absorption=result.get("absorption", False)))
+                         fixed=result["fixed"], absorption=result.get("absorption", False),
+                         second=result.get("second", 0.0), sky=result.get("sky", 1.0)))
     verdicts, summary = aps_ifu_seg3d_verify.judge(
         rows, checked["events"], alpha=config.alpha, n_shifts=config.n_shifts, n_trials=checked["n_trials"],
         windows=checked["windows"],
         high_resolution=checked["high_resolution"], psf=checked["psf"], reach=checked["reach"],
         scale=checked["scale"], detection_threshold=detection_threshold,
-        pool=aps_ifu_seg3d_verify.load_pool(config.pool, checked["mode"]))
+        pool=aps_ifu_seg3d_verify.load_pool(config.pool, checked["mode"]), single_line=config.single_line)
     for candidate, result, verdict in zip(everything, checked["results"], verdicts):
         candidate.verify = dict(result, outcome=verdict["outcome"], source=verdict["source"],
                                 warning=verdict["warning"], reason=verdict["reason"] or result["reason"])

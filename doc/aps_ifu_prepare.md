@@ -926,6 +926,16 @@ Two settings, off by default, change this control (added after the threshold fai
   fits, and a field with fewer than one line above the score counts one, so a field with no bright line still gets a
   threshold.
 
+**What is searched** (off by default; the spectra are not changed). `seg3d_static_mask` leaves out, in the search and
+in every control, the first and last 100 A of each arm, a window of one LSF FWHM to each side of the 64 sky lines of
+the emission-line configuration and, at low resolution, everything both arms cover. It writes `searched.fits` (1 =
+searched, on the cube grid) and `excluded_waves.txt` ("LOWRES|HIGHRES from to"), and puts `SRCHAREA`, `DATAAREA`
+and the ranges (`XWnnnn`) in the header of the candidate table. `run_seg3d(exclude=...)` takes a map of places not
+to search in the same way.
+
+With `seg3d_verify_single_line` (off by default) a place with one line, at either resolution, is `confirmed` only if
+the second best exposure shows it by itself and it is not on a sky line.
+
 | `verify_outcome` | rule |
 |---|---|
 | `confirmed` | score above `T`, not at a fixed wavelength; at low resolution at least two lines at the place |

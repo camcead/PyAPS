@@ -6,6 +6,11 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg3d: what is searched, and places with one line, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `seg3d_static_mask`: arm ends, sky line windows and the low-resolution arm overlap are not searched; `searched.fits` and the searched area are written.
+- `run_seg3d(exclude=...)`: a map of places that are not searched, nor read by the controls.
+- `seg3d_verify_single_line`: a place with one line is confirmed only if it repeats in a second exposure and is off sky lines.
+
 ### Changed (IFU seg3d verification: two settings for the shifted-exposure control, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `seg3d_verify_local_zones`: the shifted exposures are never read near a real detection at that place. `seg3d_verify_pool`: the expected false number from the shifted events of like fields, so that a field with no bright line has a threshold. Without them nothing changes.
 
