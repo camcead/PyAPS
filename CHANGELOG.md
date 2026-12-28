@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg3d: line search on the fibres of the single exposures, 2026-12-28; benchmark option, not used by the runner)
+- `python -m PyAPS.aps_ifu_fibre_search <cubes> --out <dir> [--clean C2] [--parents <file>]`: a matched filter on the fibres of all exposures (no resampled cube), both signs, with the S/N of every exposure and the exposure score of `seg3d_verify` (`candidates.fits`, `confirm_V1.fits`). The bright-source mask is only a flag. Module `aps_ifu_fibre_search.py`.
+- `aps_ifu_clean.py`: events narrower than the line width, either sign, in single exposures (`--clean C2`). Tests: `tests/test_ifu_clean.py`, `tests/test_ifu_fibre_search.py`.
+
 ### Added (IFU seg3d verification: threshold per field and three outcomes, 2026-12-28; doc/aps_ifu_prepare.md)
 - With `seg3d_verify`, the exposure score needed to confirm is set in each field from exposures shifted against each other in wavelength, so that the expected false fraction among the confirmed lines is at most `seg3d_verify_alpha` (0.05). Candidates are `confirmed`, `uncertain` or `rejected`; at low resolution a place with a single line stays uncertain. The uncertain ones are listed with small images in `<head>_seg3d_uncertain.fits`. Still no patches.
 
