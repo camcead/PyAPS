@@ -80,3 +80,28 @@ def test_i3_takes_the_area_of_i1_and_drops_a_hole():
                                   [patch(wide, 4.0)], snr)
     assert len(out) == 2 and np.array_equal(out[0]["region"], wide) and out[0]["x"] == 4.0
     assert out[1]["parent"] == 0
+
+
+def test_a_field_filled_by_light_is_one_parent_of_all():
+    rng = np.random.default_rng(6)
+    white, _images, outline = scene(rng, (180, 180), [(90, 90, 70.0, 30.0)])
+    variance = np.where(np.isfinite(white), 1.0, np.nan)
+    filled, sectors = options.field_filled(white, variance, outline, 0.1, None, 0.5)
+    assert filled and len(sectors) == 8
+    small, _i, edge = scene(np.random.default_rng(7), (180, 180), [(90, 90, 3.0, 30.0), (20, 20, 3.0, 30.0)])
+    assert not options.field_filled(small, variance, edge, 0.1, None, 0.5)[0]
+    assert not options.field_filled(white, variance, outline, 30.0, None, 0.5)[0]      # the sky is not known so well
+    stars = np.zeros(outline.shape, bool)
+    stars[40:46, 40:46] = True
+    part = np.zeros(outline.shape, bool)
+    part[20:30, 20:30] = True
+
+    def patch(x, parent=-1):
+        return dict(x=x, y=x, rule="sep", region=part, parent=parent, blend=False)
+
+    out = options.whole_field([patch(25.0), patch(88.0), patch(25.0, 0)], white, outline, stars,
+                              lambda point, rivals: point[0] < 50)
+    assert out[0]["rule"] == "field" and np.array_equal(out[0]["region"], outline & ~stars) and out[0]["blend"]
+    assert [p["parent"] for p in out] == [-1, 0, 1]
+    alone = options.whole_field([], white, outline, stars, lambda point, rivals: True)
+    assert len(alone) == 1 and alone[0]["region"].sum() == outline.sum() - (outline & stars).sum()

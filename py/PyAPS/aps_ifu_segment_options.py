@@ -298,3 +298,61 @@ def area_from_first(patches, reference, snr):
     for new in out:
         new["parent"] = index.get(new["parent"], -1)
     return out
+
+
+# ---------------------------------------------------------------- a galaxy that fills the field
+RING_ARCSEC = 8.0       # width of the ring along the edge of the field
+SECTORS, LIT_SECTORS, LIT_SIGMA = 8, 6, 3.0
+
+
+def field_filled(image, variance, outline, sigma_sky, eta, pixscale):
+    """(filled, sectors) for an image with the sky level at zero (NaN without data). The ring along the edge of the
+    field is cut into sectors around the field's centre; a sector is lit when the median of its pixels is above 3 times
+    its error (that of the median from the variance map, with the shared-fibre factor, and the sky error). The field is
+    filled when 6 of the 8 are lit. sectors: [(median, error), ...], NaN where a sector has no data."""
+    footprint = np.isfinite(image) & np.isfinite(variance)
+    depth = ndimage.distance_transform_edt(np.pad(outline, 1))[1:-1, 1:-1]
+    ring = footprint & (depth <= RING_ARCSEC / pixscale)
+    ys, xs = np.nonzero(outline)
+    yy, xx = np.indices(outline.shape)
+    sector = ((np.arctan2(yy - ys.mean(), xx - xs.mean()) + np.pi) / (2 * np.pi) * SECTORS).astype(int) % SECTORS
+    out, lit = [], 0
+    for k in range(SECTORS):
+        here = ring & (sector == k)
+        n = int(here.sum())
+        if n < seg.COMPACT_MINAREA:
+            out.append((float("nan"), float("nan")))
+            continue
+        factor = float(np.ravel(eta(n))[0]) if eta is not None else 1.0
+        error = np.hypot(seg.MEDIAN_ERROR * factor * np.sqrt(np.mean(variance[here]) / n), sigma_sky)
+        value = float(np.median(image[here]))
+        out.append((value, float(error)))
+        lit += value > LIT_SIGMA * error
+    return lit >= LIT_SECTORS, out
+
+
+def whole_field(patches, image, outline, stars, secure):
+    """The patches of a filled field: the first is the parent of all, the whole field outline but the secure
+    foreground stars (boolean mask); every detection is at most a patch inside it (where `secure` says the split from
+    the centre of the light is secure; else the parent is flagged) and takes no pixel from it."""
+    region = outline & ~stars
+    weight = np.where(region, np.clip(np.nan_to_num(image), 0.0, None), 0.0)
+    ys, xs = np.nonzero(region)
+    w = weight[ys, xs] if weight[ys, xs].sum() > 0 else np.ones(xs.size)
+    x, y = float(np.sum(xs * w) / w.sum()), float(np.sum(ys * w) / w.sum())
+    if not region[int(round(y)), int(round(x))]:
+        near = int(np.argmin((xs - x) ** 2 + (ys - y) ** 2))
+        x, y = float(xs[near]), float(ys[near])
+    out = [_patch(x, y, "field", region)]
+    index = {}
+    for k, patch in enumerate(patches):
+        parent = patch["parent"]
+        if parent >= 0:                                   # already a secure part of a detection
+            index[k] = len(out)
+            out.append(dict(patch, parent=index.get(parent, 0)))
+        elif secure((patch["x"], patch["y"]), [(x, y)]):
+            index[k] = len(out)
+            out.append(dict(patch, parent=0))
+        else:
+            out[0]["blend"] = True
+    return out

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Run seg2d options of the IFU benchmark on one field (development tool; nothing of the pipeline is written).
 
-    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min]
+    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min|zero] [--stars FILE]
 
 field_dir holds the stackcube_*.fit of one observation (the arms) and the single_*.fit they were made from. An option
 is I0D1 to I3D3 (aps_ifu_segment_options), or "all". With one option the products go to out_dir, with several to
@@ -17,7 +17,12 @@ out_dir/<option>:
 --sky: the level taken off each image before the detection. today (default): the clipped median of the image, as
 the preparation does; on a field-filling galaxy that is the galaxy's own light. min: the lower of that and the
 median of the sky fibres (light can only raise the image's level; the image is right where the object fibres sit
-below the sky fibres).
+below the sky fibres). zero: nothing (the cube is sky subtracted; the slit residual from the sky fibres stays where
+its gate accepts), noise from the variance maps instead of the image, Gaussian thresholds; and a field that the light
+fills (aps_ifu_segment_options.field_filled) gets the whole footprint as parent patch (rule "field").
+
+--stars: csv with columns ra, dec (deg, ICRS, at the observing date) of secure foreground stars; a circle of one PSF
+radius around each is left out of the field parent.
 """
 import argparse
 import glob
@@ -56,8 +61,8 @@ def version():
 class Field:
     """what the options share: the grid, the cube's spectra, the arm images, the PSF"""
 
-    def __init__(self, directory, obid=None, sky="today"):
-        self.sky, self.levels = sky, []
+    def __init__(self, directory, obid=None, sky="today", stars=None):
+        self.sky, self.levels, self.stars_file = sky, [], stars
         stacks = sorted(glob.glob(os.path.join(directory, "stackcube_*.fit")))
         if obid is not None:
             stacks = [f for f in stacks if str(fits.getheader(f).get("OBID")) == str(obid)]
@@ -92,15 +97,19 @@ class Field:
             image = self.grid(value.image)
             have = np.isfinite(image)
             image = np.where(have, image + correction, np.nan)
+            variances.append(np.where(have, self.grid(value.error) ** 2, np.nan))
+            if self.sky == "zero":
+                self.levels.append(dict(used=0.0))
+                images.append(image)
+                continue
             clean, _blank = aps_ifu_seg3d.prepare_white(image)
             sky, _rms, _info = aps_ifu_seg3d.robust_background(clean, ~have, bw=64, bh=64)
             level = np.minimum(sky.back(), ceiling)
             self.levels.append(dict(image=float(np.median(sky.back())), used=float(np.median(level)),
                                     sky_fibres=float(ceiling) if np.isfinite(ceiling) else None))
             images.append(np.where(have, clean - level, np.nan))
-            variances.append(np.where(have, self.grid(value.error) ** 2, np.nan))
         differences = seg.noise_images(self.stacks, images, self.header, None, self.pixscale, views=views,
-                                       **FLAGS) if nulls else [[] for _ in views]
+                                       **FLAGS) if nulls and self.sky != "zero" else [[] for _ in views]
         return images, differences, variances, sigmas, slit
 
     def sky_fibres(self, views):
@@ -117,6 +126,22 @@ class Field:
     def eta(self):
         ys, xs = np.nonzero(self.footprint)
         return aps_cube_corrections.eta_by_size(str(self.stacks[0]), 1 + ys * self.shape[1] + xs)
+
+    def stars(self):
+        """(mask, list) of the foreground stars of --stars inside the field"""
+        mask = np.zeros(self.shape, bool)
+        if not self.stars_file:
+            return mask, None
+        wcs = WCS(self.header).celestial
+        yy, xx = np.indices(self.shape)
+        used = []
+        for row in Table.read(self.stars_file, format="ascii.csv"):
+            x, y = wcs.all_world2pix(float(row["ra"]), float(row["dec"]), 0)
+            near = np.hypot(xx - x, yy - y) <= self.psf_pix
+            if (near & self.outline).any():
+                mask |= near
+                used.append([float(row["ra"]), float(row["dec"])])
+        return mask, used
 
     def image_option(self, name):
         """(Channels, slit info) of I0 to I3"""
@@ -176,13 +201,20 @@ def write(field, out, patches, snr, info):
     return Table(rows=[r[:-1] for r in rows], names=names[:-1]) if rows else None
 
 
+def field_test(field, channels):
+    """the filled-field test is one per field: on the I1 image, whatever the option"""
+    return options.field_filled(channels.images[0], channels.variances[0], field.outline, channels.sigma_sky,
+                                channels.eta, field.pixscale)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("field_dir")
     parser.add_argument("option")
     parser.add_argument("out_dir")
     parser.add_argument("--obid")
-    parser.add_argument("--sky", choices=("today", "min"), default="today")
+    parser.add_argument("--sky", choices=("today", "min", "zero"), default="today")
+    parser.add_argument("--stars")
     args = parser.parse_args()
     wanted = EVERY if args.option == "all" else args.option.split(",")
     unknown = [o for o in wanted if o not in EVERY]
@@ -190,7 +222,7 @@ def main():
         parser.error("unknown option %s; use %s or all" % (unknown, " ".join(EVERY)))
 
     start = time.time()
-    field = Field(args.field_dir, args.obid, args.sky)
+    field = Field(args.field_dir, args.obid, args.sky, args.stars)
     built, first = {}, {}
 
     def image(name):
@@ -218,6 +250,17 @@ def main():
                     noise_images=len(channels.nulls[0]), arms=len(field.parts), code=version(),
                     slit=record["slit"], sky=args.sky, sky_levels=record["levels"],
                     casuvers=str(fits.getheader(field.stacks[0]).get("CASUVERS", "")))
+        if args.sky == "zero":
+            mask, used = field.stars()
+            filled, sectors = field_test(field, image("I1")[0])
+            info.update(field_filled=bool(filled), sectors=[[round(v, 3), round(e, 3)] for v, e in sectors],
+                        stars_left_out=used)
+            if filled:
+                light = image("I1")[0].images[0]
+                secure = seg.secure_split(snr, thresholds["threshold"], field.parts, field.psf_pix)
+                patches = options.whole_field(patches, light, field.outline, mask, secure)
+                info["covered_share"] = round(float((patches[0]["region"] & field.footprint).sum()
+                                                    / field.footprint.sum()), 3)
         out = Path(args.out_dir) if len(wanted) == 1 else Path(args.out_dir) / option
         write(field, out, [dict(p) for p in patches], snr, info)
         print("BENCH %s obid %s: %d patches (%d inside another, %d possible blends), thresholds %s, %.0f s (%.0f s since "
