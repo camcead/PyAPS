@@ -76,7 +76,7 @@
     "seg3d_lmax": "None",
     "seg3d_threshold": "6.0",
     "seg3d_spatial_bin": "4",
-    "seg3d_continuum_method": "pca",
+    "seg3d_continuum_method": "median",
     "seg3d_ivar_calibration": "per-wave",
     "seg3d_min_npix": "3",
     "seg3d_fig": "True",

@@ -1608,7 +1608,7 @@ def ifu_worker_prepare(
     seg3d_spatial_bin=4,
     seg3d_min_npix=3,
     seg3d_sky_mask_min_A=None,
-    seg3d_continuum_method="pca",
+    seg3d_continuum_method="median",
     seg3d_ivar_calibration="per-wave",
     seg3d_fig=True,
     # seg3d_merge: auto-merge 'obvious' (SNR >= seg3d_merge_min_snr) 3D-only
@@ -2209,7 +2209,7 @@ def ifu_runner(options=None):
             (("--seg3d_spatial_bin",), dict(type=int, default=4)),
             (("--seg3d_min_npix",), dict(type=int, default=3)),
             (("--seg3d_sky_mask_min_A",), dict(type=none_or_str, default=None)),
-            (("--seg3d_continuum_method",), dict(type=none_or_str, default="pca")),
+            (("--seg3d_continuum_method",), dict(type=none_or_str, default="median")),
             (("--seg3d_ivar_calibration",), dict(type=none_or_str, default="per-wave")),
             (("--seg3d_fig",), dict(type=str2bool, default=True)),
             (("--seg3d_merge",), dict(type=str2bool, default=False)),

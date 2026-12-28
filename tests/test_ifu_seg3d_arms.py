@@ -107,14 +107,73 @@ def test_a_failure_of_the_search_fails_the_step_and_is_recorded(tmp_path, monkey
     assert "no usable channel" in fits.getheader(tmp_path / "x_seg3d_candidates.fits", 1)["SEG3DERR"]
 
 
-def test_fibre_gaps_are_not_the_field_edge():
-    covered = np.zeros((80, 80), bool)
-    yy, xx = np.mgrid[:80, :80]
-    for cy in range(12, 70, 7):                                  # one pointing: discs with gaps between them
-        for cx in range(12, 70, 7):
-            covered |= (yy - cy) ** 2 + (xx - cx) ** 2 <= 2.6 ** 2
-    assert covered[12:68, 12:68].mean() < 0.55
-    outline = seg3d.field_footprint(covered)
-    assert outline[20:60, 20:60].all() and not outline[:5].any() and not outline[:, -5:].any()
-    binned = seg3d.field_footprint(covered, 4)
-    assert binned.shape == (20, 20) and binned[5:15, 5:15].all() and not binned[0].any()
+def gappy_loader(lines, loads, step=7, radius=2.6):
+    """one undithered pointing: data only in discs (about a third of the spaxels), nothing between the fibres"""
+    full = fake_loader(lines, loads)
+
+    def load(infiles, lmin, lmax, **kwargs):
+        cube = full(infiles, lmin, lmax, **kwargs)
+        yy, xx = np.mgrid[:NY, :NX]
+        covered = np.zeros((NY, NX), bool)
+        for cy in range(3, NY, step):
+            for cx in range(3, NX, step):
+                covered |= (yy - cy) ** 2 + (xx - cx) ** 2 <= radius ** 2
+        cube.ivar = cube.ivar * covered[None]
+        cube.data = cube.data * covered[None]
+        return cube
+    return load
+
+
+def test_a_line_is_found_on_an_undithered_cube(tmp_path, monkeypatch):
+    loads = []
+    monkeypatch.setattr(seg3d, "load_wavelength_range", gappy_loader([(5000.0, 24, 24, 30.0)], loads))
+    monkeypatch.setattr(seg3d, "_native_wave_range", {"a": (4800.0, 5200.0)}.get)
+    out = seg3d.run_seg3d(["a"], "x", str(tmp_path), spatial_bin=4, pixscale_arcsec=0.5, no_bright_mask=True)
+    found = out["table"][np.abs(out["table"]["wave_A"] - 5000.0) <= 3]
+    assert len(found) >= 1 and abs(found["ix"][0] - 6) <= 1 and abs(found["iy"][0] - 6) <= 1
+
+
+def test_nothing_searchable_is_a_failure_not_an_empty_list(tmp_path, monkeypatch):
+    loads = []
+    monkeypatch.setattr(seg3d, "load_wavelength_range", gappy_loader([], loads, step=30, radius=0.2))
+    monkeypatch.setattr(seg3d, "_native_wave_range", {"a": (4800.0, 5200.0)}.get)
+    with pytest.raises(RuntimeError, match="nothing was searched"):
+        seg3d.run_seg3d(["a"], "x", str(tmp_path), spatial_bin=1, pixscale_arcsec=1.0, no_bright_mask=True)
+
+
+def test_a_partial_bin_is_scaled_to_the_full_area():
+    data, ivar = np.ones((3, 4, 4)), np.ones((3, 4, 4))
+    ivar[:, :, 2:] = 0                                                  # half of the bin has data
+    flux, weight = seg3d.bin_cube_spatial(data, ivar, 4)
+    np.testing.assert_allclose(flux, 16.0)                             # as if all 16 sub-pixels had the mean
+    np.testing.assert_allclose(weight, 1.0 / 32.0)                     # variance 8 * 2^2
+    ivar[:, :3] = 0                                                     # 2 of 16: too little
+    assert not seg3d.bin_cube_spatial(data, ivar, 4)[1].any()
+
+
+def test_the_noise_is_the_scatter_of_the_data_not_the_propagated_one():
+    rng = np.random.default_rng(1)
+    cube = rng.normal(0, 1, (6, 20, 20)) * np.array([1.0, 1.0, 3.0, 1.0, 0.5, 1.0])[:, None, None]
+    cube[3] = 0                                                         # a layer without data
+    noise = seg3d.measured_noise(cube, np.ones((20, 20), bool))
+    np.testing.assert_allclose(noise, [1.0, 1.0, 3.0, 1.75, 0.5, 1.0], rtol=0.15)
+
+
+def test_the_median_continuum_removes_structure_and_keeps_a_line():
+    wave = np.arange(4000.0, 5000.0, 1.0)
+    spectrum = 10 + 0.01 * (wave - 4000) + 8 * np.exp(-0.5 * ((wave - 4500) / 3.0) ** 2)
+    data = np.tile(spectrum[:, None, None], (1, 2, 2))
+    ivar = np.ones_like(data)
+    ivar[200:260] = 0
+    resid = seg3d.continuum_subtract_median(data, ivar, 1.0)
+    assert abs(resid[500, 0, 0] - 8) < 0.2 and np.abs(resid[600:800]).max() < 0.2   # away from the ends of the spectrum
+    assert not resid[200:260].any()
+
+
+def test_the_same_input_gives_the_same_table(tmp_path, monkeypatch):
+    lines = [(4363.0, 12, 14, 4.0), (6563.0, 30, 32, 4.0)]
+    first, _, _ = search(tmp_path, monkeypatch, [BLUE_HR, RED_HR], lines)
+    second, _, _ = search(tmp_path, monkeypatch, [BLUE_HR, RED_HR], lines)
+    assert first["table"].colnames == second["table"].colnames
+    for name in first["table"].colnames:
+        np.testing.assert_array_equal(np.asarray(first["table"][name]), np.asarray(second["table"][name]))

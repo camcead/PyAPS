@@ -1477,7 +1477,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg3d_lmax          = get_ifu_param(conf_json, conf, 'seg3d_lmax',          'None')
     seg3d_threshold       = get_ifu_param(conf_json, conf, 'seg3d_threshold',       '6.0')
     seg3d_spatial_bin     = get_ifu_param(conf_json, conf, 'seg3d_spatial_bin',     '4')
-    seg3d_continuum_method= get_ifu_param(conf_json, conf, 'seg3d_continuum_method','pca')
+    seg3d_continuum_method= get_ifu_param(conf_json, conf, 'seg3d_continuum_method','median')
     seg3d_ivar_calibration= get_ifu_param(conf_json, conf, 'seg3d_ivar_calibration','per-wave')
     seg3d_fig             = get_ifu_param(conf_json, conf, 'seg3d_fig',             'True')
     seg3d_min_npix         = get_ifu_param(conf_json, conf, 'seg3d_min_npix',         '3')
