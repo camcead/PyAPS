@@ -21,6 +21,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.table import Table
 from collections import OrderedDict
+import re
 import subprocess
 import shutil
 import tempfile
@@ -439,6 +440,61 @@ def mknml_ifu(synthfiles, path, pixel, grid_id, order, nthreads=1):
     return nml
 
 
+class FerreTimeout(RuntimeError):
+    """ferre.x did not finish within its time limit"""
+
+
+def _grid_file(ferre_templates, grid_prefix, grid_id, targs_mode, setup):
+    """the grid header of one grid and setup, as run_ferre_on_bin chooses it (None when there is none)"""
+    names = [f'{grid_prefix}_rweave{grid_id}.hdr']
+    if setup:
+        names = [f'{grid_prefix}_rweave{grid_id}-{targs_mode.replace(" ", "")}_{setup}.hdr',
+                 f'{grid_prefix}_rweave{grid_id}-{setup}.hdr'] + names
+    for name in names:
+        if os.path.exists(os.path.join(ferre_templates, name)):
+            return os.path.join(ferre_templates, name)
+    return None
+
+
+def grid_wave_range(header_file):
+    """(first, last) wavelength of a FERRE grid from its header; None when the header does not say"""
+    with open(header_file, errors='replace') as handle:
+        text = handle.read(200000)
+    wave = re.search(r'^\s*WAVE\s*=\s*(\S+)\s+(\S+)', text, re.M)
+    npix = re.search(r'^\s*NPIX\s*=\s*(\d+)', text, re.M)
+    if not wave or not npix:
+        return None
+    first, step = float(wave.group(1)), float(wave.group(2))
+    last = first + step * (int(npix.group(1)) - 1)
+    logw = re.search(r'^\s*LOGW\s*=\s*(\d+)', text, re.M)
+    if logw and int(logw.group(1)) == 1:
+        first, last = 10.0 ** first, 10.0 ** last
+    return first, last
+
+
+def clip_to_grids(arm_spectra, ferre_templates, grid_ids, grid_prefix, targs_mode):
+    """the arm spectra without the pixels outside the wavelength range of their grids.
+
+    ferre.x does not finish on a spectrum that reaches outside its grid, masked pixels included.
+    """
+    out = []
+    for arm in arm_spectra:
+        low, high = -np.inf, np.inf
+        for grid_id in grid_ids:
+            header = _grid_file(ferre_templates, grid_prefix, grid_id, targs_mode, arm['setup'])
+            found = grid_wave_range(header) if header else None
+            if found:
+                low, high = max(low, found[0]), min(high, found[1])
+        wave = np.asarray(arm['wave'])
+        keep = (wave >= low) & (wave <= high)
+        if keep.all() or not keep.any():
+            out.append(arm)
+            continue
+        print(f"    {arm['setup']}: {(~keep).sum()} pixels outside the grid ({low:.1f}-{high:.1f} A) left out")
+        out.append(dict(arm, **{k: np.asarray(arm[k])[keep] for k in ('wave', 'flux', 'error')}))
+    return out
+
+
 def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates, 
                      grid_ids, grid_prefix, configs_gal, nthreads=1, lsf=None):
     """
@@ -480,7 +536,7 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
         return None
     
     # Import required functions from original aps_ferre
-    from PyAPS.aps_ferre import ferre_exe_worker, opfmerge
+    from PyAPS.aps_ferre import FERRE_TIMEOUT_CODE, ferre_exe_worker, opfmerge
     
     # Extract info from configs_gal
     orig_setups = configs_gal.get('orig_setups', [''])
@@ -569,7 +625,10 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
         
         try:
             success, return_code, error_msg = ferre_exe_worker(cmdstr)
-            
+            if return_code == FERRE_TIMEOUT_CODE:
+                # the same input goes to every grid: do not wait for each of them
+                raise FerreTimeout(f"bin {bin_id}: {error_msg}")
+
             # Check if output files exist even if FERRE returned exit code 1
             # (IEEE underflow warnings cause exit code 1 but results are valid)
             opf_file = os.path.join(work_dir, f'{pixel}.opf{grid_id}')
@@ -583,6 +642,8 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
                 failed_grids.append(grid_id)
                 print(f"    Grid {grid_id} failed: {error_msg}")
                 
+        except FerreTimeout:
+            raise
         except Exception as e:
             failed_grids.append(grid_id)
             print(f"    Grid {grid_id} exception: {e}")
@@ -872,9 +933,13 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     all_merge_metadata = []
     
     # Process each bin
+    timed_out = []
+
     def _one_bin(i_bin):
         """All the work of one bin: write its FERRE input, run FERRE on its grids, read the answer. Returns the result dict or None.
         Bins share nothing but the work directory, and every file name carries the bin's own pixel name, so bins can run side by side."""
+        if timed_out:            # one stopped ferre.x is enough: the patch has failed
+            return None
         bin_id = bin_data['bin_ids'][i_bin]
         wave = bin_data['wavelengths'][i_bin]
         flux = bin_data['spectra'][i_bin]
@@ -886,6 +951,8 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
         try:
             # Split spectrum by setup/arm if needed
             arm_spectra = split_spectrum_by_setup(wave, flux, error, configs_gal)
+            arm_spectra = clip_to_grids(arm_spectra, ferre_templates, ferre_grid_ids, ferre_grid_prefix,
+                                        configs_gal.get('targs_mode', 'IFU'))
             
             # Write FERRE input files
             success, pixel = write_ferre_input(bin_id, arm_spectra, ferre_workpath, configs_gal)
@@ -951,6 +1018,10 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
                 
                 return ferre_result
             
+        except FerreTimeout as e:
+            print(f"    ERROR: {e}")
+            timed_out.append(str(e))
+            return None
         except Exception as e:
             print(f"    Error processing bin {bin_id}: {e}")
             import traceback
@@ -963,6 +1034,8 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     # single-thread process of 10-30 s per grid (3-11 s since the -O2 build) and the 9 grids of a bin used to run one after the other, with one core busy.
     # With nthreads=1 the loop is the old serial one. The results keep the order of the bins.
     outs = run_bins(_one_bin, n_bins, nthreads)
+    if timed_out:
+        raise FerreTimeout(timed_out[0])
     results.extend(r for r in outs if r is not None)
     
     if len(results) == 0:
