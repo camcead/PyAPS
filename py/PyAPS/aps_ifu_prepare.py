@@ -73,6 +73,7 @@ from PyAPS.apsPlot.source_detection_3d import build_figure as _build_source_dete
 from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_membership
 from PyAPS import aps_ifu_gaia
 from PyAPS import aps_ifu_deblend
+from PyAPS import aps_ifu_starcentre
 from PyAPS import aps_ifu_seg3d
 
 # for photutils <=1.5
@@ -1208,6 +1209,23 @@ class ifu_seg2d ():
 
 
 
+    def psf_arcsec(self, wcs):
+        """FWHM of the field's point sources, or None when it was not measured."""
+        fwhm = self.seg2d_summary.get('psf_arcsec')
+        if not fwhm and self._seg2d_est:
+            fwhm = self._seg2d_est['fwhm_pix'] * aps_ifu_gaia.pixel_scale(wcs)
+        return fwhm
+
+    def star_centre(self):
+        """What `ifu_class` needs to look beyond a stellar centre (issue 56), or None."""
+        wcs = WCS(fits.getheader(self.whiteimage)).celestial
+        fwhm = self.psf_arcsec(wcs)
+        if not fwhm:        # settings given by hand: nothing was measured yet
+            white = fits.getdata(self.whiteimage).astype(np.float64)
+            est = aps_ifu_seg3d.estimate_seg2d_params(white, min_area_px=self.one_fibre_px())
+            fwhm = est['fwhm_pix'] * aps_ifu_gaia.pixel_scale(wcs)
+        return aps_ifu_starcentre.StarCentre.from_file(self.whiteimage, fwhm)
+
     def _apply_field_rules(self, patch_table, extc_table):
         """whole-field target and star mask rows (aps_ifu_gaia); the target rows are not changed"""
         image = fits.getdata(self.whiteimage).astype(np.float64)
@@ -1218,9 +1236,7 @@ class ifu_seg2d ():
             flux['label'] = np.arange(len(flux)) + 1
             flux.sort('flux', reverse=True)
             labels = [int(v) for v in flux['label']]
-        fwhm = self.seg2d_summary.get('psf_arcsec')
-        if not fwhm and self._seg2d_est:
-            fwhm = self._seg2d_est['fwhm_pix'] * aps_ifu_gaia.pixel_scale(self.field_rules.wcs)
+        fwhm = self.psf_arcsec(self.field_rules.wcs)
         return self.field_rules.apply(patch_table, image, segmap=self.segmap, labels=labels, fwhm=fwhm)
 
 
@@ -1490,8 +1506,10 @@ def _patch_redshift(*args, **kwargs):
 
 def ifu_class(infiles, headname, patch_file, class_templates, class_templates_ARC=None,\
     aps_ids=None, mask_aps_ids=None ,z_rad=1.5, wlranges= None,figdir= None, ncpus=2, arms_ratio=None,join_arms=False, class_ntop=1, catdir=None, caldir=None, IFU_config_dir=None,targclass=None,targsrvy=None,
-    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None ):
+    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None, star_centre=None ):
     """
+    star_centre : aps_ifu_starcentre.StarCentre, optional
+        A detection with only stellar classes is also classed outside its centre (issue 56).
     patch_errors : list, optional
         Gets one entry per patch without a redshift (see aps_ifu_patch_status).
     spaxel_weighted_lsf : bool, optional
@@ -1642,6 +1660,21 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
                 for k in np.flatnonzero(~keep):
                     trgs['CLASS'][k] = ''
                     trgs['Z'][k] = trgs['ZERR'][k] = trgs['ZWARN'][k] = np.nan
+
+            outer = None
+            if star_centre is not None and star_centre.applies(trgs):
+                outer = star_centre.outer_area(trgs, patch_table, area[:2], Z_diam)
+            if outer is not None:
+                radius, ratio, masked = outer
+                print('NOTE: patch %d has only stellar classes at its centre and %.1f times more light beyond '
+                      '%.1f arcsec: classing the rest of it' % (trgs['id'], ratio, radius))
+                (_, zouter, _, _), status, _ = _patch_redshift(infiles, class_templates, aps_ids=aps_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
+                    area=aps_ifu_starcentre._ellipse(trgs), mask_areas=masked, wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
+                    arms_ratio=arms_ratio, join_arms=join_arms, figdir=figdir, return_outputs=True, collapse=True, collapse_fname = collapse_fname + '_outer', ncpus=ncpus ,nminima=3,
+                    gpu=False, max_gpuprocs = None, catdir=catdir, caldir=caldir, configdir=IFU_config_dir, archetypes=class_templates_ARC,targclass=targclass,targsrvy=targsrvy,
+                    spaxel_weighted_lsf=spaxel_weighted_lsf)
+                if status is None and star_centre.take_galaxy(trgs, zouter):
+                    print('NOTE: patch %d: galaxy at z = %.4f outside the stellar centre' % (trgs['id'], trgs['Z'][-1]))
 
             print('Patch info updated')
 
@@ -2193,6 +2226,10 @@ def ifu_worker_prepare(
                 infiles, headname, outpath, class_ntop=class_ntop
             )
 
+        star_centre = None
+        if seg2d and getattr(ifu_seg2d_out, 'whiteimage', None):
+            star_centre = ifu_seg2d_out.star_centre()
+
         patch_table = ifu_class(
             infiles, headname, patch_file, class_templates,
             class_templates_ARC=class_templates_ARC,
@@ -2203,7 +2240,7 @@ def ifu_worker_prepare(
             catdir=catdir, caldir=caldir,
             IFU_config_dir=IFU_config_dir,targclass=targclass,targsrvy=targsrvy,
             patch_errors=patch_errors,
-            field_rules=field_rules
+            field_rules=field_rules, star_centre=star_centre
         )
 
     # ------------------------------------------------------------------
