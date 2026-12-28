@@ -22,6 +22,9 @@ A detection that fails any of them is kept exactly as `sep.extract` returned it,
 split the input arrays are returned untouched, so a sparse field or a galaxy field gives bit-for-bit the
 same result as `seg2d_deblend_mode = fixed`. See doc/aps_ifu_seg2d_robust.md section 7.
 
+A second, separate step of `auto` is `split_leftover` (section 8 of the same document): an object whose
+pixels hold light centred elsewhere than the object itself is taken apart into the compact source and the rest.
+
 Everything here works on the arrays `ifu_seg2d.object_extract` already has (background-subtracted image,
 `objects`, `segmap`); the image must be the one given to sep.extract (blanks 0, `mask` True on blanks).
 """
@@ -56,6 +59,9 @@ AUTO_PARAMS = dict(
     dominant_flux_frac=0.70,    # a child with more than this fraction of the flux makes the parent one object
     min_bins_saved=10.0,        # a split must save at least this many Galactic-stage bins (2 x 2 arcsec) ...
     min_saving=0.15,            # ... and cut the parent's bins by at least this fraction
+    leftover_offset=3.0,        # split_leftover: arcsec between an object and the light of its pixels; 0 = off
+    leftover_core=5.0,          # split_leftover: radius in arcsec of the disc that stays with the object
+    leftover_contrast=5.0,      # split_leftover: the object's peak stands this many times above the light around it
     psf_min_peak_sigma=10.0,    # PSF size = median core size of the detections with a peak above this ...
     psf_min_sources=3,          # ... when there are at least this many (else psf_default_arcsec)
     psf_min_arcsec=2.0,         # the PSF size is kept within this ...
@@ -500,3 +506,68 @@ def auto_deblend(data, objects, segmap, *, ext_thresh, minarea, err, mask, pixsc
                            a_arcsec=round(float(objects["a"][i]) * pixscale_arcsec, 2), n_children=len(accepted[i][1]))
                       for i in sorted(accepted, key=lambda t: -float(objects["flux"][t]))[: int(p["max_listed"])]]
     return new_objects, new_seg, info
+
+
+def _contrast(data, x, y, pixscale_arcsec, err, mask=None):
+    """Height of the peak within 2 arcsec of (x, y) above the median 5 to 7 arcsec round it, in units of that
+    median (of the noise `err` where the median is smaller). Blank pixels (`mask`) are not surroundings."""
+    reach = int(np.ceil(7.0 / pixscale_arcsec))
+    ix, iy = int(round(x)), int(round(y))
+    cut = (slice(max(iy - reach, 0), iy + reach + 1), slice(max(ix - reach, 0), ix + reach + 1))
+    yy, xx = np.mgrid[cut]
+    r = np.hypot(xx - x, yy - y) * pixscale_arcsec
+    v = data[cut]
+    have = np.ones(v.shape, bool) if mask is None else ~mask[cut]
+    ring, disc = v[have & (r > 5.0) & (r <= 7.0)], v[have & (r <= 2.0)]
+    if not ring.size or not disc.size:
+        return 0.0
+    base = float(np.median(ring))
+    return float((disc.max() - base) / max(base, err))
+
+
+def split_leftover(data, objects, segmap, *, ext_thresh, minarea, err, pixscale_arcsec, mask=None, max_total=None,
+                   params=None):
+    """Give light that `sep.extract` left on a neighbouring object an object of its own.
+
+    With few deblending levels a compact source on an extended one (a star on a galaxy) comes out as one object
+    with the compact source's position, whose segmentation map also holds all the extended light: the extended
+    source never becomes an object, and the patch of the compact source takes its spectrum. Such an object shows
+    itself by its position: the flux-weighted centre of its pixels lies more than `leftover_offset` arcsec away.
+    It counts only when the object sits on a compact source: the brightest pixel within 2 arcsec of its position
+    stands at least `leftover_contrast` times above the median 5 to 7 arcsec round it (or above the noise, where
+    that is larger). The centre of a cluster galaxy among its neighbours does not. Such an object is then replaced by the object measured on the disc of radius `leftover_core` round its position, and
+    the other pixels, if at least `minarea` of them remain, become one new object at the end of the list.
+    Nothing is subdivided further, so an extended source cannot be broken into pieces.
+
+    `data`, `objects`, `segmap`: as given to and returned by sep.extract (`mask` True on blanks). Returns (objects, segmap, n_split);
+    the inputs themselves when nothing is split."""
+    p = dict(AUTO_PARAMS, **parse_params(params))
+    if not p["leftover_offset"] > 0 or not len(objects):
+        return objects, segmap, 0
+    rows = [objects[i:i + 1] for i in range(len(objects))]
+    new_seg, added = segmap, []
+    light = np.clip(np.nan_to_num(data), 0.0, None)
+    for i, sl in enumerate(ndimage.find_objects(segmap, max_label=len(objects))):
+        if sl is None or (max_total and len(objects) + len(added) >= max_total):
+            continue
+        ys, xs = np.nonzero(segmap[sl] == i + 1)
+        ys, xs = ys + sl[0].start, xs + sl[1].start
+        w = light[ys, xs]
+        if not w.sum() > 0:
+            continue
+        x, y = float(objects["x"][i]), float(objects["y"][i])
+        offset = np.hypot((w * xs).sum() / w.sum() - x, (w * ys).sum() / w.sum() - y) * pixscale_arcsec
+        if offset <= p["leftover_offset"] or _contrast(data, x, y, pixscale_arcsec, err, mask) < p["leftover_contrast"]:
+            continue
+        core = np.hypot(xs - x, ys - y) * pixscale_arcsec <= p["leftover_core"]
+        if core.sum() < minarea or (~core).sum() < minarea:
+            continue
+        rows[i], rest = (measure_pixels(ys[m], xs[m], data, data, ext_thresh * err, err, int(objects["flag"][i]),
+                                        objects.dtype) for m in (core, ~core))
+        if new_seg is segmap:
+            new_seg = segmap.copy()
+        added.append(rest)
+        new_seg[ys[~core], xs[~core]] = len(objects) + len(added)
+    if not added:
+        return objects, segmap, 0
+    return np.concatenate(rows + added).astype(objects.dtype), new_seg, len(added)

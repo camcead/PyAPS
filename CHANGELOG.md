@@ -18,6 +18,9 @@ All notable changes to PyAPS are documented here. The format follows
 ### Fixed (FERRE: a stage could hang for ever in ferre.x, 2026-12-28)
 - FERRE: a ferre.x run has a time limit (600 s + 60 s per spectrum, or `PYAPS_FERRE_TIMEOUT` seconds) and is stopped there; its outputs are removed. In IFU Gal the patch is then reported failed (its product keeps the RVS results). IFU Gal also leaves out pixels outside the wavelength range of the grids: ferre.x does not finish on such a spectrum (HR with the full arm range instead of the `mod_wlranges` one).
 
+### Fixed (IFU seg2d: a galaxy under a star got no object of its own, 2026-12-28; doc/aps_ifu_seg2d_robust.md section 8)
+- With `seg2d_deblend_mode = auto` (the default), an object on a compact source whose pixels hold light centred more than 3 arcsec away is split into that source (a 5 arcsec disc) and the rest. It adds rows only for such objects. Tests: `tests/test_seg2d_deblend.py`.
+
 ### Added (IFU: one owner per spaxel between targets, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
 - `--exclusive_spaxels` of `aps_ifu_ExGal` / `aps_ifu_Gal` (runner key `seg2d_exclusive_spaxels`): a spaxel inside the patch-table aperture of another target, and at a smaller normalised elliptical radius there, is left to that target. The whole-field target may share. Tests: `tests/test_ifu_exclusive.py`.
 

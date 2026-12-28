@@ -481,3 +481,68 @@ def test_flag_runner_and_config_carry_the_params():
     assert "deblend_params=seg2d_deblend_params" in prep
     runner = (ROOT / "py/PyAPS/aps_runner.py").read_text()
     assert "'seg2d_deblend_params', 'none'" in runner and "' --seg2d_deblend_params '" in runner
+
+
+def _galaxy_and_star(star_peak):
+    """Image at 0.5 arcsec/pixel: a broad galaxy, a bright star 8 arcsec from its centre and a brighter one
+    17 arcsec from it (sep splits the two stars and leaves the galaxy light on the nearer one)."""
+    yy, xx = np.indices((160, 160))
+    galaxy = 12.0 * np.exp(-0.5 * ((xx - 70) ** 2 + (yy - 80) ** 2) / 14.0 ** 2)
+    star = star_peak * np.exp(-0.5 * ((xx - 86) ** 2 + (yy - 80) ** 2) / 2.5 ** 2)
+    star = star + (2000.0 if star_peak else 0.0) * np.exp(-0.5 * ((xx - 104) ** 2 + (yy - 80) ** 2) / 2.5 ** 2)
+    return np.ascontiguousarray(galaxy + star + np.random.default_rng(3).normal(0.0, 1.0, yy.shape))
+
+
+def test_leftover_light_gets_its_own_object():
+    """A galaxy under a bright star: with 4 deblending levels the galaxy light stays on the star's object."""
+    image = _galaxy_and_star(300.0)
+    objects, segmap = sep.extract(image, 2.5, err=1.0, minarea=21, deblend_nthresh=4, segmentation_map=True)
+
+    def near(rows, x, y):
+        return np.hypot(rows['x'] - x, rows['y'] - y).min() * 0.5
+
+    assert near(objects, 86, 80) < 1.0 and near(objects, 70, 80) > 4.0      # the failure
+    out, seg, n = D.split_leftover(image, objects, segmap, ext_thresh=2.5, minarea=21, err=1.0, pixscale_arcsec=0.5)
+    assert n == 1 and len(out) == len(objects) + 1
+    assert near(out, 86, 80) < 1.0 and near(out, 70, 80) < 3.0
+    assert set(np.unique(seg)) == set(range(len(out) + 1))                   # label = row + 1, none lost
+    assert np.array_equal(seg > 0, segmap > 0)
+    star = out[np.argmin(np.hypot(out['x'] - 86, out['y'] - 80))]
+    assert star['a'] * 0.5 < 4.0                                             # no longer the galaxy's size
+
+
+def test_leftover_split_leaves_centred_objects_alone():
+    image = _galaxy_and_star(0.0)
+    objects, segmap = sep.extract(image, 2.5, err=1.0, minarea=21, deblend_nthresh=4, segmentation_map=True)
+    out, seg, n = D.split_leftover(image, objects, segmap, ext_thresh=2.5, minarea=21, err=1.0, pixscale_arcsec=0.5)
+    assert n == 0 and out is objects and seg is segmap
+    off = D.split_leftover(_galaxy_and_star(300.0), objects, segmap, ext_thresh=2.5, minarea=21, err=1.0,
+                           pixscale_arcsec=0.5, params='leftover_offset=0')
+    assert off[2] == 0 and off[0] is objects
+
+
+def test_leftover_split_needs_a_compact_source():
+    """Light centred elsewhere is not enough: the object must sit on a compact source (not on a galaxy's centre)."""
+    yy, xx = np.indices((160, 160))
+    broad = sum(p * np.exp(-0.5 * ((xx - x) ** 2 + (yy - 80) ** 2) / 14.0 ** 2) for p, x in ((12.0, 60), (16.0, 100)))
+    image = np.ascontiguousarray(broad + np.random.default_rng(3).normal(0.0, 1.0, yy.shape))
+    objects, segmap = sep.extract(image, 2.5, err=1.0, minarea=21, deblend_cont=1.0, segmentation_map=True)
+    assert len(objects) == 1
+    objects['x'], objects['y'] = 60.0, 80.0             # the object placed on the fainter galaxy
+    out = D.split_leftover(image, objects, segmap, ext_thresh=2.5, minarea=21, err=1.0, pixscale_arcsec=0.5)
+    assert out[2] == 0 and out[0] is objects
+    forced = D.split_leftover(image, objects, segmap, ext_thresh=2.5, minarea=21, err=1.0, pixscale_arcsec=0.5,
+                              params='leftover_contrast=0')
+    assert forced[2] == 1                                # the offset alone would have split it
+
+
+def test_leftover_contrast_ignores_blank_pixels():
+    """Blanks at the footprint edge are zeros in the image; counted as surroundings they would make any galaxy
+    centre near the edge look compact."""
+    yy, xx = np.indices((81, 81))
+    r = np.hypot(xx - 40, yy - 40) * 0.5
+    image = np.where(r <= 2.0, 40.0, 10.0)
+    blank = (xx < 40) | (yy < 38)
+    image[blank] = 0.0
+    assert D._contrast(image, 40.0, 40.0, 0.5, 1.0, blank) == pytest.approx(3.0)
+    assert D._contrast(image, 40.0, 40.0, 0.5, 1.0) > 30.0

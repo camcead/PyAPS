@@ -122,3 +122,22 @@ The 12-arcsec chain became 3 pieces and a 5.4-arcsec blend 4. The other blends w
 ### 7.7 Tests
 
 `tests/test_seg2d_deblend.py` (synthetic images: a chain of five stars in a crowded field is split into the five with the right positions; a sparse field, an isolated galaxy with knots, and a galaxy with knots in a crowded field are untouched, the very same arrays; a crowded field with a galaxy splits the stars and keeps the galaxy; the cap; `fixed` pinned against a copy of the code before the change; the measured columns against sep; summary keys; wiring) and, where `PYAPS_TEST_DATA` has OB 14699, the regression above.
+
+## 8. Light left on a neighbouring object (`split_leftover`, part of `seg2d_deblend_mode = auto`)
+
+**What went wrong.** A large galaxy with a star on it came out as one object with the star's position and the
+galaxy's size, classed STAR, so the galaxy got no galaxy product. With 4 deblending levels `sep.extract` splits
+the bright compact peaks first; the extended light never gets a branch of its own and is handed, in the
+segmentation map, to one of them.
+
+**What did not work.** More deblending levels for every object (16 or 32) repair this case but break large
+galaxies into pieces: on the tuning fields the median overlap of the galaxy aperture with the galaxy's 24
+mag/arcsec^2 ellipse fell from 0.41 to 0.15.
+
+**Rule.** An object whose pixels have their flux-weighted centre more than `leftover_offset` (3 arcsec) from the
+object's own position, and which sits on a compact source (its peak stands at least `leftover_contrast` = 5 times
+above the light 5 to 7 arcsec round it), is taken apart: the object is measured again on the disc of radius `leftover_core`
+(5 arcsec) round its position, and the other pixels become one new object. Nothing else is subdivided. Without
+the second condition the centres of cluster galaxies among their neighbours were cut down to the disc as well. The
+numbers can be set through `seg2d_deblend_params`; `leftover_offset=0` or `seg2d_deblend_mode = fixed` switch the
+step off. `seg2d_mode = layered` does not use it.

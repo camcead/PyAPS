@@ -1034,6 +1034,23 @@ class ifu_seg2d ():
                 print("WARNING: seg2d_deblend_mode=auto failed (%s: %s); keeping the normal extraction" % (type(_e).__name__, _e))
                 deblend_info = dict(mode='auto', error="%s: %s" % (type(_e).__name__, _e), n_parents_split=0, n_children=0)
 
+        # light left on a neighbouring object (a galaxy under a star) gets its own object (auto only)
+        if self.deblend_mode == 'auto':
+            try:
+                objects, segmap, n_leftover = aps_ifu_deblend.split_leftover(
+                    extc_data_ext, objects, segmap, ext_thresh=ext_thresh, minarea=minarea, err=extc_rms,
+                    pixscale_arcsec=float(extc_wcs.proj_plane_pixel_scales()[0].value) * 3600.0,
+                    mask=extc_mask_bool, max_total=int(self.max_targets) if self.max_targets else None,
+                    params=getattr(self, "deblend_params", None))
+                deblend_info['n_leftover'] = n_leftover
+                if n_leftover:
+                    print("seg2d: %d object(s) held light centred elsewhere; it became %d object(s) of its own"
+                          % (n_leftover, n_leftover))
+            except Exception as _e:
+                print("WARNING: seg2d leftover split failed (%s: %s); keeping the objects as they are"
+                      % (type(_e).__name__, _e))
+                deblend_info['leftover_error'] = "%s: %s" % (type(_e).__name__, _e)
+
         n_detected = len(objects)
         n_cap_dropped = 0
         if self.max_targets and n_detected > int(self.max_targets):
