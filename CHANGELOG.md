@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU seg3d: high resolution stays a candidate list, 2026-12-28)
+- `seg3d_merge` is `False` in the LIFU high-resolution configurations: candidates are listed and none is made into a patch until the search passes its tests at high resolution. Low resolution is unchanged.
+
 ### Fixed (IFU: failed patches, stale patch files, apertures and empty results, 2026-12-28)
 - A failure of redrock was reported as "likely outside the WEAVE footprint" and the patch disappeared from `_targets_mod.fits`. The two cases are now told apart and the patch keeps its row: `CLASS` = `NOSPECTRA` or `RRFAILED`, `Z` NaN, reason in the new `<head>_patch_status.json` (written only when a patch failed). Failed rows come last when the table is renumbered.
 - When every target patch failed, preparation crashed (`KeyError: 'A_world'`; empty classes read back as `b'nan'` counted as classes). The central target is now kept when no extracted target has a class and a redshift, and preparation exits with an error when no patch has them.
