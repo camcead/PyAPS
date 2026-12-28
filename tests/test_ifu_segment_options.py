@@ -91,17 +91,28 @@ def test_a_field_filled_by_light_is_one_parent_of_all():
     small, _i, edge = scene(np.random.default_rng(7), (180, 180), [(90, 90, 3.0, 30.0), (20, 20, 3.0, 30.0)])
     assert not options.field_filled(small, variance, edge, 0.1, None, 0.5)[0]
     assert not options.field_filled(white, variance, outline, 30.0, None, 0.5)[0]      # the sky is not known so well
+
+
+def test_the_sources_on_a_filled_field_are_judged_against_the_local_light():
+    rng = np.random.default_rng(8)
+    # a wide galaxy with a bright centre, one source alone on its side, two sources that touch
+    sources = [(90, 90, 60.0, 20.0), (90, 90, 3.0, 30.0), (40, 90, 2.6, 25.0), (130, 120, 2.6, 25.0),
+               (144, 120, 2.6, 25.0)]
+    white, _images, outline = scene(rng, (180, 180), sources)
+    noise = seg.NoiseMap(outline, 10.4, variance=np.where(np.isfinite(white), 1.0, np.nan))
+    parts = [seg.arm_snr(white, 5.2, outline)] * 2
     stars = np.zeros(outline.shape, bool)
-    stars[40:46, 40:46] = True
-    part = np.zeros(outline.shape, bool)
-    part[20:30, 20:30] = True
-
-    def patch(x, parent=-1):
-        return dict(x=x, y=x, rule="sep", region=part, parent=parent, blend=False)
-
-    out = options.whole_field([patch(25.0), patch(88.0), patch(25.0, 0)], white, outline, stars,
-                              lambda point, rivals: point[0] < 50)
-    assert out[0]["rule"] == "field" and np.array_equal(out[0]["region"], outline & ~stars) and out[0]["blend"]
-    assert [p["parent"] for p in out] == [-1, 0, 1]
-    alone = options.whole_field([], white, outline, stars, lambda point, rivals: True)
-    assert len(alone) == 1 and alone[0]["region"].sum() == outline.sum() - (outline & stars).sum()
+    stars[30:36, 80:86] = True
+    out = options.whole_field([], white, noise, 5.2, stars, parts)
+    assert out[0]["rule"] == "field" and np.array_equal(out[0]["region"], outline & ~stars)
+    alone = [p for p in out[1:] if p["region"][90, 40]]
+    assert len(alone) == 1 and alone[0]["parent"] == 0
+    pair = [p for p in out[1:] if p["region"][120, 130] or p["region"][120, 144]]
+    assert len(pair) in (1, 3) and pair[0]["parent"] == 0
+    assert all(p["parent"] == out.index(pair[0]) for p in pair[1:])
+    assert len(pair) == 3 or pair[0]["blend"]
+    far = np.zeros(outline.shape, bool)
+    far[150:156, 60:66] = True
+    own = dict(x=62.0, y=152.0, rule="sep", region=far, parent=-1, blend=False)
+    more = options.whole_field([own], white, noise, 5.2, stars, parts)
+    assert len(more) == len(out) + 1 and more[-1]["parent"] == 0

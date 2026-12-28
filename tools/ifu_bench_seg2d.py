@@ -262,9 +262,9 @@ def main():
             info.update(field_filled=bool(filled), sectors=[[round(v, 3), round(e, 3)] for v, e in sectors],
                         stars_left_out=used)
             if filled:
-                light = image("I1")[0].images[0]
-                secure = seg.secure_split(snr, thresholds["threshold"], field.parts, field.psf_pix)
-                patches = options.whole_field(patches, light, field.outline, mask, secure)
+                light = image("I1")[0]
+                noise = seg.NoiseMap(field.outline, light.window, variance=light.variances[0], eta=light.eta)
+                patches = options.whole_field(patches, light.images[0], noise, field.psf_pix, mask, field.parts)
                 info["covered_share"] = round(float((patches[0]["region"] & field.footprint).sum()
                                                     / field.footprint.sum()), 3)
         out = Path(args.out_dir) if len(wanted) == 1 else Path(args.out_dir) / option
