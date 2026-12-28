@@ -285,7 +285,8 @@ def search_field(cube_files: list[str], clean: bool = False, threshold: float = 
     verdicts, summary = V.judge(rows, checked["events"], alpha=config.alpha, n_shifts=config.n_shifts,
                                 n_trials=checked["n_trials"], windows=checked["windows"],
                                 high_resolution=checked["high_resolution"], psf=checked["psf"],
-                                reach=checked["reach"], scale=checked["scale"], detection_threshold=threshold)
+                                reach=checked["reach"], scale=checked["scale"], detection_threshold=threshold,
+                                pool=V.load_pool(config.pool, checked["mode"]))
     results = checked["results"]
     for i, r in enumerate(results):
         flags[i] |= FIXED_WAVELENGTH * bool(r.get("fixed", False)) | ABSORPTION * bool(r.get("absorption", False))
