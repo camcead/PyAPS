@@ -1,0 +1,300 @@
+"""
+The seg2d options of the IFU benchmark: four images (I0 to I3) times three detections (D1 to D3), all under the rule
+for blends of aps_ifu_segment. Used by tools/ifu_bench_seg2d.py; the pipeline does not import this module.
+
+Images. I0: today's white image, not filtered beyond SEP's own 3 x 3 kernel, gaps as zero. I1: the gap-aware
+filtered white image. I2: I1 with weights times a source spectrum, three spectra, the highest S/N counts. I3:
+chi of six bands each made as I1, for the detection only; area and centre from I1.
+
+Detections. D1: the two passes of aps_ifu_segment (median of a large circle, then what is left). D2: one SEP pass
+without deblending gives the parents, a deblended pass proposes children. D3: D2 at 1, 2 and 4 PSF widths, a parent
+is the union of what overlaps. Every threshold is the one of 0.5 false detections per field on the noise images.
+"""
+import numpy as np
+from scipy import ndimage, stats
+from scipy.signal import fftconvolve
+
+from PyAPS import aps_ifu_segment as seg
+
+SEP_KERNEL = np.array([[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]]) / 16.0
+D3_WIDTHS = (1.0, 2.0, 4.0)        # in PSF widths
+
+
+def blackbody(wave, temperature):
+    """Planck f_lambda, arbitrary units; wave in Angstrom"""
+    x = 1.4388e8 / (wave * temperature)
+    return 1.0 / (wave ** 5 * np.expm1(x)) * 5500.0 ** 5 * np.expm1(1.4388e8 / (5500.0 * temperature))
+
+
+# three fixed observed-frame shapes: an old galaxy (4500 K with half the light below 4000 A), a star-forming one
+# (f_lambda ~ lambda^-1.5) and a hot star (20000 K)
+SPECTRA = (lambda w: blackbody(w, 4500.0) * np.where(w < 4000.0, 0.5, 1.0),
+           lambda w: (w / 5500.0) ** -1.5,
+           lambda w: blackbody(w, 20000.0))
+
+
+def bands(ranges):
+    """six top-hat shapes: each arm's (first, last) wavelength cut in three"""
+    out = []
+    for low, high in ranges:
+        edges = np.linspace(low, high, 4)
+        out += [lambda w, a=a, b=b: ((w >= a) & (w < b)).astype(float) for a, b in zip(edges[:-1], edges[1:])]
+    return out
+
+
+class Channels:
+    """One or several images with their noise, combined into one S/N map.
+
+    images : the white images (NaN without data), one per channel
+    nulls  : per channel, its difference images (the same sign patterns in every channel); [] with one exposure
+    variances : per channel, the variance of the image, used with one exposure
+    how    : 'one', 'max' (highest S/N of the channels) or 'chi' (root of the sum of squares)
+    plain  : no gap-aware filtering (I0)
+    """
+
+    def __init__(self, outline, window, images, nulls, variances, how="one", plain=False, eta=None, sigma_sky=0.0):
+        self.outline, self.window, self.how, self.plain = outline, window, how, plain
+        self.images, self.nulls, self.sigma_sky = list(images), [list(n) for n in nulls], float(sigma_sky)
+        self.variances, self.eta = list(variances), eta
+
+    def filtered(self, image, kernel):
+        if self.plain:
+            return fftconvolve(np.nan_to_num(image), kernel, mode="same")
+        return seg.filtered(image, kernel)
+
+    def error(self, channel, kernel):
+        nulls = self.nulls[channel]
+        if nulls and self.plain:
+            random = seg.local_rms([self.filtered(n, kernel) for n in nulls], self.outline, self.window)
+        elif self.plain:
+            variance = np.nan_to_num(self.variances[channel])
+            random = np.where(self.outline, np.sqrt(np.maximum(fftconvolve(variance, kernel ** 2, mode="same"), 0)),
+                              np.nan)
+        else:
+            random = seg.NoiseMap(self.outline, self.window, images=nulls,
+                                  variance=None if nulls else self.variances[channel], eta=self.eta).of_filtered(kernel)
+        return np.hypot(random, self.sigma_sky)
+
+    def ratio(self, values, error):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out = values / error
+        return np.where(self.outline & np.isfinite(out), out, 0.0)
+
+    def combine(self, maps):
+        if self.how == "max":
+            return np.max(maps, axis=0)
+        if self.how == "chi":
+            return np.sqrt(np.sum(np.square(maps), axis=0))
+        return maps[0]
+
+    def maps(self, transform, error):
+        """(real, noise maps of both signs) after `transform(image)` of every channel, over `error(channel)`"""
+        errors = [error(c) for c in range(len(self.images))]
+        real = self.combine([self.ratio(transform(i), e) for i, e in zip(self.images, errors)])
+        each = [[self.ratio(transform(n), e) for n in nulls] for nulls, e in zip(self.nulls, errors)]
+        noise = []
+        for k in range(min(len(n) for n in each) if each else 0):
+            for sign in ((1,) if self.how == "chi" else (1, -1)):
+                noise.append(self.combine([sign * channel[k] for channel in each]))
+        return real, noise
+
+    def floor(self, elements, false=seg.FALSE_PER_FIELD):
+        """the threshold of pure Gaussian noise for this statistic, `elements` independent places in the field"""
+        if self.how == "chi":
+            return float(stats.chi.isf(false / elements, df=len(self.images)))
+        trials = elements * (len(self.images) if self.how == "max" else 1)
+        return float(stats.norm.isf(false / trials))
+
+
+def calibrate(channels, real, noise, element, find):
+    """the lowest threshold, not below that of Gaussian noise, with at most 0.5 detections per noise map that are not
+    on top of a real one; `find(stack of maps, threshold)` returns a label image"""
+    threshold = channels.floor(max(channels.outline.sum() / float(element), 1.0))
+    while noise and threshold < seg.THRESHOLD_MAX:
+        count = 0
+        for null, base in noise:
+            labels = find(null, threshold)
+            if labels.max():
+                count += int(np.sum(np.asarray(ndimage.minimum(base, labels, np.arange(1, labels.max() + 1)))
+                                    <= threshold))
+        if count <= seg.FALSE_PER_FIELD * len(noise):
+            break
+        threshold += seg.THRESHOLD_STEP
+    return threshold
+
+
+def _objects(values, threshold, outline, deblend):
+    objects, segmap = seg.extract(values, threshold, outline, seg.COMPACT_MINAREA, cont=0.005 if deblend else 1.0)
+    return objects, segmap
+
+
+def _union(maps, threshold, outline):
+    """label image of the connected union of the undeblended detections of every map"""
+    union = np.zeros(outline.shape, bool)
+    for values in maps:
+        union |= _objects(values, threshold, outline, False)[1] > 0
+    return ndimage.label(union, structure=np.ones((3, 3)))[0]
+
+
+def _patch(x, y, rule, region, parent=-1):
+    return dict(x=float(x), y=float(y), rule=rule, region=region, parent=parent, blend=False)
+
+
+def parents_and_children(labels, finest, threshold, outline, secure, rule):
+    """patches of D2 and D3: every label is a patch; the deblended objects of the S/N map `finest` inside it are
+    patches of their own where there are two or more and the split is secure"""
+    objects, segmap = _objects(finest, threshold, outline, True)
+    groups = {}
+    for k in range(len(objects)):
+        inside = labels[segmap == k + 1]
+        inside = inside[inside > 0]
+        if inside.size:
+            groups.setdefault(int(np.bincount(inside).argmax()), []).append(k)
+    patches = []
+    weight = np.clip(finest, 0.0, None)
+    for label in range(1, int(labels.max()) + 1):
+        region = labels == label
+        members = groups.get(label, [])
+        if len(members) == 1:
+            x, y = float(objects["x"][members[0]]), float(objects["y"][members[0]])
+        else:
+            ys, xs = np.nonzero(region)
+            w = weight[region] if weight[region].sum() > 0 else np.ones(xs.size)
+            x, y = float(np.sum(xs * w) / w.sum()), float(np.sum(ys * w) / w.sum())
+        patches.append(_patch(x, y, rule, region))
+        parent = len(patches) - 1
+        if len(members) < 2:
+            continue
+        centres = [(float(objects["x"][k]), float(objects["y"][k])) for k in members]
+        for i, k in enumerate(members):
+            if secure(centres[i], centres[:i] + centres[i + 1:]):
+                patches.append(_patch(*centres[i], rule, segmap == k + 1, parent=parent))
+            else:
+                patches[parent]["blend"] = True
+    return patches
+
+
+def detect(detection, channels, psf_pix, parts):
+    """(patches, S/N map of the detection, thresholds) of D1, D2 or D3 on `channels`; `parts`: arm S/N maps"""
+    outline = channels.outline
+    psf_kernel = SEP_KERNEL if channels.plain else seg.psf_kernel(psf_pix)
+
+    def scale_maps(kernel):
+        return channels.maps(lambda i: channels.filtered(i, kernel), lambda c: channels.error(c, kernel))
+
+    if detection == "D2":
+        real, noise = scale_maps(psf_kernel)
+
+        def find(values, threshold):
+            return _objects(values, threshold, outline, False)[1]
+
+        element = np.pi * (0.5 * psf_pix) ** 2
+        threshold = calibrate(channels, real, [(n, real) for n in noise], element, find)
+        secure = seg.secure_split(real, threshold, parts, psf_pix)
+        patches = parents_and_children(find(real, threshold), real, threshold, outline, secure, "sep")
+        return patches, real, dict(threshold=threshold)
+
+    if detection == "D3":
+        scales = [scale_maps(seg.psf_kernel(width * psf_pix)) for width in D3_WIDTHS]
+        real = np.array([s[0] for s in scales])
+        noise = [np.array([s[1][k] for s in scales]) for k in range(len(scales[0][1]))]
+        base = real.max(axis=0)
+
+        def find(values, threshold):
+            return _union(values, threshold, outline)
+
+        element = np.pi * (0.5 * psf_pix) ** 2
+        threshold = calibrate(channels, real, [(n, base) for n in noise], element, find)
+        secure = seg.secure_split(real[0], threshold, parts, psf_pix)
+        patches = parents_and_children(find(real, threshold), real[0], threshold, outline, secure, "union")
+        return patches, base, dict(threshold=threshold)
+
+    if detection != "D1":
+        raise ValueError("detection must be D1, D2 or D3")
+    radius = seg.LARGE_RADIUS_PSF * psf_pix
+    step = seg.MEDIAN_STEP
+    medians = {}
+
+    def median(image):
+        if id(image) not in medians:
+            medians[id(image)] = seg.median_filtered(image, radius, step)
+        return medians[id(image)]
+
+    def median_error(c):
+        nulls = channels.nulls[c]
+        if nulls:
+            data = np.concatenate([median(n)[outline & np.isfinite(median(n))] for n in nulls])
+            limit = seg.CLIP_SIGMA * seg._spread(data)
+            random = float(np.sqrt(np.mean(np.minimum(np.abs(data), limit) ** 2)))
+        else:
+            circle = seg.disc(radius).astype(float)
+            random = seg.MEDIAN_ERROR * seg.NoiseMap(outline, channels.window, variance=channels.variances[c],
+                                                     eta=channels.eta).of_filtered(circle / circle.sum())
+        return np.hypot(random, channels.sigma_sky)
+
+    large_real, large_noise = channels.maps(median, median_error)
+
+    def find_large(values, threshold):
+        return seg.extract(values, threshold, outline, np.pi * radius ** 2, cont=1.0)[1]
+
+    large_threshold = calibrate(channels, large_real, [(n, large_real) for n in large_noise], np.pi * radius ** 2,
+                                find_large)
+    large_objects, large_map = seg.extract(large_real, large_threshold, outline, np.pi * radius ** 2, cont=1.0)
+
+    models = {id(i): np.nan_to_num(median(i)) for i in channels.images}
+    for nulls in channels.nulls:
+        for n in nulls:
+            models[id(n)] = np.nan_to_num(median(n))
+    kernel = seg.psf_kernel(psf_pix)
+    error = {}
+
+    def kernel_error(c):
+        if c not in error:
+            saved, channels.sigma_sky = channels.sigma_sky, 0.0     # the median takes the sky level off
+            error[c] = channels.error(c, kernel)
+            channels.sigma_sky = saved
+        return error[c]
+
+    real, noise = channels.maps(lambda i: channels.filtered(i - models[id(i)], kernel), kernel_error)
+    full, _ = channels.maps(lambda i: channels.filtered(i, kernel), kernel_error)
+
+    def find_compact(values, threshold):
+        return _objects(values, threshold, outline, True)[1]
+
+    threshold = calibrate(channels, real, [(n, real) for n in noise], np.pi * (0.5 * psf_pix) ** 2, find_compact)
+    objects, segmap = _objects(real, threshold, outline, True)
+    parents, parent_map = _objects(real, threshold, outline, False)
+    secure = seg.secure_split(full, threshold, parts, psf_pix)
+    patches = seg.combine_passes(dict(objects=large_objects, segmap=large_map),
+                                 dict(objects=objects, segmap=segmap, parents=parents, parent_map=parent_map),
+                                 psf_pix, secure)
+    return patches, np.maximum(full, large_real), dict(threshold=threshold, threshold_large=large_threshold)
+
+
+def area_from_first(patches, reference, snr):
+    """I3: the detection decides which patches exist, area and centre come from the I1 patch of the same kind that
+    overlaps most (`reference`), if there is one; a patch with none and no positive I1 light is dropped. `snr`: I1."""
+    out, index, taken = [], {}, {}
+    for k, patch in enumerate(patches):
+        kind = patch["parent"] >= 0
+        best, overlap = None, 0
+        for j, other in enumerate(reference):
+            common = int((patch["region"] & other["region"]).sum())
+            if (other["parent"] >= 0) == kind and common > overlap:
+                best, overlap = j, common
+        if best is not None:
+            if (best, kind) in taken:                 # two detections on one I1 patch are one patch
+                index[k] = taken[(best, kind)]
+                continue
+            other = reference[best]
+            new = dict(patch, x=other["x"], y=other["y"], region=other["region"])
+            taken[(best, kind)] = len(out)
+        elif np.mean(snr[patch["region"]]) > 0:
+            new = dict(patch)
+        else:
+            continue
+        index[k] = len(out)
+        out.append(new)
+    for new in out:
+        new["parent"] = index.get(new["parent"], -1)
+    return out

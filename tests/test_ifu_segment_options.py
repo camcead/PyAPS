@@ -1,0 +1,82 @@
+"""the seg2d options of the benchmark on synthetic fields"""
+import numpy as np
+import pytest
+
+from test_ifu_segment import scene
+
+from PyAPS import aps_ifu_segment as seg
+from PyAPS import aps_ifu_segment_options as options
+
+SOURCES = [(60, 80, 14.0, 4.0), (140, 60, 2.6, 20.0), (60, 80, 2.2, 25.0), (100, 140, 2.6, 8.0)]
+
+
+def channels(how="one", n=1, plain=False, seed=4, sources=SOURCES):
+    rng = np.random.default_rng(seed)
+    images, nulls = [], []
+    for _ in range(n):
+        white, differences, outline = scene(rng, (180, 180), sources)
+        images.append(white)
+        nulls.append(differences)
+    variances = [np.where(np.isfinite(i), 1.0, np.nan) for i in images]
+    return options.Channels(outline, 10.4, images, nulls, variances, how=how, plain=plain), white, outline
+
+
+def found(patches, x, y):
+    return [p for p in patches if p["region"][y, x]]
+
+
+@pytest.mark.parametrize("detection", ["D1", "D2", "D3"])
+@pytest.mark.parametrize("how,n,plain", [("one", 1, False), ("one", 1, True), ("max", 3, False), ("chi", 6, False)])
+def test_every_image_and_detection_finds_the_bright_sources(detection, how, n, plain):
+    data, white, outline = channels(how, n, plain)
+    parts = [seg.arm_snr(white, 5.2, outline)] * 2
+    patches, snr, thresholds = options.detect(detection, data, 5.2, parts)
+    assert snr.shape == outline.shape and thresholds["threshold"] > 2.0
+    assert found(patches, 140, 60) and found(patches, 60, 80)
+    for p in patches:
+        if p["parent"] >= 0:
+            assert patches[p["parent"]]["parent"] < 0
+
+
+def test_a_parent_keeps_every_pixel_of_the_union_of_scales():
+    data, white, outline = channels()
+    parts = [seg.arm_snr(white, 5.2, outline)] * 2
+    two, _snr, t2 = options.detect("D2", data, 5.2, parts)
+    three, _snr, t3 = options.detect("D3", data, 5.2, parts)
+    galaxy2 = max(found(two, 60, 80), key=lambda p: p["region"].sum())
+    galaxy3 = max(found(three, 60, 80), key=lambda p: p["region"].sum())
+    assert galaxy3["region"].sum() >= 0.9 * galaxy2["region"].sum() and galaxy3["parent"] == -1
+
+
+def test_a_single_exposure_uses_the_variance_and_the_gaussian_threshold():
+    data, white, outline = channels()
+    data.nulls = [[]]
+    patches, _snr, thresholds = options.detect("D2", data, 5.2, [])
+    assert thresholds["threshold"] == pytest.approx(data.floor(outline.sum() / (np.pi * 2.6 ** 2)))
+    assert found(patches, 140, 60) and not any(p["parent"] >= 0 for p in patches)
+
+
+def test_spectra_and_bands():
+    wave = np.linspace(3700.0, 9000.0, 100)
+    for shape in options.SPECTRA:
+        assert np.all(shape(wave) > 0)
+    cut = options.bands([(3600.0, 6000.0), (5800.0, 9600.0)])
+    assert len(cut) == 6 and cut[0](np.array([3700.0, 5000.0])).tolist() == [1.0, 0.0]
+
+
+def test_i3_takes_the_area_of_i1_and_drops_a_hole():
+    mask = np.zeros((20, 20), bool)
+    mask[2:6, 2:6] = True
+    hole = np.zeros((20, 20), bool)
+    hole[12:15, 12:15] = True
+    wide = np.zeros((20, 20), bool)
+    wide[1:8, 1:8] = True
+    snr = np.where(mask, 3.0, 0.0) - np.where(hole, 3.0, 0.0)
+
+    def patch(region, x, parent=-1):
+        return dict(x=x, y=x, rule="sep", region=region, parent=parent, blend=False)
+
+    out = options.area_from_first([patch(mask, 3.0), patch(hole, 13.0), patch(mask[:, :] & (snr > 0), 4.0, 0)],
+                                  [patch(wide, 4.0)], snr)
+    assert len(out) == 2 and np.array_equal(out[0]["region"], wide) and out[0]["x"] == 4.0
+    assert out[1]["parent"] == 0

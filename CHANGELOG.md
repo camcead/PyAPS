@@ -16,6 +16,12 @@ All notable changes to PyAPS are documented here. The format follows
   (pair Gaia stars support), CASUVERS, CASUDATE and DATE-OBS. The world coordinates of a cube are never changed, and
   positions written to products are as before.
 
+### Added (IFU seg2d benchmark options, development tool, 2026-12-28)
+
+- `tools/ifu_bench_seg2d.py` runs the seg2d options of the benchmark on one field: four images (today's white, the
+  PSF-filtered one, three source spectra, chi of six bands) times three detections (two passes, one pass without
+  deblending, three smoothing scales), all under the blend rule. `aps_ifu_segment_options`; the pipeline does not use it.
+
 ### Added (IFU seg2d: detected areas, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `--seg2d_region segment` (IFU setting `seg2d_region`; default `ellipse`, today): detection and area of every
   seg2d patch from `aps_ifu_segment`; ExGal and Gal take the area through the patch map and apply no size factor.

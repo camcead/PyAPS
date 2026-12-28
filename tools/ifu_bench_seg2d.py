@@ -1,0 +1,206 @@
+#!/usr/bin/env python
+"""Run seg2d options of the IFU benchmark on one field (development tool; nothing of the pipeline is written).
+
+    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N]
+
+field_dir holds the stackcube_*.fit of one observation (the arms) and the single_*.fit they were made from. An option
+is I0D1 to I3D3 (aps_ifu_segment_options), or "all". With one option the products go to out_dir, with several to
+out_dir/<option>:
+
+    patches.fits   one row per patch: id, RA_icrs, DEC_icrs, A_world, B_world (full axes, deg), angle, type,
+                   parent_id (0: not inside another one), snr, flags (1 possible blend, 2 reaches the field edge),
+                   rule, NPIX, SPAXELS (0-based y * nx + x on the cube grid; the area of the patch)
+    segments.fits  the patches that are not inside another one (pixel = id), children.fits the others
+    noise.fits     the S/N map of the detection
+    run.json       thresholds, PSF, sky correction, code version
+"""
+import argparse
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from astropy import units as u
+from astropy.coordinates import SkyCoord
+from astropy.io import fits
+from astropy.table import Table
+from astropy.wcs import WCS
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py"))
+
+from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_seg3d  # noqa: E402
+from PyAPS import aps_ifu_segment as seg                                # noqa: E402
+from PyAPS import aps_ifu_segment_options as options                    # noqa: E402
+
+FLAGS = dict(sens_corr=True, mask_gaps=True, safe_mask_gaps=True)
+EVERY = ["I%dD%d" % (i, d) for i in range(4) for d in (1, 2, 3)]
+
+
+def version():
+    try:
+        return subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "describe", "--always", "--dirty"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+class Field:
+    """what the options share: the grid, the cube's spectra, the arm images, the PSF"""
+
+    def __init__(self, directory, obid=None):
+        stacks = sorted(glob.glob(os.path.join(directory, "stackcube_*.fit")))
+        if obid is not None:
+            stacks = [f for f in stacks if str(fits.getheader(f).get("OBID")) == str(obid)]
+        found = {str(fits.getheader(f).get("OBID")) for f in stacks}
+        if len(found) != 1:
+            raise SystemExit("%s: expected the cubes of one observation, found OBID %s" % (directory, sorted(found)))
+        self.stacks, self.obid = stacks, found.pop()
+        self.shape, self.header = aps_ifu_collapse.cube_grid(stacks)
+        self.pixscale = float(np.sqrt(abs(np.linalg.det(WCS(self.header).celestial.pixel_scale_matrix)))) * 3600.0
+        self.arms, self.ids = aps_ifu_collapse.load_arms(stacks, **FLAGS)
+        white = self.grid(aps_ifu_collapse.collapse_spectra(self.arms).image)
+        self.footprint = np.isfinite(white)
+        self.outline = seg.field_outline(self.footprint)
+        fwhm = aps_ifu_seg3d.estimate_psf_fwhm_pix(np.nan_to_num(white))
+        fwhm = fwhm[0] if isinstance(fwhm, tuple) else fwhm
+        psf = float(fwhm) * self.pixscale if fwhm and np.isfinite(fwhm) else seg.PSF_MIN_ARCSEC
+        self.psf_pix = float(np.clip(psf, seg.PSF_MIN_ARCSEC, seg.PSF_MAX_ARCSEC)) / self.pixscale
+        self.views = [(None, 0), (None, 1)]
+        images, _nulls, _variances, _sigmas, _slit = self.channels(self.views, nulls=False)
+        self.parts = [seg.arm_snr(i, self.psf_pix, self.outline) for i in images]
+
+    def grid(self, values):
+        return aps_ifu_collapse.to_grid(values, self.ids, self.shape)
+
+    def channels(self, views, nulls=True):
+        """(images, difference images, variances, sky errors, slit info) of the views of the cube"""
+        corrections, sigmas, slit = seg.slit_correction(self.stacks, self.header, self.shape, views=views, **FLAGS)
+        images, variances = [], []
+        for view, correction in zip(views, corrections):
+            value = aps_ifu_collapse.collapse_view(self.arms, view)
+            image = self.grid(value.image)
+            have = np.isfinite(image)
+            image = np.where(have, image + correction, np.nan)
+            clean, _blank = aps_ifu_seg3d.prepare_white(image)
+            sky, _rms, _info = aps_ifu_seg3d.robust_background(clean, ~have, bw=64, bh=64)
+            images.append(np.where(have, clean - sky.back(), np.nan))
+            variances.append(np.where(have, self.grid(value.error) ** 2, np.nan))
+        differences = seg.noise_images(self.stacks, images, self.header, None, self.pixscale, views=views,
+                                       **FLAGS) if nulls else [[] for _ in views]
+        return images, differences, variances, sigmas, slit
+
+    def eta(self):
+        ys, xs = np.nonzero(self.footprint)
+        return aps_cube_corrections.eta_by_size(str(self.stacks[0]), 1 + ys * self.shape[1] + xs)
+
+    def image_option(self, name):
+        """(Channels, slit info) of I0 to I3"""
+        if name in ("I0", "I1"):
+            views, how = [(None, None)], "one"
+        elif name == "I2":
+            views, how = [(s, None) for s in options.SPECTRA], "max"
+        else:
+            ranges = [(float(w[0]), float(w[-1])) for w, _f, _i in self.arms]
+            views, how = [(s, None) for s in options.bands(ranges)], "chi"
+        images, nulls, variances, sigmas, slit = self.channels(views)
+        if not all(nulls):
+            nulls = [[] for _ in views]
+        eta = None if any(nulls) else self.eta()
+        channels = options.Channels(self.outline, seg.NOISE_WINDOW_PSF * self.psf_pix, images, nulls, variances,
+                                    how=how, plain=name == "I0", eta=eta, sigma_sky=float(np.mean(sigmas)))
+        return channels, slit
+
+
+def write(field, out, patches, snr, info):
+    out.mkdir(parents=True, exist_ok=True)
+    kept, found, _map = seg.areas(patches, field.footprint, field.outline, field.psf_pix)
+    wcs = WCS(field.header).celestial
+    frame = str(field.header.get("RADESYS", "ICRS")).strip().lower()
+    rows = []
+    parents, children = np.zeros(field.shape, np.int32), np.zeros(field.shape, np.int32)
+    for k, (patch, area) in enumerate(zip(kept, found)):
+        ra, dec = wcs.all_pix2world(patch["x"], patch["y"], 0)
+        place = SkyCoord(float(ra) * u.deg, float(dec) * u.deg, frame=frame).icrs
+        a, b, angle = seg.moments_ellipse(area["region"], patch["x"], patch["y"], field.pixscale)
+        parent = area["parent"] + 1
+        (children if parent else parents)[area["region"]] = k + 1
+        rows.append((k + 1, place.ra.deg, place.dec.deg, a / 3600.0, b / 3600.0, angle, "T", parent,
+                     float(np.max(snr[area["region"]])), int(area["blend"]) + 2 * int(area["truncated"]), area["rule"],
+                     int(area["region"].sum()), np.flatnonzero(area["region"]).astype(np.int32)))
+    names = ("id", "RA_icrs", "DEC_icrs", "A_world", "B_world", "angle", "type", "parent_id", "snr", "flags", "rule",
+             "NPIX", "SPAXELS")
+    columns = list(zip(*rows)) if rows else [[] for _ in names]
+    formats = ("K", "D", "D", "D", "D", "D", "1A", "K", "E", "K", "8A", "K", "PJ()")
+    cards = []
+    for name, form, values in zip(names, formats, columns):
+        if form == "PJ()":
+            array = np.empty(len(values), dtype=object)
+            array[:] = list(values)
+        else:
+            array = np.array(values, dtype="U8" if "A" in form else None)
+        cards.append(fits.Column(name=name, format=form, array=array))
+    fits.BinTableHDU.from_columns(cards, name="PATCHES").writeto(out / "patches.fits", overwrite=True)
+    for filename, image in (("segments.fits", parents), ("children.fits", children),
+                            ("noise.fits", snr.astype(np.float32))):
+        fits.writeto(out / filename, image, field.header, overwrite=True)
+    info.update(n_patches=len(rows), n_children=int(sum(r[7] > 0 for r in rows)),
+                n_blend=int(sum(r[9] & 1 for r in rows)), n_truncated=int(sum(bool(r[9] & 2) for r in rows)),
+                nx=field.shape[1], ny=field.shape[0])
+    (out / "run.json").write_text(json.dumps(info, indent=1, sort_keys=True))
+    return Table(rows=[r[:-1] for r in rows], names=names[:-1]) if rows else None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("field_dir")
+    parser.add_argument("option")
+    parser.add_argument("out_dir")
+    parser.add_argument("--obid")
+    args = parser.parse_args()
+    wanted = EVERY if args.option == "all" else args.option.split(",")
+    unknown = [o for o in wanted if o not in EVERY]
+    if unknown:
+        parser.error("unknown option %s; use %s or all" % (unknown, " ".join(EVERY)))
+
+    start = time.time()
+    field = Field(args.field_dir, args.obid)
+    built, first = {}, {}
+
+    def image(name):
+        if name not in built:
+            built[name] = field.image_option(name)
+        return built[name]
+
+    def detection(name, how):
+        if (name, how) not in first:
+            first[(name, how)] = options.detect(how, image(name)[0], field.psf_pix, field.parts)
+        return first[(name, how)]
+
+    for option in wanted:
+        began = time.time()
+        name, how = option[:2], option[2:]
+        channels, slit = image(name)
+        patches, snr, thresholds = detection(name, how)
+        if name == "I3":
+            reference, snr_first, _t = detection("I1", how)
+            patches = options.area_from_first(patches, reference, snr_first)
+            snr = snr_first
+        info = dict(option=option, obid=field.obid, cubes=[os.path.basename(f) for f in field.stacks],
+                    thresholds={k: round(v, 2) for k, v in thresholds.items()},
+                    psf_arcsec=field.psf_pix * field.pixscale, sigma_sky=channels.sigma_sky,
+                    noise_images=len(channels.nulls[0]), arms=len(field.parts), code=version(),
+                    slit=[{k: v for k, v in i.items()} for i in slit],
+                    casuvers=str(fits.getheader(field.stacks[0]).get("CASUVERS", "")))
+        out = Path(args.out_dir) if len(wanted) == 1 else Path(args.out_dir) / option
+        write(field, out, [dict(p) for p in patches], snr, info)
+        print("BENCH %s obid %s: %d patches (%d inside another, %d possible blends), thresholds %s, %.0f s (%.0f s since "
+              "start)" % (option, field.obid, info["n_patches"], info["n_children"], info["n_blend"],
+                          info["thresholds"], time.time() - began, time.time() - start), flush=True)
+
+
+if __name__ == "__main__":
+    main()
