@@ -39,3 +39,83 @@ def test_an_observation_with_two_different_position_columns_is_flagged(tmp_path,
     worst, flagged = seg.offset_flag([[good], [bad]])
     assert worst == pytest.approx(3.0 * np.sqrt(2), abs=1e-2) and flagged and "report it to CPS" in capsys.readouterr().out
 
+
+def bundles_on_the_slit(pattern, noise=0.002, seed=0, lit=None):
+    """8 sky bundles of 7 fibres at scattered slit places, with a residual that follows the slit"""
+    rng = np.random.default_rng(seed)
+    place = rng.permutation(np.arange(1, 601))[:56].astype(float)
+    bundle = np.repeat(np.arange(8), 7)
+    value = pattern(place) + rng.normal(0.0, noise, place.size)
+    if lit is not None:
+        value[bundle == lit] += 0.2
+    return place, value, bundle
+
+
+def wave(place):
+    return 0.03 * np.sin(np.asarray(place) / 90.0) - 0.01
+
+
+def test_a_residual_that_follows_the_slit_is_corrected():
+    fit = seg.SlitFit(*bundles_on_the_slit(wave))
+    at = np.arange(20.0, 580.0)
+    assert fit.apply and not fit.lit and fit.gain > 3 * fit.gain_error
+    assert np.sqrt(np.mean((fit.predict(at) - wave(at)) ** 2)) < 0.006
+    assert fit.sigma < 0.008
+
+
+def test_the_gate_refuses_noise_and_bundles_with_light_are_left_out():
+    refused = [not seg.SlitFit(*bundles_on_the_slit(lambda p: 0.0 * p, seed=s)).apply for s in range(20)]
+    assert sum(refused) >= 17
+    fit = seg.SlitFit(*bundles_on_the_slit(wave, lit=3))
+    assert fit.lit == [3] and fit.apply
+    at = np.arange(20.0, 580.0)
+    assert np.sqrt(np.mean((fit.predict(at) - wave(at)) ** 2)) < 0.007
+    assert not seg.SlitFit([1.0, 2.0], [0.1, 0.1], [0, 1]).apply
+
+
+def test_sky_fibres_are_grouped_into_their_bundles():
+    ra = 10.0 + np.array([0, 3, 6, 100, 103, 200]) / 3600.0
+    assert list(seg.sky_bundles(ra, np.zeros(6))) == [0, 0, 0, 1, 1, 2]
+
+
+def test_the_residual_is_a_share_of_the_subtracted_sky():
+    sky = np.linspace(50.0, 60.0, 100)
+    share = np.array([0.02, -0.03, 0.0])
+    data = share[:, None] * sky
+    out = seg.sky_residual(data, data + sky, np.ones_like(data))
+    assert np.allclose(out, share, atol=2e-3)
+
+
+def test_the_correction_takes_the_share_of_the_sky_off_the_blue_arm(tmp_path, monkeypatch):
+    from PyAPS import aps_ifu_collapse, aps_ifu_noise
+
+    path, ra, dec, table = single_file(tmp_path / "single_1.fit")
+    fits.setval(path, "CAMERA", value="WEAVEBLUE")
+    n = ra.size
+    blue = (np.linspace(4000.0, 5000.0, 50), np.ones((n, 50), np.float32), np.ones((n, 50), np.float32))
+    red = (np.linspace(6000.0, 7000.0, 50), np.ones((n, 50), np.float32), np.ones((n, 50), np.float32))
+    sky = np.full((n, 50), 100.0, np.float32)
+    targets = (table["TARGRA"].copy(), table["TARGDEC"].copy(), table["TARGUSE"].copy())
+
+    def load_arms(files, fibres=False, skysub=True, **flags):
+        arms = [blue if skysub else (blue[0], blue[1] + sky, blue[2]), red]
+        return arms, np.arange(n), targets
+
+    class Fit:
+        apply, width, gain, gain_error, lit, sigma = True, 30.0, 0.01, 0.001, [], 0.002
+
+        def predict(self, place):
+            return np.full(np.shape(place), 0.02)
+
+    monkeypatch.setattr(aps_ifu_collapse, "load_arms", load_arms)
+    monkeypatch.setattr(seg, "slit_fit", lambda p: Fit())
+    r, d, delta, info = seg.exposure_correction([path])
+    assert delta.size == n - 4 and np.allclose(r, ra[: n - 4])
+    assert np.allclose(delta, -1.0, atol=1e-5)          # 2% of 100 off the blue arm, half of the white value
+    assert info["sigma"] == pytest.approx(0.002 * 50.0, rel=1e-4) and not info["pooled"]
+    monkeypatch.setattr(aps_ifu_noise, "exposure_groups", lambda files: [[path], ["missing.fit"]])
+    monkeypatch.setattr(aps_ifu_noise, "grid_fibres", lambda r, d, v, header, shape: np.where(
+        np.arange(shape[0] * shape[1]).reshape(shape) < 4, v.mean(), np.nan))
+    correction, sigma, infos = seg.slit_correction(["stackcube_1.fit"], None, (4, 5))
+    assert np.allclose(correction.ravel()[:4], -1.0, atol=1e-5) and np.all(correction.ravel()[4:] == 0)
+    assert len(infos) == 1 and sigma == pytest.approx(0.1, rel=1e-4)

@@ -135,7 +135,7 @@ def to_grid(values: np.ndarray, aps_ids: np.ndarray, shape: tuple[int, int], fil
 
 
 def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, tellurics=False,
-              vacuum=False, arms_ratio=None, crr=False, fibres=False):
+              vacuum=False, arms_ratio=None, crr=False, fibres=False, skysub=True):
     """(arms, aps_ids) through aps_utils.APSOB: full wavelength range of every file, sky
     subtracted, arms kept apart and their inverse variances not rescaled against each other.
 
@@ -143,12 +143,14 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
     (aps_cube_corrections), and the factor it applied (or the APSFSCAL card of a file written by APS) is
     divided out again. The surface-brightness level, the depth and the single exposures are in that unit.
 
+    skysub=False gives the calibrated spectra before the sky subtraction of L1.
+
     With fibres=True (single-exposure files) also (ra, dec, targuse) of each spectrum, as APSOB read them.
     The APS id is not the fibre number there, so positions must not be looked up by id."""
     from PyAPS.aps_utils import APSOB
 
     targs = APSOB(list(infiles), sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
-                  tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio, crr=crr, skysub=True,
+                  tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio, crr=crr, skysub=skysub,
                   join_arms=False, normalize_ivar=False, collapse=False)
     targets = targs.data()
     if not targets:

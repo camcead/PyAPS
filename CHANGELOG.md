@@ -9,6 +9,13 @@ All notable changes to PyAPS are documented here. The format follows
 ### Added (IFU seg2d: patch areas from a gap-aware detection, being built, off by default, 2026-12-28)
 - Step 1: fibres are placed on the cube by FIBRERA/FIBREDEC, the columns CPS builds the cube from, and an observation
   where TARGRA/TARGDEC differ from them by more than 1.3 arcsec is flagged.
+- Step 2, slit residual of the white image (blue arm). Per exposure, the sky-subtracted continuum of the sky fibres
+  in per cent of the subtracted sky, smoothed along the slit, with the width chosen by leaving one sky bundle out and
+  bundles with light clipped. It is applied only if it predicts the left-out bundles better than no correction by more
+  than the jackknife uncertainty of that gain (paired mean square per bundle). The error left is returned as the sky
+  error; an exposure the gate refuses gets the pooled value of 1.1 per cent. `load_arms` takes `skysub=False`.
+  On 8 development observations (23 blue exposures) the gate applied it to 13 and lowered the object-block rms in all
+  13; on the red arm it is not used.
 
 ### Added (IFU seg2d: patch areas grown from the data, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 
