@@ -6,6 +6,21 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU seg3d: low resolution lists candidates and makes no patches, 2026-12-28; doc/aps_ifu_prepare.md)
+- `seg3d_merge` is now "False" in the LIFU low-resolution settings (LR11, LR21, LR41), as it already was for high resolution and mIFU. On repeat visits the line-only patches at low resolution were found again only about half the time, and above S/N 15 the sign-flipped cube has as many peaks as the real one. The candidate table is unchanged. A real source seen only in lines gets no patch until this is solved; `seg3d_merge: "True"` turns it on.
+
+### Fixed (IFU seg3d: merge into a patch table read from disk, 2026-12-28)
+
+- `merge_into_patch_table` now recognises the mask and whole-field rows when the `type` column holds bytes (a table
+  read back from FITS). Before, the whole-field row rejected every candidate as a duplicate. The pipeline builds the
+  table in memory and was not affected.
+
+### Fixed (IFU seg3d: the purity checks skipped the single-exposure test, 2026-12-28)
+
+- The exposure test now applies to candidates and sign-flipped detections alike before the single purity, the group
+  purity and the loudest flipped event. Before, the single purity and the loudest event used it for neither sign, and
+  the group purity for the candidates only.
+
 ### Fixed (IFU seg3d: the whole-arm range of the field settings did not apply, 2026-12-28)
 - The runner read `"seg3d_lmin": "None"` / `"seg3d_lmax": "None"` of the `IFU_params` JSON as not set and took the numbers of the site `script_params.yaml` (3700 and 9390 A on some). An explicit `"None"` now searches the whole arm; a number or a missing key is read as before. Where the YAML clipped, low-resolution candidate lists can change. Tests: `tests/test_ifu_seg3d_range.py`.
 
