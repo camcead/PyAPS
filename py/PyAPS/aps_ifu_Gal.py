@@ -26,7 +26,7 @@ from astropy.io import fits
 from astropy.table import Table
 from astropy_healpix import HEALPix
 
-from PyAPS import aps_constants
+from PyAPS import aps_constants, aps_cube_corrections
 from PyAPS.aps_ifu_utils import (
     exclusive_apertures,
     adaptive_min_snr,
@@ -193,7 +193,7 @@ def ifu_Gal_prepare(
     # the spaxels of the patch from the patch map, when the preparation step wrote one, instead of the ellipse
     aps_ids, area = aps_ifu_patchmap.select(region, aps_ids, area)
     aps_ids_in_class, _, _, _, _ = gen_targlist(
-        infiles[0], "IFU",
+        aps_cube_corrections.reference_cube(infiles), "IFU",
         aps_ids=aps_ids, targsrvy=targsrvy, targclass=targclass,
         mask_aps_ids=mask_aps_ids, area=area, mask_areas=mask_areas,
         la_out=False, exclusive=exclusive,

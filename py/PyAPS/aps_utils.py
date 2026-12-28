@@ -3881,6 +3881,23 @@ class APSOB:
             exclusive=exclusive,
             aps_id_sum=self._aps_id_sum,
         )
+        # The arm cubes of an observation can differ in size. The ids are those of the first (bluest) cube; for another
+        # one they are translated by sky position, and only the spaxels that every cube has are kept.
+        self._grid_ids = {}
+        if self._mode in aps_cube_corrections.CUBE_MODES and len(self._infiles) > 1:
+            ids = np.asarray(self._aps_ids, np.int64)
+            own = ids - self._aps_id_sum
+            keep = np.ones(ids.size, bool)
+            there = {}
+            for name in self._infiles[1:]:
+                there[name] = aps_cube_corrections.grid_ids(self._infiles[0], name, own, self._mode)
+                keep &= there[name] > 0
+            if not keep.all():
+                print(f"[APSOB] {int((~keep).sum())} spaxels are not in every arm cube and are left out")
+                self._aps_ids = self._aps_ids[keep]
+            for name, other in there.items():
+                if not np.array_equal(other[keep], own[keep]):
+                    self._grid_ids[name] = other[keep] + self._aps_id_sum
         self._targetlist = list()
 
         ## Create a list of x and y origins (in deg), useful for IFU mode
@@ -4185,8 +4202,13 @@ class APSOB:
             # inverse variances says (aps_cube_corrections). Fibre spectra (MOS) are independent.
             collapse_eta = [1.0] * len(self._setups)
             if self._mode in aps_cube_corrections.CUBE_MODES:
+                set_ids = [t.aps_id for t in self._targetlist]
+                other_ids = {}                  # the same spaxels in a cube that numbers them differently
+                for name, ids in self._grid_ids.items():
+                    there = dict(zip(np.asarray(self._aps_ids).tolist(), ids.tolist()))
+                    other_ids[name] = [there[int(i)] for i in set_ids]
                 collapse_eta, eta_method = aps_cube_corrections.collapse_error_factors(
-                    self._infiles, [t.aps_id for t in self._targetlist], len(self._setups))
+                    self._infiles, set_ids, len(self._setups), ids_of=other_ids)
                 print("Collapsed spectrum of %d spaxels: shared-fibre factor on the errors %s (%s)"
                       % (len(self._targetlist), ", ".join("%.2f" % e for e in collapse_eta), eta_method))
 
@@ -4885,10 +4907,11 @@ class APSOB:
         print(f"Analysing {infname} file at fibre/spaxel level")
 
         # Load file info
+        arm_ids = self._grid_ids.get(infname)       # a cube numbered differently from the first one
         aps_id_infc, id_infc, info_infc, la, wcs_infc = gen_targlist(
             infname,
             mode,
-            aps_ids=self._aps_ids,
+            aps_ids=self._aps_ids if arm_ids is None else arm_ids,
             targsrvy=None,
             targclass=None,
             mask_aps_ids=None,
@@ -5272,6 +5295,17 @@ class APSOB:
         # ========================================================================
         time2 = time.time()
         print(f"[ARM {infc}] Completed in {time2-time1:.2f}s ({n_spaxels/(time2-time1):.0f} spaxels/s)")
+
+        if arm_ids is not None:     # from here on the spaxels of this arm carry the ids of the first cube
+            rows = [id_infc[int(a)] for a in arm_ids]
+            names = np.asarray(self._aps_ids, np.int64)
+            if fwhm_interp_dict:
+                renamed = {int(info_infc["NSPEC"][r]): int(n) for r, n in zip(rows, names)}
+                fwhm_interp_dict = {renamed.get(k, k): v for k, v in fwhm_interp_dict.items()}
+            for key in ("APS_ID", "NSPEC"):
+                info_infc[key] = np.array(info_infc[key])
+                info_infc[key][rows] = names
+            id_infc = {int(n): r for n, r in zip(names, rows)}
 
         return {
             'infc': infc,

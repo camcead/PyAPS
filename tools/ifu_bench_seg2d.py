@@ -153,7 +153,8 @@ class Field:
 
     def eta(self):
         ys, xs = np.nonzero(self.footprint)
-        return aps_cube_corrections.eta_by_size(str(self.stacks[0]), 1 + ys * self.shape[1] + xs)
+        return aps_cube_corrections.eta_by_size(str(aps_cube_corrections.reference_cube(self.stacks)),
+                                                1 + ys * self.shape[1] + xs)
 
     def stars(self):
         """(mask, list) of the foreground stars of --stars inside the field"""

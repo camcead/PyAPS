@@ -6,6 +6,15 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU: arm cubes of one observation that differ in size, 2026-12-28)
+
+- CPS can write the two arm cubes of one observation with different widths or heights (same pixel scale). APS ids are
+  row and column numbers of a cube, so APSOB took another place in the second arm, or stopped with `KeyError`; the
+  white image refused the pair. The ids are now those of the bluest cube (`aps_cube_corrections.reference_cube`),
+  APSOB translates them for the other arm by sky position and leaves out the spaxels one arm does not have, and the
+  preparation, ExGal and Gal read the grid from the same cube. Cubes of equal size are read as before. Arms a part
+  of a pixel apart (up to half) are paired pixel by pixel as before, with a warning.
+
 ### Fixed (IFU: fibres are placed on the cube by the pair of position columns the cube was built with, 2026-12-28)
 - A single exposure has TARGRA/TARGDEC and FIBRERA/FIBREDEC. APS placed fibres on cubes (spaxel-weighted LSF, noise
   images, L1 preview) by TARGRA/TARGDEC, while the cube is built from FIBRERA/FIBREDEC, and on some observations the

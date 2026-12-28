@@ -762,7 +762,8 @@ def field_noise(infiles, image, header, outline, psf_pix, pixscale, maps_file, *
 
     error = fits.getdata(maps_file, "ERROR").astype(float)
     ys, xs = np.nonzero(np.isfinite(image))
-    eta = aps_cube_corrections.eta_by_size(str(infiles[0]), 1 + ys * image.shape[1] + xs)
+    eta = aps_cube_corrections.eta_by_size(str(aps_cube_corrections.reference_cube(infiles)),
+                                           1 + ys * image.shape[1] + xs)
     return NoiseMap(outline, window, variance=np.where(np.isfinite(image), error ** 2, np.nan), eta=eta)
 
 

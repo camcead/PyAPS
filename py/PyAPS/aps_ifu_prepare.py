@@ -743,13 +743,15 @@ class ifu_seg2d ():
                 self.create_white_image(extnum=0)
             except:
                 print('Something goes wrong with the PS1. Try2: Using WEAVE collapsed data, instead...')
-                self.collapse_fits = deepcopy(infiles)
+                reference = aps_cube_corrections.reference_cube(infiles)     # its grid numbers the spaxels
+                self.collapse_fits = [reference] + [f for f in deepcopy(infiles) if f != reference]
                 self.create_white_image(extnum=self.__collapse_extnum)
 
 
         elif (white_src).upper().replace(" ", "") in ['WEAVE']:
             print('Using WEAVE (collapsed) to create white-light image')
-            self.collapse_fits = deepcopy(infiles)
+            reference = aps_cube_corrections.reference_cube(infiles)     # its grid numbers the spaxels
+            self.collapse_fits = [reference] + [f for f in deepcopy(infiles) if f != reference]
             self.create_white_image(extnum=self.__collapse_extnum)
 
 
@@ -759,7 +761,8 @@ class ifu_seg2d ():
         if self.gaia_mode == 'catalog' or self.field_target == 'galaxy':
             header = fits.getheader(self.whiteimage)
             self.field_rules = aps_ifu_gaia.FieldRules(
-                infiles[0], WCS(header), (header['NAXIS2'], header['NAXIS1']), self.outpath, self.headname,
+                aps_cube_corrections.reference_cube(infiles), WCS(header), (header['NAXIS2'], header['NAXIS1']),
+                self.outpath, self.headname,
                 use_gaia=self.gaia_mode == 'catalog', field_target=self.field_target,
                 galaxy_table=galaxy_table, chi2_margin=star_chi2_margin)
 
@@ -818,7 +821,8 @@ class ifu_seg2d ():
 
     def wcs_info(self, frame = 'fk5'):
         wcs_param={}
-        icrs_wcs = WCS(aps_cube_corrections.file_header(self.infiles[0], self.__collapse_extnum))
+        icrs_wcs = WCS(aps_cube_corrections.file_header(aps_cube_corrections.reference_cube(self.infiles),
+                                                        self.__collapse_extnum))
 
         # We only accept ICRS frame.
         assert icrs_wcs.wcs.radesys.lower().replace(" ", "") == 'icrs'
@@ -1246,7 +1250,7 @@ class ifu_seg2d ():
         extraction are then used)."""
         self.segment_areas = []
         try:
-            cube = fits.getheader(str(self.infiles[0]), 1)
+            cube = fits.getheader(str(aps_cube_corrections.reference_cube(self.infiles)), 1)
             image = np.array(extc_data, dtype=float)
             if image.shape != (cube['NAXIS2'], cube['NAXIS1']):
                 raise RuntimeError("the white image is not on the grid of the cube")
@@ -1546,7 +1550,7 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     """
     _COLLAPSE_EXT = 6
 
-    wcs   = WCS(aps_cube_corrections.file_header(infiles[0], _COLLAPSE_EXT))
+    wcs   = WCS(aps_cube_corrections.file_header(aps_cube_corrections.reference_cube(infiles), _COLLAPSE_EXT))
 
     assert wcs.wcs.radesys.lower().strip() == 'icrs', \
         "Expected ICRS coordinate system in collapsed extension WCS"
@@ -1599,7 +1603,7 @@ def _patch_map(wanted, infiles, outpath, headname, patch_file, mod_patch_file, a
     cannot be written is reported and removed: the stages then use the ellipses of the table."""
     if wanted:
         try:
-            aps_ifu_patchmap.write_for_tables(infiles[0], outpath, headname, mod_patch_file, [patch_file], areas)
+            aps_ifu_patchmap.write_for_tables(aps_cube_corrections.reference_cube(infiles), outpath, headname, mod_patch_file, [patch_file], areas)
             return
         except Exception as err:
             print("WARNING: patch map not written: %s: %s" % (type(err).__name__, err))

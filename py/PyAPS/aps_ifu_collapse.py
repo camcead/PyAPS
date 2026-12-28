@@ -225,21 +225,18 @@ def footprint_fill(image: np.ndarray) -> float:
 
 
 def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:
-    """((ny, nx), celestial header) of the cube; the arms must share one spatial grid. The position is the one
-    APSOB gives the spaxels (aps_cube_corrections.file_header); APSWCSFX is kept in the header returned."""
-    headers = [aps_cube_corrections.file_header(f, _CPS_COLLAPSE_EXT) for f in infiles]
-    shape = (headers[0]["NAXIS2"], headers[0]["NAXIS1"])
-    ref = WCS(headers[0]).celestial
-    corners = ref.calc_footprint(axes=(shape[1], shape[0]))
-    for f, h in zip(infiles[1:], headers[1:]):
-        other = WCS(h).celestial
-        if (h["NAXIS2"], h["NAXIS1"]) != shape or np.abs(
-                other.calc_footprint(axes=(shape[1], shape[0])) - corners).max() > 0.1 / 3600.0:
-            raise ValueError(f"{f} and {infiles[0]} are not on the same spatial grid")
-    out = ref.to_header()
-    if headers[0].get("APSWCSFX"):          # to_header drops it; without it the grid would be moved again
+    """((ny, nx), celestial header) of the cube whose grid numbers the spaxels (aps_cube_corrections.reference_cube);
+    the other arms must lie on the same pixel lattice and may differ in extent. The position is the one APSOB gives
+    the spaxels (aps_cube_corrections.file_header); APSWCSFX is kept in the header returned."""
+    reference = aps_cube_corrections.reference_cube(infiles)
+    for f in infiles:
+        if f != reference:
+            aps_cube_corrections.grid_shift(reference, f)
+    header = aps_cube_corrections.file_header(reference, _CPS_COLLAPSE_EXT)
+    out = WCS(header).celestial.to_header()
+    if header.get("APSWCSFX"):          # to_header drops it; without it the grid would be moved again
         out["APSWCSFX"] = (True, "CRPIX moved by APS for the CPS light offset")
-    return shape, out
+    return (header["NAXIS2"], header["NAXIS1"]), out
 
 
 def write_white(white: WhiteImage, aps_ids, shape, header: fits.Header, outfile, maps_file,
