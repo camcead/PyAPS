@@ -6,6 +6,12 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU patch redshifts: keep the better archetype answer, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+
+- `--class_keep_archetype` (IFU setting `class_keep_archetype`): the APS fallback after the archetype fit does not
+  replace the archetype answer when its chi2 is below that of the replacement. Off: nothing changes. The MOS path does
+  not pass the switch. Not yet evaluated on held-back data.
+
 ### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 
 - `--patch_map` (IFU setting `patch_map`): the preparation step writes `<head>_patchmap.fits` with the spaxels of

@@ -1143,7 +1143,7 @@ def _ensure_srvy_class_represented(zbest_table, zfitall_cp,
 def _apply_archetype_fallback(zfitall, scandata, apsmeta,
                                degradation_threshold=1.5,
                                targeting_ratio_relax=3.0,
-                               comm=None):
+                               comm=None, keep_better_archetype=False):
     """
     Detect targets where archetype fine fitting gave a different or
     degraded result compared to the coarse PCA scan, and fall back
@@ -1631,6 +1631,12 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
         # ----------------------------------------------------------------
         # Apply fallback
         # ----------------------------------------------------------------
+        if (keep_better_archetype and fallback_idx is not None and fallback_idx > 0
+                and arch_chi2 < float(targ_rows['CHI2'][fallback_idx])):
+            print(f"  APS_ID={aps_id_int}: archetype answer kept, chi2 {arch_chi2:.0f} below "
+                  f"the replacement's {float(targ_rows['CHI2'][fallback_idx]):.0f}")
+            continue
+
         if fallback_idx is not None and fallback_idx > 0:
 
             fallback_row   = targ_rows[fallback_idx]
@@ -1771,7 +1777,7 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
 
 ##########################################################
 def gen_zbest_single(zfitall, scandata, apsmeta,
-                     srvyconf=None, comm=None):
+                     srvyconf=None, comm=None, keep_archetype=False):
 
     start = elapsed(None, "", comm=comm)
 
@@ -1781,7 +1787,7 @@ def gen_zbest_single(zfitall, scandata, apsmeta,
     print("\n  [Step 1] Archetype fallback check...")
     zfitall, n_fallback = _apply_archetype_fallback(
         zfitall, scandata, apsmeta,
-        degradation_threshold=1.5)
+        degradation_threshold=1.5, keep_better_archetype=keep_archetype)
 
     # ----------------------------------------------------------------
     # STEP 2: Select best rank (ZNUM=0 after fallback)
@@ -1906,7 +1912,7 @@ def gen_zbest_single(zfitall, scandata, apsmeta,
 ##########################################################
 def gen_zbest_multiple(zfitall, scandata, apsmeta,
                         srvyconf=None, ntop=3,
-                        add_extra=True, comm=None):
+                        add_extra=True, comm=None, keep_archetype=False):
 
     start = elapsed(None, "", comm=comm)
 
@@ -1916,7 +1922,7 @@ def gen_zbest_multiple(zfitall, scandata, apsmeta,
     print("\n  [Step 1] Archetype fallback check...")
     zfitall, n_fallback = _apply_archetype_fallback(
         zfitall, scandata, apsmeta,
-        degradation_threshold=1.5)
+        degradation_threshold=1.5, keep_better_archetype=keep_archetype)
 
     # ----------------------------------------------------------------
     # STEP 2: ntop stacking
@@ -2541,7 +2547,7 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     comm_rank=0, comm_size=1, nminima=3, archetypes=None, cache_Rcsr= False, priors=None, chi2_scan=None, figdir=None,
     debug=False, return_outputs=False, collapse = False, collapse_fname=None, match_table=None, gpu=False, max_gpuprocs = None, catdir=None, caldir=None, configdir=None, prior_sigma=0.01, n_nearest=3,skysub_mask_residuals=True,
     spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
-    star_z_prior_sigma=None, rr_solver=None, raise_errors=False):
+    star_z_prior_sigma=None, rr_solver=None, raise_errors=False, keep_archetype=False):
 
     """
     Function description:
@@ -3175,11 +3181,11 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
                 rr_write_fits(zall_fname, zfitall, dtemplates, darchetypes=darchetypes, match_table=match_table)
 
             if ntop == 1:
-                zbest = gen_zbest_single(zfitall, scandata, apsmeta, srvyconf=srvyconf)
+                zbest = gen_zbest_single(zfitall, scandata, apsmeta, srvyconf=srvyconf, keep_archetype=keep_archetype)
                 if zbest_fname is not None:
                     rr_write_fits(zbest_fname, zbest, dtemplates, darchetypes=darchetypes, match_table=match_table)
             else:
-                zbest = gen_zbest_multiple(zfitall, scandata, apsmeta, ntop=ntop, add_extra=True, srvyconf=srvyconf)
+                zbest = gen_zbest_multiple(zfitall, scandata, apsmeta, ntop=ntop, add_extra=True, srvyconf=srvyconf, keep_archetype=keep_archetype)
                 if zbest_fname is not None:
                     rr_write_fits(zbest_fname, zbest, dtemplates, darchetypes=darchetypes, match_table=match_table)
 

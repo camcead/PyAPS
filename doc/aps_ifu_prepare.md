@@ -325,6 +325,7 @@ instead of `"None"`.
 | `--class_templates` | str | — | Path to Redrock PCA template directory. |
 | `--class_templates_ARC` | str | — | Path to Redrock archetype template directory. Used for the fine-fitting fallback after PCA classification. |
 | `--class_z_rad` | float | `2.5` | Search radius in arcsec for a catalogue redshift prior. A prior within this radius seeds the Redrock fit. |
+| `--class_keep_archetype` | bool | `False` | Patch redshifts only: the APS fallback (ZWARN bit 19) does not replace an archetype answer whose chi2 is below the replacement's. The trigger bits 16-18 are still set. |
 | `--class_ntop` | int | `3` | Number of top Redrock solutions to store per source. |
 
 ### Spectral processing flags
