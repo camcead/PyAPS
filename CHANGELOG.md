@@ -6,6 +6,12 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU seg3d: merge into a patch table read from disk, 2026-12-28)
+
+- `merge_into_patch_table` now recognises the mask and whole-field rows when the `type` column holds bytes (a table
+  read back from FITS). Before, the whole-field row rejected every candidate as a duplicate. The pipeline builds the
+  table in memory and was not affected.
+
 ### Fixed (IFU seg3d: the purity checks skipped the single-exposure test, 2026-12-28)
 
 - The exposure test now applies to candidates and sign-flipped detections alike before the single purity, the group

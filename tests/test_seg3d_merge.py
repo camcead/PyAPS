@@ -117,6 +117,19 @@ def test_the_whole_field_row_does_not_reject_a_source_at_the_centre():
     assert n_new == 1 and n_dup == 0
 
 
+def test_the_whole_field_row_is_recognised_in_a_table_read_from_fits(tmp_path):
+    from astropy.table import Table
+    patches = _patch_table()
+    _row(patches, 2, 150.0, 30.0, 100.0, 90.0, 0.0, "C")
+    patches[["id", "RA_icrs", "DEC_icrs", "A_world", "B_world", "angle", "flag", "type"]].write(tmp_path / "p.fits")
+    read = Table.read(tmp_path / "p.fits")
+    assert read["type"].dtype.kind == "S"                    # bytes: the case this test is about
+    for name in ("Z", "ZERR", "ZWARN", "CLASS"):
+        read[name] = patches[name]
+    _, n_new, n_dup, _ = sg.merge_into_patch_table(read, _candidates([0.0], [30.0]), min_snr=15.0, class_ntop=3)
+    assert n_new == 1 and n_dup == 0
+
+
 def test_a_detection_inside_a_patch_ellipse_is_the_same_object():
     # a 30 x 6 arcsec ellipse, long axis along RA (angle 0): offsets in Dec of 2 (inside) and 8 arcsec (outside)
     patches = _patch_table()

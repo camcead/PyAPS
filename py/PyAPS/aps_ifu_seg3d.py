@@ -2024,7 +2024,8 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
         return patch_table, 0, 0, empty_ids
 
     # "M" rows are masks; the "C" row is the whole-field target, which every source lies inside
-    real_rows = patch_table[~np.isin(patch_table["type"], ["M", "C"])]
+    # .astype(str): a table read back from FITS holds bytes, which np.isin does not match against text
+    real_rows = patch_table[~np.isin(np.asarray(patch_table["type"]).astype(str), ["M", "C"])]
     n_rejected = 0
     if len(real_rows) > 0:
         cand_coord = SkyCoord(ra=np.asarray(candidates["RA_icrs"]) * u.degree,
