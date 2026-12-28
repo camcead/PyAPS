@@ -93,6 +93,34 @@ def test_a_field_filled_by_light_is_one_parent_of_all():
     assert not options.field_filled(white, variance, outline, 30.0, None, 0.5)[0]      # the sky is not known so well
 
 
+def test_a_field_filled_by_small_sources_is_marked_as_crowded():
+    rng = np.random.default_rng(10)
+    stars = [(x, y, 2.6, 60.0) for x in range(20, 170, 22) for y in range(20, 170, 22)]
+    white, _images, outline = scene(rng, (180, 180), stars)
+    noise = seg.NoiseMap(outline, 10.4, variance=np.where(np.isfinite(white), 1.0, np.nan))
+    parts = [seg.arm_snr(white, 5.2, outline)] * 2
+    disk = outline & (np.hypot(*np.indices(outline.shape)[::-1] - np.array([20, 20])[:, None, None]) < 6)
+    own = [options._patch(20.0, 20.0, "compact", disk)]
+    out = options.whole_field(own, white, noise, 5.2, np.zeros(outline.shape, bool), parts)
+    assert out[0]["rule"] == "crowd" and np.array_equal(out[0]["region"], outline)
+    assert len(out) == 2 and out[1]["parent"] == 0 and np.array_equal(out[1]["region"], disk)
+    galaxy, _i, edge = scene(rng, (180, 180), [(90, 90, 70.0, 30.0)])
+    assert options.smooth_share(galaxy, edge, 5.2) > 0.8 > options.CROWDED_SHARE > options.smooth_share(white, outline, 5.2)
+
+
+def test_the_zero_level_moves_only_for_an_image_below_zero():
+    rng = np.random.default_rng(9)
+    outline = np.ones((100, 100), bool)
+    variance = np.ones(outline.shape)
+    noise = rng.normal(0.0, 1.0, outline.shape)
+    assert options.zero_level(noise, variance, outline, 0.1, None)[0] == 0.0
+    assert options.zero_level(noise + 5.0, variance, outline, 0.1, None)[0] == 0.0     # light is never taken off
+    level, median, error = options.zero_level(noise - 4.0, variance, outline, 0.1, None)
+    assert level == median and abs(level + 4.0) < 0.1 and level < -3 * error
+    assert options.zero_level(noise - 4.0, variance, outline, 2.0, None)[0] == 0.0     # the sky is not known so well
+    assert options.zero_level(np.full(outline.shape, np.nan), variance, outline, 0.1, None)[0] == 0.0
+
+
 def test_the_sources_on_a_filled_field_are_judged_against_the_local_light():
     rng = np.random.default_rng(8)
     # a wide galaxy with a bright centre, one source alone on its side, two sources that touch

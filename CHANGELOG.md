@@ -21,6 +21,10 @@ All notable changes to PyAPS are documented here. The format follows
 - `tools/ifu_bench_seg2d.py` runs the seg2d options of the benchmark on one field: four images (today's white, the
   PSF-filtered one, three source spectra, chi of six bands) times three detections (two passes, one pass without
   deblending, three smoothing scales), all under the blend rule. `aps_ifu_segment_options`; the pipeline does not use it.
+- Its `--sky` choices: `today`, `min` (at most the sky fibres' median), `zero` (no level from the image; a level only
+  where the image's median is significantly negative). With `zero`, a field filled by light keeps the whole footprint as
+  one parent patch (`field`, or `crowd` where the light is in small sources), and `--noise` takes the noise from the
+  variance maps, the variance plus the sky-fibre scatter, or the exposure-difference images.
 
 ### Added (IFU seg2d: detected areas, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `--seg2d_region segment` (IFU setting `seg2d_region`; default `ellipse`, today): detection and area of every

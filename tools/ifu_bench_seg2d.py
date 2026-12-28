@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Run seg2d options of the IFU benchmark on one field (development tool; nothing of the pipeline is written).
 
-    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min|zero] [--noise variance|skyfibres] [--stars FILE]
+    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min|zero] [--noise variance|skyfibres|difference] [--stars FILE]
 
 field_dir holds the stackcube_*.fit of one observation (the arms) and the single_*.fit they were made from. An option
 is I0D1 to I3D3 (aps_ifu_segment_options), or "all". With one option the products go to out_dir, with several to
@@ -20,12 +20,16 @@ out_dir/<option>:
 the preparation does; on a field-filling galaxy that is the galaxy's own light. min: the lower of that and the
 median of the sky fibres (light can only raise the image's level; the image is right where the object fibres sit
 below the sky fibres). zero: nothing (the cube is sky subtracted; the slit residual from the sky fibres stays where
-its gate accepts), noise from the variance maps instead of the image, Gaussian thresholds; and a field that the light
-fills (aps_ifu_segment_options.field_filled) gets the whole footprint as parent patch (rule "field").
+its gate accepts; only where the median of the image is then below zero by 3 times its error, which only a sky error can
+make, that median is taken off), noise from the variance maps instead of the image, Gaussian thresholds; and a field that the light
+fills (aps_ifu_segment_options.field_filled) gets the whole footprint as parent patch (rule "field", or "crowd"
+where the light is in small sources rather than one object).
 
 --noise (with --sky zero): variance (default) takes the variance maps alone; skyfibres adds the scatter of the sky
 fibres (of one exposure, over the square root of the number of exposures), which holds what the variance does not:
-the fibre-to-fibre residuals that dominate a white image.
+the fibre-to-fibre residuals that dominate a white image; difference takes the noise from the exposure-difference
+images, as the today and min choices do (the light of a galaxy cancels in them), and falls back to the variance with
+one exposure.
 
 --stars: csv with columns ra, dec (deg, ICRS, at the observing date) of secure foreground stars; a circle of one PSF
 radius around each is left out of the field parent.
@@ -99,15 +103,17 @@ class Field:
         ceilings = self.sky_fibres(views)[0] if self.sky == "min" else [np.inf] * len(views)
         extra = self.sky_fibres(views)[1] if self.sky == "zero" and self.noise_from == "skyfibres" else [0.0] * len(views)
         images, variances, self.levels = [], [], []
-        for view, correction, ceiling, scatter in zip(views, corrections, ceilings, extra):
+        eta = self.eta() if self.sky == "zero" else None
+        for view, correction, sigma, ceiling, scatter in zip(views, corrections, sigmas, ceilings, extra):
             value = aps_ifu_collapse.collapse_view(self.arms, view)
             image = self.grid(value.image)
             have = np.isfinite(image)
             image = np.where(have, image + correction, np.nan)
             variances.append(np.where(have, self.grid(value.error) ** 2 + scatter ** 2, np.nan))
             if self.sky == "zero":
-                self.levels.append(dict(used=0.0))
-                images.append(image)
+                level, median, error = options.zero_level(image, variances[-1], self.outline, float(sigma), eta)
+                self.levels.append(dict(used=level, image=median, error=error))
+                images.append(image - level)
                 continue
             clean, _blank = aps_ifu_seg3d.prepare_white(image)
             sky, _rms, _info = aps_ifu_seg3d.robust_background(clean, ~have, bw=64, bh=64)
@@ -116,7 +122,7 @@ class Field:
                                     sky_fibres=float(ceiling) if np.isfinite(ceiling) else None))
             images.append(np.where(have, clean - level, np.nan))
         differences = seg.noise_images(self.stacks, images, self.header, None, self.pixscale, views=views,
-                                       **FLAGS) if nulls and self.sky != "zero" else [[] for _ in views]
+                                       **FLAGS) if nulls and (self.sky != "zero" or self.noise_from == "difference") else [[] for _ in views]
         return images, differences, variances, sigmas, slit
 
     def sky_fibres(self, views):
@@ -231,7 +237,7 @@ def main():
     parser.add_argument("--obid")
     parser.add_argument("--sky", choices=("today", "min", "zero"), default="today")
     parser.add_argument("--stars")
-    parser.add_argument("--noise", choices=("variance", "skyfibres"), default="variance")
+    parser.add_argument("--noise", choices=("variance", "skyfibres", "difference"), default="variance")
     args = parser.parse_args()
     wanted = EVERY if args.option == "all" else args.option.split(",")
     unknown = [o for o in wanted if o not in EVERY]
@@ -274,7 +280,10 @@ def main():
                         stars_left_out=used)
             if filled:
                 light = image("I1")[0]
-                noise = seg.NoiseMap(field.outline, light.window, variance=light.variances[0], eta=light.eta)
+                noise = seg.NoiseMap(field.outline, light.window, images=light.nulls[0],
+                                     variance=None if light.nulls[0] else light.variances[0], eta=light.eta)
+                info["smooth_share"] = round(options.smooth_share(light.images[0], field.outline & ~mask,
+                                                                 field.psf_pix), 3)
                 patches = options.whole_field(patches, light.images[0], noise, field.psf_pix, mask, field.parts)
                 info["covered_share"] = round(float((patches[0]["region"] & field.footprint).sum()
                                                     / field.footprint.sum()), 3)

@@ -301,6 +301,7 @@ def area_from_first(patches, reference, snr):
 
 
 # ---------------------------------------------------------------- a galaxy that fills the field
+CROWDED_SHARE = 0.5
 RING_ARCSEC = 8.0       # width of the ring along the edge of the field
 SECTORS, LIT_SECTORS, LIT_SIGMA = 8, 6, 3.0
 
@@ -331,6 +332,28 @@ def field_filled(image, variance, outline, sigma_sky, eta, pixscale):
     return lit >= LIT_SECTORS, out
 
 
+def smooth_share(image, region, psf_pix):
+    """the share of the light of `region` that stays after a median over a circle of 2 PSF widths: near 1 for an
+    extended object, near 0 where the light is in small sources (a crowded star field)"""
+    light = np.clip(np.where(region, np.nan_to_num(image), 0.0), 0.0, None)
+    model = np.clip(np.nan_to_num(seg.median_filtered(image, seg.LARGE_RADIUS_PSF * psf_pix)), 0.0, None)
+    return float(model[region].sum() / light.sum()) if light.sum() > 0 else 0.0
+
+
+def zero_level(image, variance, outline, sigma_sky, eta):
+    """(level, median, error) for the zero sky choice. The level taken off is 0, unless the median of the image (NaN
+    without data) is below zero by more than 3 times its error: light cannot do that, so it is a sky error, and the
+    level is that median. The error is that of field_filled."""
+    use = outline & np.isfinite(image) & np.isfinite(variance)
+    n = int(use.sum())
+    if n == 0:
+        return 0.0, float("nan"), float("nan")
+    factor = float(np.ravel(eta(n))[0]) if eta is not None else 1.0
+    error = float(np.hypot(seg.MEDIAN_ERROR * factor * np.sqrt(np.mean(variance[use]) / n), sigma_sky))
+    median = float(np.median(image[use]))
+    return (median if median < -LIT_SIGMA * error else 0.0), median, error
+
+
 def whole_field(patches, image, noise, psf_pix, stars, parts):
     """The patches of a filled field.
 
@@ -340,6 +363,10 @@ def whole_field(patches, image, noise, psf_pix, stars, parts):
     Sources that touch are one patch, and each is a further one only where the split between them is secure (else the
     patch is flagged). Of the option's own detections (`patches`), those away from the centre of the light and from
     every such source are kept too. Nothing takes a pixel from the parent.
+
+    Where less than CROWDED_SHARE of the light is smooth (smooth_share) the field is filled by many small sources, not
+    by one object: the first patch then has the rule "crowd", for its spectrum to be read as that of a crowded field,
+    and the option's own detections are all kept unchanged inside it.
     """
     outline = noise.outline
     region = outline & ~stars
@@ -350,6 +377,9 @@ def whole_field(patches, image, noise, psf_pix, stars, parts):
     if not region[int(round(y)), int(round(x))]:
         near = int(np.argmin((xs - x) ** 2 + (ys - y) ** 2))
         x, y = float(xs[near]), float(ys[near])
+    if smooth_share(image, region, psf_pix) < CROWDED_SHARE:
+        return [_patch(x, y, "crowd", region)] + [dict(p, parent=p["parent"] + 1 if p["parent"] >= 0 else 0)
+                                                  for p in patches]
     out = [_patch(x, y, "field", region)]
 
     model = np.nan_to_num(seg.median_filtered(image, seg.LARGE_RADIUS_PSF * psf_pix))
