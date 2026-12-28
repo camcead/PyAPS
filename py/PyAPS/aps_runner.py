@@ -1471,6 +1471,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_deblend_params = get_ifu_param(conf_json, conf, 'seg2d_deblend_params', 'none')
     seg2d_radii_factor   = get_ifu_param(conf_json, conf, 'seg2d_radii_factor',   '7.0')
     class_z_rad          = get_ifu_param(conf_json, conf, 'class_z_rad',          '1.5')
+    class_region         = get_ifu_param(conf_json, conf, 'class_region',         'circle')
 
     # seg3d: optional 3D matched-filter emission-line detection (additive to
     # seg2d, see doc/aps_ifu_prepare.md). Every seg3d_* parameter, INCLUDING
@@ -1578,6 +1579,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_group_radius_px '       + seg3d_group_radius_px
         + ' --seg3d_merge_extreme_safety_margin ' + seg3d_merge_extreme_safety_margin
         + ' --class_z_rad '            + class_z_rad
+        + ' --class_region '           + class_region
         + ' --class_patch '            + conf['class_patch']
         + ' --class_templates '        + f"{Path(conf['IFU_templates_CLASS_PCA'])}{os.sep}"
         + ' --class_templates_ARC '    + f"{Path(conf['IFU_templates_CLASS_ARC'])}{os.sep}"

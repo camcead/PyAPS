@@ -40,6 +40,7 @@ from astropy.table import Column, Table, join
 from scipy import sparse
 
 from PyAPS import aps_cube_corrections
+from PyAPS import aps_ifu_region
 import PyAPS
 from PyAPS import aps_constants
 from PyAPS.aps_fwhm import run_fwhm_analysis
@@ -3686,6 +3687,7 @@ class APSOB:
         split_arms=False,
         mask_bad_overlap=True,
         collapse=False,
+        collapse_weights=None,
         skysub=True,
         funit=aps_constants.funit,
         offset_gap_pix=aps_constants.offset_gap_pix,
@@ -3786,6 +3788,7 @@ class APSOB:
         self._split_arms = split_arms
         self._mask_bad_overlap = mask_bad_overlap
         self._collapse = collapse
+        self._collapse_weights = collapse_weights
         self._skysub = skysub
         self._arms_ratio = infiles_info["arms_ratio"]
         self._aps_id_sum = aps_id_sum
@@ -4178,6 +4181,11 @@ class APSOB:
                 # load with a normal "Load failed: ..." message.
                 raise RuntimeError("No active fibre is available to be collapsed")
 
+            # weighted, grown region (aps_ifu_region): keep the brightest spaxels that raise the S/N
+            region_weight = None
+            if self._collapse_weights:
+                region_weight = self._collapse_grow()
+
             # Store SNR values for each setup to store and be used for collapse
             collapsed_snr_list = []
 
@@ -4185,8 +4193,13 @@ class APSOB:
             # inverse variances says (aps_cube_corrections). Fibre spectra (MOS) are independent.
             collapse_eta = [1.0] * len(self._setups)
             if self._mode in aps_cube_corrections.CUBE_MODES:
-                collapse_eta, eta_method = aps_cube_corrections.collapse_error_factors(
-                    self._infiles, [t.aps_id for t in self._targetlist], len(self._setups))
+                if region_weight is None:
+                    collapse_eta, eta_method = aps_cube_corrections.collapse_error_factors(
+                        self._infiles, [t.aps_id for t in self._targetlist], len(self._setups))
+                else:
+                    found, eta_method = aps_cube_corrections.region_error_factors(
+                        self._infiles, [[t.aps_id for t in self._targetlist]], [region_weight], len(self._setups))
+                    collapse_eta = found[0]
                 print("Collapsed spectrum of %d spaxels: shared-fibre factor on the errors %s (%s)"
                       % (len(self._targetlist), ", ".join("%.2f" % e for e in collapse_eta), eta_method))
 
@@ -4226,6 +4239,15 @@ class APSOB:
                 # Compute the weighted mean flux
                 # Avoid division by zero by checking if weight_sum is zero
                 weighted_mean_flux = np.divide(weighted_flux_sum, weight_sum, out=np.zeros_like(weighted_flux_sum), where=weight_sum!=0)
+
+                if region_weight is not None:
+                    # fixed weight per spaxel, its own variance (not the inverse variance as weight)
+                    flux_set = np.array([t.spectra[nstp].flux for t in self._targetlist])
+                    ivar_set = np.array([t.spectra[nstp].ivar for t in self._targetlist])
+                    weighted_mean_flux, variance = aps_ifu_region.combine(flux_set, ivar_set, region_weight)
+                    ivar_arr = np.where(np.isfinite(variance) & (variance > 0),
+                                        1.0 / np.where(variance > 0, variance, 1.0),
+                                        1.0 / (aps_constants.large_error**2))
 
                 # which channels are masked is decided before the shared-fibre factor
                 ivar_mask_value = 1.0 / (aps_constants.large_error**2)
@@ -6107,6 +6129,27 @@ class APSOB:
         """Return the status of IVAR normalization."""
         return self._normalize_ivar
 
+
+    def _collapse_grow(self):
+        """reorder and cut the spaxels of a collapse to the grown region; returns their weights"""
+        weights = self._collapse_weights
+        chosen = [t for t in self._targetlist if weights.get(int(t.aps_id), 0) > 0]
+        assert chosen, "No spaxel with a weight to be collapsed"
+        chosen.sort(key=lambda t: (-weights[int(t.aps_id)], int(t.aps_id)))
+        weight = np.array([weights[int(t.aps_id)] for t in chosen], float)
+        sizes = aps_ifu_region.steps(len(chosen))
+        nsetups = len(self._setups)
+        etas = [[1.0] * nsetups for _ in sizes]
+        if self._mode in aps_cube_corrections.CUBE_MODES:
+            etas, _ = aps_cube_corrections.region_error_factors(
+                self._infiles, [[t.aps_id for t in chosen[:n]] for n in sizes], [weight[:n] for n in sizes],
+                nsetups)
+        size = aps_ifu_region.grow([np.array([t.spectra[s].flux for t in chosen]) for s in range(nsetups)],
+                                   [np.array([t.spectra[s].ivar for t in chosen]) for s in range(nsetups)],
+                                   weight, etas)
+        print("Weighted region: %d of %d candidate spaxels used" % (size, len(chosen)))
+        self._targetlist = chosen[:size]
+        return weight[:size]
 
     def pack_2_redrock(self, cache_Rcsr=True, use_interpolated_fwhm=True, fwhm_key='fwhm',
                     resolution_mode='fiber_specific', ncpus=1):

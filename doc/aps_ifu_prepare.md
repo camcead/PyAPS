@@ -325,6 +325,7 @@ instead of `"None"`.
 | `--class_templates` | str | — | Path to Redrock PCA template directory. |
 | `--class_templates_ARC` | str | — | Path to Redrock archetype template directory. Used for the fine-fitting fallback after PCA classification. |
 | `--class_z_rad` | float | `2.5` | Search radius in arcsec for a catalogue redshift prior. A prior within this radius seeds the Redrock fit. |
+| `--class_region` | str | `circle` | `circle`: the spectrum for class and redshift comes from the circle of `class_z_rad`. `light`: segmentation patches use a brightness-weighted, grown region (doc/aps_ifu_region.md). |
 | `--class_ntop` | int | `3` | Number of top Redrock solutions to store per source. |
 
 ### Spectral processing flags

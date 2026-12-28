@@ -812,7 +812,8 @@ def rr_write_fits(outfile, ztable, dtemplates, darchetypes=None, match_table=Non
 def read_spectra(infiles, aps_ids=None, targsrvy= None, targclass = None, mask_aps_ids = None , area=None, mask_areas=None, wlranges=None,
   cache_Rcsr=None, sens_corr=None, mask_gaps=None,safe_mask_gaps=None, vacuum=None,
    tellurics=None, fill_gap=None, arms_ratio=None, join_arms=None, collapse=False, catdir=None, caldir=None, configdir=None, ncpus=1, skysub_mask_residuals=True,
-   spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None):
+   spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
+   collapse_weights=None):
 
     """Read targets from a list of spectra files
     Args:
@@ -838,7 +839,7 @@ def read_spectra(infiles, aps_ids=None, targsrvy= None, targclass = None, mask_a
     # READ DATA and put them in the APSOBJ OBJECT
     _APSOB = APSOB(infiles, aps_ids=aps_ids, targsrvy= targsrvy, targclass = targclass, mask_aps_ids = mask_aps_ids, area=area, mask_areas=mask_areas,
         wlranges=wlranges, sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps , vacuum=vacuum, tellurics=tellurics,
-        fill_gap=fill_gap, arms_ratio=arms_ratio, join_arms=join_arms, collapse=collapse, crr=crr, catdir=catdir, caldir=caldir, configdir=configdir,
+        fill_gap=fill_gap, arms_ratio=arms_ratio, join_arms=join_arms, collapse=collapse, collapse_weights=collapse_weights, crr=crr, catdir=catdir, caldir=caldir, configdir=configdir,
         # was hardcoded `skysub_mask_residuals=True` -- silently ignored
         # this function's own received parameter, so callers requesting
         # False (e.g. to disable it for a diagnostic run) had no effect.
@@ -2541,7 +2542,7 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     comm_rank=0, comm_size=1, nminima=3, archetypes=None, cache_Rcsr= False, priors=None, chi2_scan=None, figdir=None,
     debug=False, return_outputs=False, collapse = False, collapse_fname=None, match_table=None, gpu=False, max_gpuprocs = None, catdir=None, caldir=None, configdir=None, prior_sigma=0.01, n_nearest=3,skysub_mask_residuals=True,
     spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
-    star_z_prior_sigma=None, rr_solver=None, raise_errors=False):
+    star_z_prior_sigma=None, rr_solver=None, raise_errors=False, collapse_weights=None):
 
     """
     Function description:
@@ -2677,7 +2678,8 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
             sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps, vacuum=vacuum, tellurics=tellurics, fill_gap=fill_gap,
             arms_ratio=arms_ratio, join_arms=join_arms, collapse=collapse, catdir=catdir, caldir=caldir, configdir=configdir,ncpus= ncpus, skysub_mask_residuals=skysub_mask_residuals,
             spaxel_weighted_lsf=spaxel_weighted_lsf, extinction_corr=extinction_corr,
-            extinction_ebv_scale=extinction_ebv_scale, extinction_mapdir=extinction_mapdir)
+            extinction_ebv_scale=extinction_ebv_scale, extinction_mapdir=extinction_mapdir,
+            collapse_weights=collapse_weights)
 
         if raise_errors and not any(np.any(sp.ivar > 0) for tg in targets for sp in tg.spectra):
             raise NoSpectraError("no valid pixel in the selected spectra")

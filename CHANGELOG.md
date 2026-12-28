@@ -7,6 +7,7 @@ All notable changes to PyAPS are documented here. The format follows
 ## Unreleased
 
 ### Added (IFU: one owner per spaxel between targets, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
+- IFU: `class_region = light` (off by default, `circle`): the class and redshift spectrum of a segmentation patch is the weighted mean of its brightest spaxels, one weight per spaxel from the smoothed white-light image, grown while the S/N with shared-fibre noise rises by 2% or more (doc/aps_ifu_region.md).
 - `--exclusive_spaxels` of `aps_ifu_ExGal` / `aps_ifu_Gal` (runner key `seg2d_exclusive_spaxels`): a spaxel inside the patch-table aperture of another target, and at a smaller normalised elliptical radius there, is left to that target. The whole-field target may share. Tests: `tests/test_ifu_exclusive.py`.
 
 ### Added (IFU: line candidates on stars are labelled and not made patches, 2026-12-28; doc/aps_ifu_gaia.md)

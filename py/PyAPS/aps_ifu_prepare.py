@@ -72,6 +72,7 @@ from PyAPS.apsPlot.source_detection import build_figure as _build_source_detecti
 from PyAPS.apsPlot.source_detection_3d import build_figure as _build_source_detection_3d_figure
 from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_membership
 from PyAPS import aps_ifu_gaia
+from PyAPS import aps_ifu_region
 from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_seg3d
 
@@ -1470,10 +1471,13 @@ def _patch_redshift(*args, **kwargs):
 
 def ifu_class(infiles, headname, patch_file, class_templates, class_templates_ARC=None,\
     aps_ids=None, mask_aps_ids=None ,z_rad=1.5, wlranges= None,figdir= None, ncpus=2, arms_ratio=None,join_arms=False, class_ntop=1, catdir=None, caldir=None, IFU_config_dir=None,targclass=None,targsrvy=None,
-    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None ):
+    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None, region=None ):
     """
     patch_errors : list, optional
         Gets one entry per patch without a redshift (see aps_ifu_patch_status).
+    region : aps_ifu_region.LightRegion, optional
+        Brightness-weighted, grown region for the spectrum of a segmentation patch (``class_region = light``);
+        None, and rows it has no region for, use the circle of ``z_rad``.
     spaxel_weighted_lsf : bool, optional
         Per-spaxel LSF for the collapsed classification/redshift spectrum
         this function builds -- **default `True`** as of v1.9 (all IFU
@@ -1594,11 +1598,21 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
              %(trgs['RA_icrs'],trgs['DEC_icrs'], trgs['A_world']*3600.0, trgs['B_world']*3600.0,trgs['angle'] , Z_diam, trgs['type'] ))
 
 
-            (scandata, zbest, zspec, zfitall), status, error = _patch_redshift(infiles, class_templates, aps_ids=aps_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
-                area=area, mask_areas=None, wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
+            use_ids, use_area, extra = aps_ids, area, {}
+            found = None if region is None else region.pool(trgs)
+            if found is not None:
+                weights = dict(zip(found[0].tolist(), found[1].tolist()))
+                if aps_ids is not None:
+                    weights = {k: v for k, v in weights.items() if k in set(np.asarray(aps_ids).tolist())}
+                if weights:
+                    use_ids, use_area, extra = list(weights), None, dict(collapse_weights=weights)
+                    print('Weighted region: %d candidate spaxels for patch %d' % (len(weights), trgs['id']))
+
+            (scandata, zbest, zspec, zfitall), status, error = _patch_redshift(infiles, class_templates, aps_ids=use_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
+                area=use_area, mask_areas=None, wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
                 arms_ratio=arms_ratio, join_arms=join_arms, figdir=figdir, return_outputs=True, collapse=True, collapse_fname = collapse_fname, ncpus=ncpus ,nminima=3,
                 gpu=False, max_gpuprocs = None, catdir=catdir, caldir=caldir, configdir=IFU_config_dir, archetypes=class_templates_ARC,targclass=targclass,targsrvy=targsrvy,
-                spaxel_weighted_lsf=spaxel_weighted_lsf)
+                spaxel_weighted_lsf=spaxel_weighted_lsf, **extra)
 
             if status is not None:
                 aps_ifu_patch_status.mark_failed(trgs, status, error, patch_errors)
@@ -1824,6 +1838,7 @@ def ifu_worker_prepare(
     class_templates_ARC=None,
     class_ntop=3,
     class_z_rad=1.5,
+    class_region="circle",
     # --- spectral flags (needed for classification) ---
     wlranges=None,
     aps_ids=None,
@@ -2165,6 +2180,15 @@ def ifu_worker_prepare(
                 infiles, headname, outpath, class_ntop=class_ntop
             )
 
+        region = None
+        if str(class_region).strip().lower() == "light":
+            if getattr(ifu_seg2d_out, "segmap", None) is not None and getattr(ifu_seg2d_out, "whiteimage", None):
+                region = aps_ifu_region.LightRegion(infiles[0], ifu_seg2d_out.whiteimage, ifu_seg2d_out.segmap)
+            else:
+                print("WARNING: class_region=light needs the 2D segmentation of this run: the circle is used")
+        else:
+            assert str(class_region).strip().lower() == "circle", "class_region must be 'circle' or 'light'"
+
         patch_table = ifu_class(
             infiles, headname, patch_file, class_templates,
             class_templates_ARC=class_templates_ARC,
@@ -2175,7 +2199,8 @@ def ifu_worker_prepare(
             catdir=catdir, caldir=caldir,
             IFU_config_dir=IFU_config_dir,targclass=targclass,targsrvy=targsrvy,
             patch_errors=patch_errors,
-            field_rules=field_rules
+            field_rules=field_rules,
+            region=region
         )
 
     # ------------------------------------------------------------------
@@ -2418,6 +2443,7 @@ def ifu_runner(options=None):
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
             (("--class_ntop",), dict(type=int, default=1)),
             (("--class_z_rad",), dict(type=float, default=1.5)),
+            (("--class_region",), dict(type=str, default="circle", choices=["circle", "light"])),
             (("--IFU_config_dir",), dict(type=none_or_str, default=None)),
             (("--mp_prep",), dict(type=int, default=1)),
             (("--user_patch",), dict(type=str2bool, default=False)),
@@ -2534,6 +2560,7 @@ def ifu_runner(options=None):
         class_templates_ARC=args.class_templates_ARC,
         class_ntop=args.class_ntop,
         class_z_rad=args.class_z_rad,
+        class_region=args.class_region,
         wlranges=wlranges,
         aps_ids=aps_ids,
         mask_aps_ids=mask_aps_ids,

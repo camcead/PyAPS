@@ -189,10 +189,11 @@ def cps_weight_matrix(xfib, yfib, nx, ny, radius_pix):
     return sparse.csr_matrix((f[good], (rows, cols)), shape=(nx * ny, len(xfib)), dtype="f8")
 
 
-def eta_from_weights(weights, bins, squared_variance=False):
+def eta_from_weights(weights, bins, squared_variance=False, bin_weights=None):
     """eta per bin. ``bins`` = list of arrays of 0-based pixel indices (iy * nx + ix).
 
     ``squared_variance``: the cube's own variance was formed with squared weights (a fixed CPS).
+    ``bin_weights``: one array per bin, the weights of a weighted mean (None: a sum or plain mean).
     """
     total = np.asarray(weights.sum(axis=1)).ravel()
     inverse = np.where(total > 0, 1.0 / np.where(total > 0, total, 1.0), 0.0)
@@ -206,9 +207,11 @@ def eta_from_weights(weights, bins, squared_variance=False):
         return np.ones(len(bins))
     pixels = np.concatenate([np.asarray(b, int) for b in bins])
     rows = np.repeat(np.arange(len(bins)), lengths)
-    member = sparse.csr_matrix((np.ones(len(pixels)), (rows, pixels)), shape=(len(bins), weights.shape[0]))
+    values = np.ones(len(pixels)) if bin_weights is None \
+        else np.concatenate([np.asarray(w, float) for w in bin_weights])
+    member = sparse.csr_matrix((values, (rows, pixels)), shape=(len(bins), weights.shape[0]))
     true_var = np.asarray((member @ normalised).power(2).sum(axis=1)).ravel()
-    naive_var = member @ reported
+    naive_var = member.multiply(member) @ reported
     with np.errstate(divide="ignore", invalid="ignore"):
         eta = np.sqrt(true_var / naive_var)
     return np.where(np.isfinite(eta) & (eta > 0), eta, 1.0)
@@ -244,7 +247,7 @@ def fibre_pixel_positions(cube_path):
     return (np.concatenate(xs), np.concatenate(ys), header["NAXIS1"], header["NAXIS2"], header, primary)
 
 
-def bin_error_factors(cube_path, bins):
+def bin_error_factors(cube_path, bins, bin_weights=None):
     """eta for each bin of spaxels of one cube.
 
     Parameters
@@ -267,7 +270,7 @@ def bin_error_factors(cube_path, bins):
             radius = FIBRE_RADIUS * (0.5 if instrument == "MIFU" else 1.0)
             pixel = np.sqrt(spaxel_area_arcsec2(header))
             weights = cps_weight_matrix(xfib, yfib, nx, ny, radius / pixel)
-            return eta_from_weights(weights, bins, _fixed_by_cps("variance", primary)), "geometry"
+            return eta_from_weights(weights, bins, _fixed_by_cps("variance", primary), bin_weights), "geometry"
     except Exception as err:
         print("WARNING: bin errors: fibre geometry of %s not usable (%s); using the table" % (cube_path, err))
     return eta_from_table([len(b) for b in bins]), "table"
@@ -288,6 +291,24 @@ def collapse_error_factors(cube_paths, aps_ids, nsetups):
     if len(factors) != nsetups:
         factors = [float(np.mean(factors))] * nsetups
     return factors, found[0][1]
+
+
+def region_error_factors(cube_paths, aps_id_sets, weight_sets, nsetups):
+    """eta of weighted means of several sets of spaxels: one list of nsetups factors per set, and the method.
+
+    As collapse_error_factors, with one array of weights per set.
+    """
+    if _switched_off("APS_BIN_COVARIANCE"):
+        return [[1.0] * nsetups for _ in aps_id_sets], "off"
+    pixels = [np.asarray(ids, int) - 1 for ids in aps_id_sets]
+    found = [bin_error_factors(path, pixels, weight_sets) for path in cube_paths]
+    out = []
+    for k in range(len(pixels)):
+        factors = [float(eta[k]) for eta, _ in found]
+        if len(factors) != nsetups:
+            factors = [float(np.mean(factors))] * nsetups
+        out.append(factors)
+    return out, found[0][1]
 
 
 def eta_by_size(cube_path, aps_ids, sizes=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024), ncentres=9):
