@@ -177,3 +177,54 @@ def test_the_same_input_gives_the_same_table(tmp_path, monkeypatch):
     assert first["table"].colnames == second["table"].colnames
     for name in first["table"].colnames:
         np.testing.assert_array_equal(np.asarray(first["table"][name]), np.asarray(second["table"][name]))
+
+
+def fake_exposures(lines):
+    """three exposures of fibres on a 1 arcsec grid; lines = [(wavelength, y, x, peak, exposures with it)]"""
+    def read(cube_file):
+        wcs = seg3d.WCS(header())
+        yy, xx = np.mgrid[0:NY, 0:NX]
+        sky = wcs.pixel_to_world(xx.ravel(), yy.ravel())
+        wave = np.arange(4800.0, 5200.0, 1.0)
+        out = []
+        for i in range(3):
+            data = np.random.default_rng(10 + i).normal(0, 1, (NY * NX, len(wave)))
+            for centre, y, x, peak, present in lines:
+                if i in present:
+                    near = (yy.ravel() - y) ** 2 + (xx.ravel() - x) ** 2 <= 4
+                    data[near] += peak * np.exp(-0.5 * ((wave - centre) / 2.0) ** 2)
+            out.append(dict(wave=wave, ra=sky.ra.deg, dec=sky.dec.deg, data=data, ivar=np.ones_like(data)))
+        return out
+    return read
+
+
+def run_with_exposures(tmp_path, monkeypatch, exposures):
+    monkeypatch.setattr(seg3d, "load_wavelength_range",
+                        fake_loader([(4900.0, 12, 14, 8.0), (5050.0, 30, 32, 8.0)], []))
+    monkeypatch.setattr(seg3d, "_native_wave_range", {"a": (4800.0, 5200.0)}.get)
+    monkeypatch.setattr(seg3d, "read_exposures", exposures)
+    monkeypatch.setattr(seg3d.fits, "getheader", lambda *args: fits.Header())
+    return seg3d.run_seg3d(["a"], "x", str(tmp_path), spatial_bin=1, pixscale_arcsec=1.0, spatial_fwhm_arcsec=4.0,
+                           no_bright_mask=True)["table"]
+
+
+def test_a_line_of_one_exposure_only_is_a_cosmic_ray(tmp_path, monkeypatch):
+    exposures = fake_exposures([(4900.0, 12, 14, 4.0, (0, 1, 2)), (5050.0, 30, 32, 12.0, (1,))])
+    table = run_with_exposures(tmp_path, monkeypatch, exposures)
+    assert len(near(table, 4900.0, 14, 12)) == 1 and len(near(table, 5050.0, 32, 30)) == 0
+    assert near(table, 4900.0, 14, 12)["exposure_snr"][0] >= seg3d.MIN_EXPOSURE_SNR
+
+
+def test_without_single_exposures_candidates_stay_listed_but_are_not_promoted(tmp_path, monkeypatch):
+    table = run_with_exposures(tmp_path, monkeypatch, lambda cube_file: [])
+    assert len(near(table, 5050.0, 32, 30)) == 1 and np.isnan(table["exposure_snr"]).all()
+    patches = Table(dict(id=[1], RA_icrs=[150.5], DEC_icrs=[30.5], A_world=[1e-3], B_world=[1e-3], angle=[0.0],
+                         flag=[0.0], type=["T"], Z=[[np.nan] * 3], ZERR=[[np.nan] * 3], ZWARN=[[np.nan] * 3],
+                         CLASS=[[""] * 3]))
+    assert seg3d.merge_into_patch_table(patches, table, min_snr=6.0, class_ntop=3)[1] == 0
+
+
+def test_the_strongest_exposure_is_left_out():
+    assert seg3d.snr_without_strongest([(10.0, 1.0), (0.1, 1.0), (-0.1, 1.0)]) == pytest.approx(0.0)
+    assert seg3d.snr_without_strongest([(4.0, 1.0), (4.0, 1.0), (4.0, 1.0)]) == pytest.approx(4.0 * np.sqrt(2))
+    assert np.isnan(seg3d.snr_without_strongest([(10.0, 1.0)]))

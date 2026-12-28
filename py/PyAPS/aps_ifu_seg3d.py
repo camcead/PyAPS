@@ -90,7 +90,8 @@ from astropy.wcs import WCS
 from astropy.table import Table, hstack, vstack
 from scipy import ndimage
 
-from PyAPS.aps_utils import APSOB
+from PyAPS.aps_utils import APSOB, a2v
+from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
 from PyAPS import aps_cube_corrections
 
 FWHM_SIGMA = 2.3548200450309493  # 2*sqrt(2*ln2)
@@ -698,6 +699,7 @@ class Candidate:
     npix: int
     template_fwhm_pix: float = 0.0
     arm: int = 0
+    exposure_snr: float = float("nan")     # line S/N without the strongest exposure; nan: not checked
 
 
 def extract_candidates(snr_cube: np.ndarray, wave: np.ndarray, threshold: float,
@@ -841,6 +843,97 @@ def coincidence_veto(cands: list[Candidate], wave: np.ndarray, wave_tol_pix: int
 
 
 #: radius in native spaxels of the closing that bridges the gaps between fibres of one pointing
+
+
+# ----------------------------------------------------------------------
+# Every exposure has to show the line
+# ----------------------------------------------------------------------
+# A cube stacks a few single exposures. A cosmic ray left in one of them becomes a narrow, positive, compact
+# feature of the cube, which looks like an emission line and which the sign-flipped search cannot count (it is
+# never negative). A real line is in every exposure that covers the position, so its S/N from all exposures
+# but the strongest stays high.
+
+MIN_EXPOSURE_SNR = 3.0
+
+
+def read_exposures(cube_file: str) -> list[dict]:
+    """The single exposures behind a cube: wavelengths (air), fibre positions, data and inverse variance."""
+    exposures = []
+    for path in resolve_single_exposure_files(cube_file) or []:
+        with fits.open(path) as hdul:
+            arm = hdul[1].name.split("_")[0]
+            header = hdul[arm + "_DATA"].header
+            step = header.get("CD1_1", header.get("CDELT1"))
+            table = hdul["FIBTABLE"].data
+            exposures.append(dict(
+                wave=header["CRVAL1"] + (np.arange(header["NAXIS1"]) + 1 - header.get("CRPIX1", 1)) * step,
+                ra=np.asarray(table["FIBRERA"], float), dec=np.asarray(table["FIBREDEC"], float),
+                data=np.nan_to_num(np.asarray(hdul[arm + "_DATA"].data, np.float32)),
+                ivar=np.nan_to_num(np.asarray(hdul[arm + "_IVAR"].data, np.float32))))
+    return exposures
+
+
+def _line_in_exposure(exposure, ra, dec, wave, half_A, radius, sigma, continuum_A=20.0):
+    """(line signal, error) of one exposure from the fibres within radius arcsec, or None without data."""
+    dist = np.hypot((exposure["ra"] - ra) * np.cos(np.radians(dec)), exposure["dec"] - dec) * 3600.0
+    rows = np.flatnonzero(dist < radius)
+    chan = np.flatnonzero(np.abs(exposure["wave"] - wave) <= continuum_A)
+    if not rows.size or not chan.size:
+        return None
+    window = np.abs(exposure["wave"][chan] - wave) <= half_A
+    spec = exposure["data"][np.ix_(rows, chan)].astype(float)
+    ivar = exposure["ivar"][np.ix_(rows, chan)].astype(float)
+    around = np.ma.array(spec, mask=(ivar <= 0) | window[None, :])
+    continuum = np.ma.median(around, axis=1).filled(0.0)
+    used = window[None, :] & (ivar > 0)
+    flux = np.where(used, spec - continuum[:, None], 0.0).sum(axis=1)
+    var = np.where(used, 1.0 / np.where(used, ivar, 1.0), 0.0).sum(axis=1)
+    good = var > 0
+    if not good.any():
+        return None
+    weight = np.exp(-0.5 * (dist[rows] / sigma) ** 2)[good]
+    norm = np.sum(weight ** 2 / var[good])
+    return float(np.sum(weight * flux[good] / var[good]) / norm), float(1.0 / np.sqrt(norm))
+
+
+def snr_without_strongest(values) -> float:
+    """S/N of the (signal, error) pairs combined after leaving out the one with the highest S/N; nan below two."""
+    if len(values) < 2:
+        return float("nan")
+    strongest = int(np.argmax([f / e for f, e in values]))
+    flux = np.array([f for i, (f, _) in enumerate(values) if i != strongest])
+    weight = np.array([1.0 / e ** 2 for i, (_, e) in enumerate(values) if i != strongest])
+    return float(np.sum(flux * weight) / np.sqrt(np.sum(weight)))
+
+
+def check_exposures(cands: list[Candidate], wcs: WCS, cube_files: list[str], dwave_A: list[float], *,
+                    vacuum: bool, pixscale_arcsec: float) -> int:
+    """Set exposure_snr of every candidate from the single exposures behind the cube of its arm.
+    cube_files and dwave_A are per arm. Returns the number that could not be checked (fewer than two exposures
+    at the position, or the single exposures cannot be read)."""
+    unchecked = 0
+    for arm, cube_file in enumerate(cube_files):
+        mine = [c for c in cands if c.arm == arm]
+        if not mine:
+            continue
+        exposures = read_exposures(cube_file)
+        if len(exposures) < 2:
+            print(f"  WARNING: {cube_file}: {len(exposures)} single exposure(s) readable; its candidates are not "
+                  "checked exposure by exposure and are not promoted")
+            unchecked += len(mine)
+            continue
+        half = 0.5 if aps_cube_corrections.ifu_mode(fits.getheader(cube_file, 0)) == "MIFU" else 1.0
+        radius, sigma = max(2.5 * half, 1.25 * pixscale_arcsec), max(1.1 * half, 0.55 * pixscale_arcsec)
+        sky = wcs.pixel_to_world(np.array([c.ix for c in mine], float), np.array([c.iy for c in mine], float))
+        for c, ra, dec in zip(mine, np.atleast_1d(sky.ra.deg), np.atleast_1d(sky.dec.deg)):
+            wave = c.wave
+            if vacuum:                                        # the single exposures are in air wavelengths
+                wave = wave - float(a2v(np.array([wave]))[0] - wave)
+            half_A = max(0.5 * c.template_fwhm_pix, 1.0) * dwave_A[arm]
+            values = [_line_in_exposure(e, ra, dec, wave, half_A, radius, sigma) for e in exposures]
+            c.exposure_snr = snr_without_strongest([v for v in values if v is not None])
+            unchecked += not np.isfinite(c.exposure_snr)
+    return unchecked
 
 
 # ----------------------------------------------------------------------
@@ -1428,7 +1521,7 @@ def resolve_group_min_snr(group_purity_scan, min_snr_floor: float = 10.0,
 
 
 def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
-                         group_radius_px: float = 0.0) -> Table:
+                         group_radius_px: float = 0.0, exposure_test: bool = False) -> Table:
     """Build the on-disk candidate catalog (Astropy Table) from a
     flag_line_only() result. Positions are in the (possibly spatially
     binned) pixel grid used for detection; RA/Dec come from that same
@@ -1443,10 +1536,13 @@ def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
     decide multi-line promotion; see its docstring.
     """
     if not flagged:
-        return Table(names=["id", "ix", "iy", "RA_icrs", "DEC_icrs", "wave_A", "snr", "npix",
+        empty = Table(names=["id", "ix", "iy", "RA_icrs", "DEC_icrs", "wave_A", "snr", "npix",
                              "fwhm_template_pix", "no_continuum_counterpart",
                              "group_id", "n_group_lines"],
-                     dtype=[int, int, int, float, float, float, float, int, float, bool, int, int])
+                      dtype=[int, int, int, float, float, float, float, int, float, bool, int, int])
+        if exposure_test:
+            empty["exposure_snr"] = np.zeros(0)
+        return empty
     xs = np.array([c.ix for c, _ in flagged], dtype=float)
     ys = np.array([c.iy for c, _ in flagged], dtype=float)
     sky = wcs.pixel_to_world(xs, ys)
@@ -1465,6 +1561,8 @@ def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
     tbl["no_continuum_counterpart"] = [is_new for _, is_new in flagged]
     tbl["group_id"] = group_id.astype(int)
     tbl["n_group_lines"] = n_group_lines.astype(int)
+    if exposure_test:
+        tbl["exposure_snr"] = [c.exposure_snr for c, _ in flagged]
     tbl.sort("snr", reverse=True)
     return tbl
 
@@ -1807,6 +1905,8 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
                       f"the single-line and multi-line paths")
 
     promote_mask = (snr_mask | group_mask | extreme_mask) & seg3d_table["no_continuum_counterpart"]
+    if "exposure_snr" in seg3d_table.colnames:               # a candidate that could not be checked stays listed
+        promote_mask &= np.isfinite(np.asarray(seg3d_table["exposure_snr"], float))
     if "group_id" in seg3d_table.colnames and promote_mask.any():
         # One representative per group among the promoted rows (its
         # highest-SNR member, since seg3d_table is already SNR-sorted)
@@ -1927,6 +2027,7 @@ def run_seg3d(
     purity_scan_thresholds: list[float] | None = None,
     group_radius_px: float = 0.0,
     group_min_lines: int | None = 2,
+    min_exposure_snr: float = MIN_EXPOSURE_SNR,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -2078,6 +2179,15 @@ def run_seg3d(
     cands_neg = merge_arm_candidates(cands_neg, dwave=dwave)
     bad_waves = np.asarray(sorted(bad_waves), float)
     k_global = float(np.median(k_values))
+    n_cosmic = n_unchecked = 0
+    if min_exposure_snr > 0:
+        n_unchecked = check_exposures(cands, wcs_use, [fname for fname, _, _ in arms], dwl, vacuum=vacuum,
+                                      pixscale_arcsec=effective_pixscale)
+        n_before = len(cands)
+        cands = [c for c in cands if not c.exposure_snr < min_exposure_snr]        # nan (not checked) stays
+        n_cosmic = n_before - len(cands)
+        print(f"  single exposures: {n_cosmic} candidate(s) removed (below {min_exposure_snr:g} sigma without the "
+              f"strongest exposure), {n_unchecked} not checked")
     print(f"  {len(cands)} candidates survive the full veto chain "
           f"({len(bad_waves)} wavelength bins flagged instrumental, "
           f"{n_rej_npix} rejected by the npix floor/ceiling (min={min_npix}, max={max_npix}))")
@@ -2103,7 +2213,8 @@ def run_seg3d(
     loudest_neg_event = max(loudest)
     print(f"  loudest sign-flipped event (full search, no veto): S/N={loudest_neg_event:.2f}")
 
-    table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px)
+    table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px,
+                                exposure_test=min_exposure_snr > 0)
     if len(table) > 0:
         line_only = table[table["no_continuum_counterpart"]]
         multi = np.unique(line_only["group_id"][line_only["n_group_lines"] > 1])
