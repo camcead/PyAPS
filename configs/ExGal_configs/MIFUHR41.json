@@ -48,6 +48,7 @@
     "LMAX_EMI": 6400.0,
     "LMIN_EMI": 2000.0,
     "EMI_MOM": 2,
+    "EMI_TIE_MODE": "optimised",
     "USE_STELLAR_CONTINUUM": "True",
     "FIX_STELLAR_CONTINUUM": "True",
     "MC_EMI": 10,

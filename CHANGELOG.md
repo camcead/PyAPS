@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU: very small Voronoi bins join a neighbour, 2026-12-28)
+- With the target on the S/N with shared fibres, a faint field could get a few large bins and fragments of S/N below 1 between them. A bin below half the target is now merged into an adjacent bin; where that would leave fewer than three bins, a quarter of the target is tried once. Fields without such a bin are unchanged. Tests: `tests/test_ifu_binning.py`.
+
 ### Added (quality flag for a failed sky subtraction in IFU preparation, 2026-12-27)
 - The preparation stage reads the sky fibres of the single exposures behind each cube (`aps_ifu_skyqc`) and reports `ok`, `suspect` (sky fibres disagree) or `failed` (sky over- or under-subtracted): a `SKYQC` line, a warning and `<head>_skyqc.json`. A flag only; no data change. Tests: `tests/test_ifu_skyqc.py`.
 
@@ -46,6 +49,9 @@ All notable changes to PyAPS are documented here. The format follows
 - **Why:** the high-resolution settings searched 4800-6740 A, so the 3985-4680 A arm was never searched; wider limits put the empty gap into the continuum step, which failed, and the failure was only a warning.
 - **Now:** `run_seg3d` loads and searches each arm separately, over the arm's whole range from the file (`seg3d_lmin` / `seg3d_lmax` = `None`, the new default, or a number to clip). Candidates are combined; one line seen by both low-resolution arms is kept once. A failure of seg3d is recorded in the candidate file (`SEG3DERR`) and fails the preparation step after the patch files are written.
 - Low-resolution results change too: no joined grid, and the range is 3600-9490 A instead of 3700-9390 A. Tests: `tests/test_ifu_seg3d_arms.py`.
+
+### Added (IFU: the emission line tying is a setting, 2026-12-28)
+- `EMI_TIE_MODE` in the ExGal configurations of the LIFU and MIFU (`optimised`, as before, `aggressive` or `legacy`). No change of results with the shipped configurations. Tests: `tests/test_ifu_tie_mode.py`.
 
 ### Changed (IFU: Voronoi bins are built on the S/N with shared fibres, 2026-12-28)
 - **Why:** the binning counted neighbouring spaxels as independent, so bins reached a much lower real S/N than `TARGET_SNR` says.

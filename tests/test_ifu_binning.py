@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 from astropy.io import fits
+from scipy import ndimage
 
 from PyAPS import ExGalPrepare, aps_cube_corrections as cc
 
@@ -138,3 +139,61 @@ def test_a_bin_number_without_members_is_closed_up(tmp_path, monkeypatch):
     counts, table = make_bins(tmp_path, "gap", 5.0)
     assert list(counts) == [800, 800]
     assert np.all(np.isfinite(table["SNRBIN"])) and set(table["BIN_ID"]) == {0, 1}
+
+
+def grid(n=20):
+    y, x = (v.ravel().astype(float) for v in np.mgrid[:n, :n])
+    return x, y
+
+
+def connected(mask, x, y):
+    n = int(x.max()) + 1
+    image = np.zeros((n, n), bool)
+    image[y[mask].astype(int), x[mask].astype(int)] = True
+    return ndimage.label(image, structure=np.ones((3, 3)))[1] == 1
+
+
+def test_small_bins_join_an_adjacent_bin_and_stay_connected():
+    x, y = grid()
+    bins = (x >= 10).astype(int) + 2 * (y >= 10).astype(int)          # four squares of 100
+    bins[(x >= 9) & (x <= 10) & (y >= 9) & (y <= 10)] = 4              # a fragment in the middle
+    bins[(x == 0) & (y == 0)] = 5                                      # and one in a corner
+    out, merged = ExGalPrepare.merge_small_bins(bins, x, y, lambda i: np.sqrt(len(i)), 5.0)
+    assert merged == 2 and sorted(np.unique(out)) == [0, 1, 2, 3]
+    assert all(connected(out == b, x, y) for b in range(4))
+    assert out[(x == 0) & (y == 0)][0] == out[(x == 1) & (y == 0)][0]   # the corner joins its own square
+
+
+def test_without_a_small_bin_nothing_changes():
+    x, y = grid()
+    bins = (x >= 10).astype(int) + 2 * (y >= 10).astype(int)
+    out, merged = ExGalPrepare.merge_small_bins(bins, x, y, lambda i: np.sqrt(len(i)), 5.0)
+    assert merged == 0 and out is bins
+
+
+def test_a_faint_field_is_not_collapsed_into_one_or_two_bins():
+    x, y = grid()
+    bins = (x >= 10).astype(int) + 2 * (y >= 10).astype(int)
+    out, merged = ExGalPrepare.merge_small_bins(bins, x, y, lambda i: 0.1 * np.sqrt(len(i)), 5.0)
+    assert merged < 0 and out is bins                                  # nothing reaches the limit: keep the bins
+
+
+def test_a_bin_without_a_neighbour_stays():
+    x = np.array([0.0, 1.0, 2.0, 3.0, 50.0])
+    bins = np.array([0, 0, 1, 1, 2])
+    out, merged = ExGalPrepare.merge_small_bins(bins, x, np.zeros(5), lambda i: len(i), 2.0)
+    assert merged == 0 and list(out) == [0, 0, 1, 1, 2]
+
+
+def test_where_too_few_bins_would_remain_a_quarter_of_the_target_is_tried():
+    x, y = grid()
+    bins = (x >= 10).astype(int)                                     # two large halves, S/N about 14
+    for number, row in ((2, 2), (3, 8), (4, 14)):
+        bins[(x >= 4) & (x < 7) & (y >= row) & (y < row + 3)] = number    # three blocks of 9: S/N 3
+    bins[(x == 15) & (y == 10)] = 5                                   # one element: S/N 1
+    snr_of = lambda i: np.sqrt(len(i))
+    assert ExGalPrepare.merge_small_bins(bins, x, y, snr_of, 5.0)[1] == -4      # half of 10: two bins would remain
+    out, merged, limit = ExGalPrepare.merge_small_bins_to_target(bins, x, y, snr_of, 10.0)
+    assert limit == 2.5 and merged == 1 and len(np.unique(out)) == 5
+    out, merged, limit = ExGalPrepare.merge_small_bins_to_target(bins, x, y, snr_of, 5.0)
+    assert limit == 2.5 and merged == 1                               # the first limit is enough: no second try
