@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU: very small Voronoi bins join a neighbour, 2026-12-28)
+- With the target on the S/N with shared fibres, a faint field could get a few large bins and fragments of S/N below 1 between them. A bin below half the target is now merged into an adjacent bin, unless that would leave fewer than three bins. Fields without such a bin are unchanged. Tests: `tests/test_ifu_binning.py`.
+
 ### Added (quality flag for a failed sky subtraction in IFU preparation, 2026-12-27)
 - The preparation stage reads the sky fibres of the single exposures behind each cube (`aps_ifu_skyqc`) and reports `ok`, `suspect` (sky fibres disagree) or `failed` (sky over- or under-subtracted): a `SKYQC` line, a warning and `<head>_skyqc.json`. A flag only; no data change. Tests: `tests/test_ifu_skyqc.py`.
 

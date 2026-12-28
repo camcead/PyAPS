@@ -21,7 +21,7 @@ from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize
 from matplotlib.patches import Rectangle
 from mpl_toolkits.axes_grid1 import make_axes_locatable
-from scipy.spatial import Voronoi, voronoi_plot_2d
+from scipy.spatial import Voronoi, cKDTree, voronoi_plot_2d
 
 from PyAPS import aps_cube_corrections
 from PyAPS.apsPlot.exgal_prepare import (
@@ -1722,6 +1722,64 @@ def _powerbin(powerbin, xy, capacity_spec, target_capacity, pixelsize):
         return powerbin.PowerBin(xy, capacity_spec, regul=False, **kwargs)
 
 
+#: a bin whose S/N with shared fibres is below this fraction of the target is merged into a neighbouring bin
+SMALL_BIN_FRACTION = 0.5
+#: the merging is not done when it would leave fewer bins than this
+SMALL_BIN_MIN_BINS = 3
+
+
+def merge_small_bins(bin_num, x, y, snr_of, limit):
+    """Merge every bin whose S/N is below ``limit`` into an adjacent bin, the faintest first.
+
+    With a target close to all a faint field can give, the binning library builds a few large bins and leaves
+    fragments of very low S/N between them. Two bins are adjacent when they have elements one grid step apart
+    (diagonals included), so a merged bin stays connected; of the adjacent bins the one with the nearest centre
+    takes the small one. A bin without a neighbour is left as it is.
+
+    bin_num : bin of every element (0..n-1); x, y : element positions; snr_of(indices) : S/N of those elements.
+    Returns (bin_num, merged). ``bin_num`` is the input itself when no bin is below the limit, and also when the
+    merging would leave fewer than SMALL_BIN_MIN_BINS bins (``merged`` is then minus the number it would have made).
+    """
+    xy = np.column_stack([x, y]).astype(float)
+    nbins = int(bin_num.max()) + 1
+    members = {b: np.flatnonzero(bin_num == b) for b in range(nbins)}
+    snr = {b: float(snr_of(m)) for b, m in members.items()}
+    if not any(value < limit for value in snr.values()) or len(xy) < 2:
+        return bin_num, 0
+    tree = cKDTree(xy)
+    step = np.median(tree.query(xy, 2)[0][:, 1])
+    adjacent = {b: set() for b in members}
+    for i, j in tree.query_pairs(1.5 * step):
+        a, b = int(bin_num[i]), int(bin_num[j])
+        if a != b:
+            adjacent[a].add(b)
+            adjacent[b].add(a)
+    centre = {b: xy[m].mean(axis=0) for b, m in members.items()}
+    merged = 0
+    while True:
+        small = [b for b in members if snr[b] < limit and adjacent[b]]
+        if not small:
+            break
+        b = min(small, key=lambda k: (snr[k], k))
+        other = min(adjacent[b], key=lambda k: (float(np.sum((centre[k] - centre[b]) ** 2)), k))
+        members[other] = np.concatenate([members[other], members.pop(b)])
+        centre[other] = xy[members[other]].mean(axis=0)
+        snr[other] = float(snr_of(members[other]))
+        for k in adjacent.pop(b):
+            adjacent[k].discard(b)
+            if k != other:
+                adjacent[k].add(other)
+                adjacent[other].add(k)
+        del snr[b], centre[b]
+        merged += 1
+    if len(members) < min(SMALL_BIN_MIN_BINS, nbins):
+        return bin_num, -merged
+    out = np.empty_like(bin_num)
+    for new, b in enumerate(sorted(members)):
+        out[members[b]] = new
+    return out, merged
+
+
 def define_voronoi_bins(
     VORONOI,
     aps_id,
@@ -1869,6 +1927,21 @@ def define_voronoi_bins(
                 xBar,  yBar  = xNode, yNode
                 sn, nPixels  = np.sqrt(pb.bin_capacity[used]), pb.npix[used]
                 if eta_of_n is not None:
+                    limit = SMALL_BIN_FRACTION * float(target_snr)
+                    binNum, merged = merge_small_bins(
+                        binNum, x[idx_inside], y[idx_inside], lambda i: sn_func_data(np.asarray(i)), limit)
+                    if merged < 0:
+                        print(f"             Bins below S/N {limit:g} kept: merging them would leave fewer than "
+                              f"{SMALL_BIN_MIN_BINS} bins ({-merged} merges not made)")
+                        logging.warning("small bins not merged: %d merges would leave too few bins", -merged)
+                    elif merged:
+                        print(f"             {merged} bin(s) below S/N {limit:g} merged into a neighbouring bin")
+                        logging.info("%d bins below S/N %g merged into a neighbouring bin", merged, limit)
+                        used = np.arange(binNum.max() + 1)
+                        nPixels = np.bincount(binNum)
+                        xNode = np.bincount(binNum, weights=x[idx_inside]) / nPixels
+                        yNode = np.bincount(binNum, weights=y[idx_inside]) / nPixels
+                        xBar, yBar, sn = xNode, yNode, nPixels
                     # the table holds the quadrature-sum S/N; bin_error_correction corrects it per bin
                     sn = np.array([sn_func(np.flatnonzero(binNum == b), signal=signal[idx_inside],
                                            noise=noise[idx_inside]) for b in range(len(sn))])
