@@ -273,6 +273,23 @@ def bin_error_factors(cube_path, bins):
     return eta_from_table([len(b) for b in bins]), "table"
 
 
+def collapse_error_factors(cube_paths, aps_ids, nsetups):
+    """eta for the sum or weighted mean of one set of spaxels (a collapsed patch spectrum), one per setup.
+
+    cube_paths : the L1 stackcubes, one per arm and in the order of the setups; with another number of setups
+    (joined arms) the mean of the arms is used. aps_ids : APS_ID of the spaxels of the set.
+    ``APS_BIN_COVARIANCE=0`` gives 1. Returns (factors, method).
+    """
+    if _switched_off("APS_BIN_COVARIANCE"):
+        return [1.0] * nsetups, "off"
+    pixels = [np.asarray(aps_ids, int) - 1]
+    found = [bin_error_factors(path, pixels) for path in cube_paths]
+    factors = [float(eta[0]) for eta, _ in found]
+    if len(factors) != nsetups:
+        factors = [float(np.mean(factors))] * nsetups
+    return factors, found[0][1]
+
+
 def eta_by_size(cube_path, aps_ids, sizes=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024), ncentres=9):
     """eta against the number of spaxels of a compact bin in this field, for use while bins are being built.
 

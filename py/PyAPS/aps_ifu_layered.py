@@ -93,6 +93,10 @@ def _star_halo(band: np.ndarray, obj, star_xy, pixscale: float) -> bool:
     return total <= 0 or light[r <= STAR_CORE_ARCSEC].sum() >= STAR_CORE_FRACTION * total
 
 
+class NoNoise(ValueError):
+    """The image has no scatter to measure (no data, or one value everywhere): nothing can be detected on it."""
+
+
 def _noise_beside(image: np.ndarray, covered: np.ndarray | None, pixscale: float) -> float:
     """Noise of `image` outside `covered` (the large objects). Where they leave less than MIN_FREE of the field,
     what is left is their own light: then the small-scale scatter where the image has the least of it."""
@@ -103,7 +107,7 @@ def _noise_beside(image: np.ndarray, covered: np.ndarray | None, pixscale: float
         from PyAPS import aps_ifu_noise  # it imports this module
         noise = aps_ifu_noise.faint_rms(image, image, covered, pixscale)
     if not noise > 0:
-        raise ValueError("seg2d layered: no noise can be measured on this image")
+        raise NoNoise("seg2d layered: no noise can be measured on this image")
     return noise
 
 
@@ -317,6 +321,9 @@ FALLBACK_THRESH = 4.0        # then this, in noise units (0.5 false per field on
 MASK_GROW_ARCSEC = 2.0
 LIGHT_SMOOTH_ARCSEC = 2.0
 LIGHT_LIMIT = 3.0            # light above this many noise units is a source, not noise
+PEAK_ARCSEC = 4.0            # Gaussian sigma of the light taken off before sharp peaks are counted
+PEAK_SIGMA = 10.0            # a sharp peak stands this many noise units above its surroundings
+CROWDED_PEAKS = 40           # more of them than this is a crowded field (tuning fields: 0-31)
 
 
 def read_white(white_path, maps_path):
@@ -375,6 +382,15 @@ def field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_
     return result
 
 
+def sharp_peaks(white: np.ndarray, rms: float, pixscale: float) -> int:
+    """Number of bright point-like peaks of the image: how crowded the field is."""
+    ok = np.isfinite(white)
+    sharp = np.where(ok, white - smooth_image(white, PEAK_ARCSEC / pixscale), 0.0)
+    found = _extract(sharp, PEAK_SIGMA, 5, err=rms, mask=~ok, deblend_nthresh=DEBLEND_NTHRESH,
+                     deblend_cont=0.001)
+    return len(found)
+
+
 def run_field(infiles, white_path, maps_path, *, thresh=None, false_rate=0.5, stars_xy=(), apsob_flags=None,
               skip_radius: float = 0.0) -> dict:
     """Detect on one field. `thresh` fixes the threshold (in units of the measured noise); with thresh None it is
@@ -386,12 +402,28 @@ def run_field(infiles, white_path, maps_path, *, thresh=None, false_rate=0.5, st
     psf = float(np.clip(psf, DEFAULT_PSF_ARCSEC, 5.0))    # not sharper than a fibre
     minarea = beam_area(psf, pixscale)
     cal, rms = None, None
-    if thresh is None:
-        cal = field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy,
-                              apsob_flags)
-        rms, thresh = cal["rms"], cal["thresh"]
-    out = detect(white, band, pixscale, psf, thresh, rms=rms, minarea=minarea, stars_xy=stars_xy,
-                 skip_radius=skip_radius)
+    try:
+        if not np.isfinite(white).any():
+            raise NoNoise("seg2d layered: the image has no data")
+        if thresh is None:
+            cal = field_threshold(white, band, header, pixscale, psf, minarea, infiles, false_rate, stars_xy,
+                                  apsob_flags)
+            rms, thresh = cal["rms"], cal["thresh"]
+        out = detect(white, band, pixscale, psf, thresh, rms=rms, minarea=minarea, stars_xy=stars_xy,
+                     skip_radius=skip_radius)
+    except NoNoise as err:      # as sep does on such an image: no objects, and the reason on record
+        print("WARNING: %s: no objects" % err)
+        thresh = FALLBACK_THRESH if thresh is None else thresh
+        cal = dict(thresh=thresh, rms=0.0, counts=[], noise_source="no usable image", noise_images=[],
+                   mask=~np.isfinite(white))
+        out = dict(objects=[], large=[], model=np.zeros(white.shape), residual=white.copy(),
+                   segmap=np.zeros(white.shape, np.int32), rms=0.0, sky=0.0)
+    out["n_peaks"] = sharp_peaks(white, out["rms"], pixscale) if out["rms"] > 0 else 0
+    out["crowded"] = out["n_peaks"] > CROWDED_PEAKS
+    if out["crowded"]:
+        print("WARNING: seg2d layered: crowded field (%d sharp peaks): star clumps may be taken for large objects "
+              "and the noise estimate may be too high, so sources are missed; seg2d_mode = sep is safer here"
+              % out["n_peaks"])
     out.update(white=white, header=header, pixscale=pixscale, psf=psf, minarea=minarea, thresh=float(thresh),
                calibration=cal)
     return out

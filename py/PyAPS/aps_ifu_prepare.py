@@ -756,7 +756,7 @@ class ifu_seg2d ():
             print('INFO: seg2d ext_thresh and/or minarea requested as auto (None) -- '
                   'estimating from the white-light image ...')
             white_data = fits.open(self.whiteimage)[0].data.astype(np.float64)
-            est = aps_ifu_seg3d.estimate_seg2d_params(white_data)
+            est = aps_ifu_seg3d.estimate_seg2d_params(white_data, min_area_px=self.one_fibre_px())
             self._seg2d_est = est
             if self.ext_thresh is None:
                 self.ext_thresh = est['ext_thresh']
@@ -1105,6 +1105,14 @@ class ifu_seg2d ():
 
 
 
+    def one_fibre_px(self):
+        """Area of one fibre of this instrument mode on the white image, in pixels."""
+        pix = WCS(fits.getheader(self.whiteimage)).celestial.proj_plane_pixel_scales()[0].value * 3600.0
+        mode = str(fits.getheader(self.infiles[0]).get('OBSMODE', 'LIFU')).strip().upper()
+        sizes = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC
+        diameter = sizes.get(mode, sizes['LIFU'])
+        return float(np.pi * (0.5 * diameter / pix) ** 2)
+
     def object_extract_layered(self):
         """seg2d_mode = layered (aps_ifu_layered): writes the usual patch table and segmentation map, and beside
         them <head>_seg2d_layers.fits (kind, radius, lower limit, parent) and <head>_seg2d_noise.fits."""
@@ -1154,9 +1162,10 @@ class ifu_seg2d ():
             mode='layered', ext_thresh=result['thresh'], thresh_rule=self.thresh_rule, false_rate=self.false_rate,
             noise_rms=result['rms'], noise_source=(cal or {}).get('noise_source'),
             counts=(cal or {}).get('counts'),
-            calibration_ok=None if cal is None else cal['noise_source'] != 'blank-field threshold',
+            calibration_ok=None if cal is None else cal['noise_source'] not in ('blank-field threshold', 'no usable image'),
             minarea=result['minarea'], psf_arcsec=result['psf'], white_fill=self.white_fill,
             n_detected=int(n_detected), n_kept=int(len(objects)),
+            n_peaks=int(result['n_peaks']), crowded=bool(result['crowded']),
             n_large=sum(row['kind'] == 'large' for row in layers),
             n_on_large=sum(row['parent_id'] > 0 for row in layers),
             n_linked=sum(row.get('velocity_class') == 'same' for row in layers))

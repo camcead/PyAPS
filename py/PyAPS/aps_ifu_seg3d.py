@@ -1082,7 +1082,7 @@ def calibrate_sep_purity(image: np.ndarray, minarea: int, ext_thresh_grid=None,
 
 def estimate_seg2d_params(image: np.ndarray, minarea_factor: float = 1.0,
                            purity_target: float = 0.9, ext_thresh_grid=None,
-                           default_fwhm_pix: float = 4.0, verbose: bool = True):
+                           default_fwhm_pix: float = 4.0, verbose: bool = True, min_area_px: float | None = None):
     """Top-level data-driven seg2d parameter estimate: measure the PSF from
     the image, derive minarea from it, then calibrate ext_thresh by
     empirical purity at that minarea. See estimate_psf_fwhm_pix and
@@ -1092,6 +1092,9 @@ def estimate_seg2d_params(image: np.ndarray, minarea_factor: float = 1.0,
     circle the width of one measured PSF FWHM -- but never below SEG2D_FIBRE_MIN_FRAC of one fibre
     footprint when the image is a mosaic of fibre footprints (see fibre_footprint_px): the "PSF"
     measured on such an image is a single footprint, and 3 px noise peaks are not sources.
+
+    min_area_px is a floor that holds on every image: the pipeline gives the area of one fibre, because on a
+    smooth image the "most compact sources" behind the measured PSF are noise peaks of a few pixels.
 
     Falls back to default_fwhm_pix if too few compact sources were found
     to measure the PSF (e.g. a very sparse or very crowded field).
@@ -1111,6 +1114,8 @@ def estimate_seg2d_params(image: np.ndarray, minarea_factor: float = 1.0,
     minarea = minarea_psf
     if fibre_px:
         minarea = max(minarea_psf, int(round(SEG2D_FIBRE_MIN_FRAC * fibre_px)))
+    if min_area_px:     # never below what the caller knows to be the smallest real source (one fibre)
+        minarea = max(minarea, int(round(min_area_px)))
     cal = calibrate_sep_purity_ex(image, minarea, ext_thresh_grid=ext_thresh_grid,
                                   purity_target=purity_target)
     ext_thresh, curve = cal["ext_thresh"], cal["curve"]
