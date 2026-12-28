@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg2d: patch areas from a gap-aware detection, being built, off by default, 2026-12-28)
+- Step 1: fibres are placed on the cube by FIBRERA/FIBREDEC, the columns CPS builds the cube from, and an observation
+  where TARGRA/TARGDEC differ from them by more than 1.3 arcsec is flagged.
+
 ### Added (IFU seg2d: patch areas grown from the data, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 
 - `--seg2d_region grown` (IFU setting `seg2d_region`; default `ellipse`, today): the area of every seg2d patch is grown
