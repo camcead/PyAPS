@@ -128,16 +128,26 @@ def parse_vizier(text):
     return rows
 
 
+def vizier_parameters(ra, dec, radius_deg):
+    return urllib.parse.urlencode({
+        "-source": "I/355/gaiadr3", "-c": "%.7f %+.7f" % (ra, dec), "-c.rd": "%.7f" % radius_deg,
+        "-out.max": str(MAX_ROWS), "-oc.form": "d",
+        "-out": ",".join(sorted(set(_VIZIER_NAMES.values()) | {"e_Plx"}))})
+
+
+def _current(have):
+    """True when a saved catalogue was asked for with today's release and selection, and says when"""
+    return have["release"] == RELEASE and bool(have["date"]) \
+        and have["request"] == adql(have["ra"], have["dec"], have["radius_deg"])
+
+
 def query_gaia(ra, dec, radius_deg, read=_read):
     """(rows, service, query) from the first service that answers; CatalogueError when none does"""
     failures = []
     text = adql(ra, dec, radius_deg)
     data = urllib.parse.urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": text}).encode()
     attempts = [(url, url, data, parse_tap, text) for url in TAP_SERVICES]
-    parameters = urllib.parse.urlencode({
-        "-source": "I/355/gaiadr3", "-c": "%.7f %+.7f" % (ra, dec), "-c.rd": "%.7f" % radius_deg,
-        "-out.max": str(MAX_ROWS), "-oc.form": "d",
-        "-out": ",".join(sorted(set(_VIZIER_NAMES.values()) | {"e_Plx"}))})
+    parameters = vizier_parameters(ra, dec, radius_deg)
     attempts += [(url, url + "?" + parameters, None, parse_vizier, parameters) for url in VIZIER_SERVICES]
     for service, url, body, parse, query in attempts:
         try:
@@ -175,7 +185,7 @@ def _saved(ra, dec, radius_deg, path):
         have = saved["provenance"]
         apart = SkyCoord(ra * u.deg, dec * u.deg).separation(SkyCoord(have["ra"] * u.deg, have["dec"] * u.deg)).deg
         if saved["columns"] == list(COLUMNS) and _checksum(saved["rows"]) == have["sha256"] \
-                and apart + radius_deg <= have["radius_deg"] + 1e-6:
+                and _current(have) and apart + radius_deg <= have["radius_deg"] + 1e-6:
             rows = [[np.nan if v is None else v for v in row] for row in saved["rows"]]
             return _table(rows), have
     except FileNotFoundError:
@@ -183,7 +193,7 @@ def _saved(ra, dec, radius_deg, path):
     except (OSError, ValueError, KeyError, TypeError) as error:
         print("WARNING: the saved Gaia catalogue %s cannot be read: %s" % (path, error))
         return None
-    print("WARNING: the saved Gaia catalogue %s does not fit this field or is damaged: asking again" % path)
+    print("WARNING: the saved Gaia catalogue %s does not fit this field or query, or is damaged: asking again" % path)
     return None
 
 
@@ -196,6 +206,7 @@ def get_catalogue(ra, dec, radius_deg, path, query=query_gaia):
     if found is not None:
         return found
     provenance = {"release": RELEASE, "ra": float(ra), "dec": float(dec), "radius_deg": float(radius_deg),
+                  "request": adql(float(ra), float(dec), float(radius_deg)),
                   "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
     try:
         rows, service, text = query(ra, dec, radius_deg)
@@ -278,7 +289,7 @@ def classify(table, galaxies=()):
 def mask_radius(gmag, fwhm=REFERENCE_FWHM):
     """upper limit of the radius (arcsec) to mask around a star of magnitude G, for the image FWHM (arcsec)"""
     gmag = np.asarray(gmag, dtype=float)
-    radius = np.maximum(3.5, 4.0 + 1.1 * (16.0 - np.where(np.isfinite(gmag), gmag, 99.0)))
+    radius = np.maximum(3.75, 3.35 + 1.35 * (16.0 - np.where(np.isfinite(gmag), gmag, 99.0)))
     return radius * float(fwhm) / REFERENCE_FWHM
 
 

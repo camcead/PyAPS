@@ -1,0 +1,50 @@
+# Gaia stars and the whole-field target in the IFU preparation (`aps_ifu_gaia.py`)
+
+Both are off by default. With the shipped settings the preparation behaves as before.
+
+| Setting (CLI `--...`) | Default | Meaning |
+|---|---|---|
+| `seg2d_gaia_mode` | `off` | `catalog`: saved Gaia DR3 catalogue (`aps_ifu_catalog.md`); replaces `seg2d_search_gaia` and `seg2d_mask_stars` |
+| `seg2d_field_target` | `current` | `galaxy`: keep the whole-field target when a galaxy fills the field |
+| `seg2d_galaxy_table` | none | galaxies: `ra`, `dec` (deg), `d26` (arcmin), `ba`, `pa` (deg E of N) |
+| `seg2d_star_chi2_margin` | 9 | see "Class of a star" |
+
+## Stars (`catalog`)
+
+* One catalogue per field, saved as `<head>_gaia.json`: a rerun uses it and needs no network. With no catalogue the
+  stage goes on and records it (`GAIACAT = failed`): the field is then **not** known to be free of stars.
+* Positions are moved to the date of observation. With three detections on stars or more, the median offset of the
+  field is applied to the stars.
+* Detection is not masked. A detection on a star (1.5", or 0.8" with a field offset) stays a target.
+* A star whose disc (radius `mask_radius(G)`) touches another target's aperture gets a mask row in the patch table
+  (`type = M`, `flag = 4`), which the extragalactic route cuts out. Where the discs would take more than 25% of an
+  aperture, only those of highest contrast are kept. Mask rows are not classified and are numbered after the targets.
+
+## Class of a star
+
+Redrock's galaxy and quasar ranks of a detection on a star are dropped only when STAR is its best class, or its
+chi2 is within the margin of the best. The margin is 9 (redrock's `min_deltachi2`), which is meaningful only with
+the shared-fibre factor on the patch noise (`APS_BIN_COVARIANCE` on, the default). When STAR does not win, all classes
+stay and the star's mask row is withdrawn.
+
+## Whole-field target (`galaxy`)
+
+1. A galaxy of the table covers half of the valid pixels or more: the whole-field row takes its centre, D26, axis
+   ratio and angle; a detection within 2" of the centre is part of it; class and redshift come from the brightest
+   region of the ellipse that has data, away from stars.
+2. Else, detections that are not stars cover half of the valid pixels or more: the whole-field row is kept.
+3. Else as before.
+
+The table can be made from SGA-2020 with `tools/make_sga_extract.py`; none is shipped.
+
+## Output
+
+`<head>_gaia_sources.fits`: the stars with `detected` and `mask_radius`; header: catalogue state, release, date,
+service, checksum, query, field offset, rule used, chi2 margin, largest area cut, apertures with discs left out.
+
+## Not done
+
+One owner per spaxel; a mask radius from the star's contrast with the local light (the upper limit is used);
+"probable stars" without significant astrometry; candidates of the 3D detection (`reject_candidates` is not called).
+
+Tests: `tests/test_ifu_gaia.py` (no network).

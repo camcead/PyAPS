@@ -71,6 +71,7 @@ from PyAPS import aps_cube_corrections
 from PyAPS.apsPlot.source_detection import build_figure as _build_source_detection_figure
 from PyAPS.apsPlot.source_detection_3d import build_figure as _build_source_detection_3d_figure
 from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_membership
+from PyAPS import aps_ifu_gaia
 from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_seg3d
 
@@ -334,6 +335,23 @@ def update_patch_table(patch_table, class_lists=[ ['GALAXY','QSO'], ['STAR','WD'
         Note: You can use the  class_lists=[ ['GALAXY'],['QSO'], ['STAR','WD'] ] to seperate QSO and GALAXIES
     """
 
+    # mask rows made from the star catalogue: kept once, outside the area sort, numbered after the targets
+    is_mask = np.array([str(r['type']).strip() == 'M' and float(r['flag']) == aps_ifu_gaia.MASK_FLAG
+                        for r in patch_table], dtype=bool)
+    if is_mask.any():
+        targets = update_patch_table(patch_table[~is_mask], class_lists=class_lists, debug=debug,
+                                     ctarg_excluded=ctarg_excluded, resort=resort)
+        first = (int(np.max(targets['id'])) + 1) if len(targets) else 1
+        masks = Table()
+        masks['id'] = np.arange(int(is_mask.sum())) + first
+        for name in ['RA_icrs', 'DEC_icrs', 'A_world', 'B_world', 'angle', 'flag', 'type']:
+            masks[name] = patch_table[name][is_mask]
+        # split rows carry one class each: the mask rows get the same empty values
+        for name in ['Z', 'ZERR', 'ZWARN']:
+            masks[name] = np.full(len(masks), np.nan)
+        masks['CLASS'] = np.full(len(masks), '', dtype='U18')
+        return vstack([targets, masks], metadata_conflicts='silent') if len(targets) else masks
+
     from PyAPS.aps_ifu_utils import decode_class     # aps_ifu_utils imports this module
 
     index_in_class_patch_dict= dict()
@@ -577,12 +595,36 @@ def getimages(ra, dec, size=240, filters="giryz"):
 
 
 #############################################################
+def ra_extent(ra):
+    """(centre, width) in degrees of a set of right ascensions; a field may cross RA = 0"""
+    ra = np.asarray(ra, float)
+    if ra.max() - ra.min() <= 180.0:
+        return (ra.min() + ra.max()) / 2.0, ra.max() - ra.min()
+    turned = (ra + 180.0) % 360.0
+    return ((turned.min() + turned.max()) / 2.0 - 180.0) % 360.0, turned.max() - turned.min()
+
+
 class ifu_seg2d ():
 
-    def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5):
+    gaia_mode = 'off'
+    field_rules = None
+
+    def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
+                 gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0):
 
 
         self.gaia_parallax_over_error = 1.0
+        # 'off' = the query and masking below as before; 'catalog' = aps_ifu_gaia (saved catalogue, no mask on
+        # detection, stars cut only from other targets' apertures)
+        self.gaia_mode = str(gaia_mode or 'off').strip().lower()
+        assert self.gaia_mode in ('off', 'catalog'), "seg2d_gaia_mode must be 'off' or 'catalog', not %r" % gaia_mode
+        self.field_target = str(field_target or 'current').strip().lower()
+        assert self.field_target in ('current', 'galaxy'), \
+            "seg2d_field_target must be 'current' or 'galaxy', not %r" % field_target
+        galaxy_table = None if str(galaxy_table).strip().lower() in ('none', '') else galaxy_table
+        self.field_rules = None
+        if self.gaia_mode == 'catalog':
+            search_gaia, mask_stars = False, False
         # 'sep' = one SEP pass as before; 'layered' = large objects first (aps_ifu_layered), APS image only
         self.mode = str(mode or 'sep').strip().lower()
         assert self.mode in ('sep', 'layered'), "seg2d_mode must be 'sep' or 'layered', not %r" % mode
@@ -699,6 +741,15 @@ class ifu_seg2d ():
 
 
 
+        # a sidecar of an earlier run would describe a run other than this one
+        Path(self.outpath).joinpath(self.headname + '_gaia_sources.fits').unlink(missing_ok=True)
+        if self.gaia_mode == 'catalog' or self.field_target == 'galaxy':
+            header = fits.getheader(self.whiteimage)
+            self.field_rules = aps_ifu_gaia.FieldRules(
+                infiles[0], WCS(header), (header['NAXIS2'], header['NAXIS1']), self.outpath, self.headname,
+                use_gaia=self.gaia_mode == 'catalog', field_target=self.field_target,
+                galaxy_table=galaxy_table, chi2_margin=star_chi2_margin)
+
         ## check if search_gaia starts is requested
         if search_gaia:
             self.search_gaia(parallax_over_error= self.gaia_parallax_over_error)
@@ -768,14 +819,14 @@ class ifu_seg2d ():
             sys.exit('Unsupported Coordinarte franme')
 
         # Extract ranges to found boundaries of the field
-        ra_range  = [sky_range_WCS.ra.value.min(), sky_range_WCS.ra.value.max()]
+        ra_centre, ra_width = ra_extent(sky_range_WCS.ra.value)
         dec_range = [sky_range_WCS.dec.value.min(), sky_range_WCS.dec.value.max()]
 
-        wcs_param['RA_CENT']  = (ra_range[0] + ra_range[1])/2
+        wcs_param['RA_CENT']  = ra_centre
         wcs_param['DEC_CENT'] = (dec_range[0] + dec_range[1])/2
-        wcs_param['RA_WIDTH']    = (ra_range[1] - ra_range[0]) % 360
+        wcs_param['RA_WIDTH']    = ra_width
         wcs_param['DEC_WIDTH']   = dec_range[1] - dec_range[0]
-        wcs_param['MAX_WIDTH']   = np.max([wcs_param['RA_WIDTH']*np.sin(np.radians(wcs_param['DEC_CENT'])), wcs_param['DEC_WIDTH']])
+        wcs_param['MAX_WIDTH']   = np.max([wcs_param['RA_WIDTH']*np.cos(np.radians(wcs_param['DEC_CENT'])), wcs_param['DEC_WIDTH']])
 
         return icrs_wcs, wcs_param
 
@@ -869,8 +920,13 @@ class ifu_seg2d ():
         radius = u.Quantity(self.fk5_param['MAX_WIDTH'] * 0.5 * out_ratio, u.deg)
 
 
-        cone_search = Gaia.cone_search_async(central_coord, radius, table_name='gaiaedr3.gaia_source')
-        gaia_sources = cone_search.get_results()
+        try:
+            cone_search = Gaia.cone_search_async(central_coord, radius=radius, table_name='gaiaedr3.gaia_source')
+            gaia_sources = cone_search.get_results()
+        except Exception as _e:
+            print("WARNING: Gaia query failed, no stars are known in this field: %s: %s" % (type(_e).__name__, _e))
+            self.gaia_stars = None
+            return None
         gaia_stars = gaia_sources[gaia_sources['parallax_over_error'] > parallax_over_error]
 
         self.gaia_stars = gaia_stars
@@ -1083,6 +1139,8 @@ class ifu_seg2d ():
             if len(coords):
                 x, y = self.extc_wcs.world_to_pixel(coords)
                 stars = list(zip(np.atleast_1d(x).tolist(), np.atleast_1d(y).tolist()))
+        if self.gaia_mode == 'catalog':
+            stars = self.field_rules.star_pixels()
         # a given threshold wins; else the false-detection rate; else the fixed APS value
         thresh = self.explicit_thresh
         if thresh is None and self.false_rate is None:
@@ -1148,6 +1206,22 @@ class ifu_seg2d ():
         except Exception as _e:
             print("WARNING: source detection figure not written: %s: %s" % (type(_e).__name__, _e))
 
+
+
+    def _apply_field_rules(self, patch_table, extc_table):
+        """whole-field target and star mask rows (aps_ifu_gaia); the target rows are not changed"""
+        image = fits.getdata(self.whiteimage).astype(np.float64)
+        labels = None
+        if extc_table is not None and self.segmap is not None:
+            # label k of the segmentation map is object k-1; the T rows are the objects in order of flux
+            flux = Table(self.objects)
+            flux['label'] = np.arange(len(flux)) + 1
+            flux.sort('flux', reverse=True)
+            labels = [int(v) for v in flux['label']]
+        fwhm = self.seg2d_summary.get('psf_arcsec')
+        if not fwhm and self._seg2d_est:
+            fwhm = self._seg2d_est['fwhm_pix'] * aps_ifu_gaia.pixel_scale(self.field_rules.wcs)
+        return self.field_rules.apply(patch_table, image, segmap=self.segmap, labels=labels, fwhm=fwhm)
 
 
     def create_aps_targets(self):
@@ -1240,6 +1314,9 @@ class ifu_seg2d ():
                                     'M' # type M:mask, T: Target, C: Centre
                         ])
 
+
+        if self.field_rules is not None:
+            patch_table = self._apply_field_rules(patch_table, extc_table)
 
         ### Step 5 (method 1): Create empty columns for redshift/classification info
         # patch_table.add_column(np.nan, name='Z')
@@ -1338,9 +1415,8 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     ra_vals   = sky.ra.value
     dec_vals  = sky.dec.value
 
-    ra_cent  = (ra_vals.min()  + ra_vals.max())  / 2.0
+    ra_cent, ra_width = ra_extent(ra_vals)
     dec_cent = (dec_vals.min() + dec_vals.max()) / 2.0
-    ra_width  = (ra_vals.max()  - ra_vals.min())  % 360
     dec_width = dec_vals.max() - dec_vals.min()
 
     patch_table = Table()
@@ -1394,7 +1470,7 @@ def _patch_redshift(*args, **kwargs):
 
 def ifu_class(infiles, headname, patch_file, class_templates, class_templates_ARC=None,\
     aps_ids=None, mask_aps_ids=None ,z_rad=1.5, wlranges= None,figdir= None, ncpus=2, arms_ratio=None,join_arms=False, class_ntop=1, catdir=None, caldir=None, IFU_config_dir=None,targclass=None,targsrvy=None,
-    spaxel_weighted_lsf=True, patch_errors=None ):
+    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None ):
     """
     patch_errors : list, optional
         Gets one entry per patch without a redshift (see aps_ifu_patch_status).
@@ -1489,7 +1565,10 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
 
     ## Loop over all targets in the patch_table (including mask targets, if any)
 
+    withdrawn = []          # star masks of detections that are not clearly stars
     for trgs in patch_table:
+        if str(trgs['type']).strip() == 'M' and float(trgs['flag']) == aps_ifu_gaia.MASK_FLAG:
+            continue
     #     if trgs['type']=='C':
     #         continue
 
@@ -1504,6 +1583,8 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
         Z_diam=np.min([trgs['A_world']*3600.0, trgs['B_world']*3600.0, z_rad *2.0 ])
 
         area = [trgs['RA_icrs'],trgs['DEC_icrs'],Z_diam,Z_diam,0]
+        if field_rules is not None:
+            area[0], area[1] = field_rules.class_area(trgs)
 
         print('**************************************************************')
         print('Adding class and redshift info to the patch %d' %(trgs['id']))
@@ -1529,7 +1610,25 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
         trgs_class_list = [clslist_i.decode() if isinstance(clslist_i, bytes) else clslist_i for clslist_i in trgs_class_list_dummy]
         trgs['CLASS'] = np.array(trgs_class_list)
 
+        if field_rules is not None and field_rules.is_star(trgs):
+            chi2 = zbest['CHI2'] if 'CHI2' in zbest.colnames else None
+            keep = field_rules.keep_classes(trgs, zbest['CLASS'], chi2)
+            best = aps_ifu_gaia.class_names(zbest['CLASS'])[0]
+            if keep.all() and best not in aps_ifu_gaia.STAR_CLASSES:
+                withdrawn.append((float(trgs['RA_icrs']), float(trgs['DEC_icrs'])))
+                print('NOTE: patch %d is on a Gaia star but its best class is %s: all classes kept' % (trgs['id'], best))
+            for k in np.flatnonzero(~keep):
+                trgs['CLASS'][k] = ''
+                trgs['Z'][k] = trgs['ZERR'][k] = trgs['ZWARN'][k] = np.nan
+
         print('Patch info updated')
+
+    for ra, dec in withdrawn:
+        own = [i for i, r in enumerate(patch_table) if str(r['type']).strip() == 'M'
+               and float(r['flag']) == aps_ifu_gaia.MASK_FLAG
+               and abs(float(r['RA_icrs']) - ra) * np.cos(np.radians(dec)) * 3600 <= 1.5
+               and abs(float(r['DEC_icrs']) - dec) * 3600 <= 1.5]
+        patch_table.remove_rows(own)
 
     ## if the input patch_file is fits or ASCII, we update that as well (now with the updated class params).
     if Path(patch_file).suffix == '.fits':
@@ -1620,6 +1719,10 @@ def ifu_worker_prepare(
     seg2d_extract=True,
     seg2d_exclude_ctarg=True,
     seg2d_mask_stars=True,
+    seg2d_gaia_mode="off",
+    seg2d_field_target="current",
+    seg2d_galaxy_table=None,
+    seg2d_star_chi2_margin=9.0,
     seg2d_ext_thresh=2.5,
     seg2d_minarea=400,
     seg2d_deblend_nthresh=4,
@@ -1893,6 +1996,7 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     # 3. 2D segmentation (preparation mode only)
     # ------------------------------------------------------------------
+    field_rules = None
     if seg2d:
         print("INFO: Running 2D segmentation...")
         ifu_seg2d_out = ifu_seg2d(
@@ -1915,8 +2019,13 @@ def ifu_worker_prepare(
             max_targets=seg2d_max_targets,
             deblend_mode=seg2d_deblend_mode,
             deblend_params=seg2d_deblend_params,
+            gaia_mode=seg2d_gaia_mode,
+            field_target=seg2d_field_target,
+            galaxy_table=seg2d_galaxy_table,
+            star_chi2_margin=seg2d_star_chi2_margin,
         )
         patch_file  = ifu_seg2d_out.get_targets_fname()
+        field_rules = getattr(ifu_seg2d_out, "field_rules", None)
         class_patch = True   # always classify after segmentation
 
     # ------------------------------------------------------------------
@@ -2056,7 +2165,8 @@ def ifu_worker_prepare(
             arms_ratio=arms_ratio, class_ntop=class_ntop,join_arms=False,
             catdir=catdir, caldir=caldir,
             IFU_config_dir=IFU_config_dir,targclass=targclass,targsrvy=targsrvy,
-            patch_errors=patch_errors
+            patch_errors=patch_errors,
+            field_rules=field_rules
         )
 
     # ------------------------------------------------------------------
@@ -2074,7 +2184,10 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     ctarg_excluded = False
 
-    if seg2d_exclude_ctarg:
+    if seg2d_exclude_ctarg and field_rules is not None and field_rules.keep_field:
+        print("DEBUG: keeping the central target: the field is filled (%s rule)" % field_rules.rule)
+        wp_table = deepcopy(patch_table)
+    elif seg2d_exclude_ctarg:
         if aps_ifu_patch_status.count_usable(patch_table, types=("T",)) > 0:
             print(
                 "DEBUG: seg2d_exclude_ctarg=True — removing central target "
@@ -2252,6 +2365,15 @@ def ifu_runner(options=None):
             (("--seg2d_extract",), dict(type=str2bool, default=True)),
             (("--seg2d_exclude_ctarg",), dict(type=str2bool, default=True)),
             (("--seg2d_mask_stars",), dict(type=str2bool, default=True)),
+            (("--seg2d_gaia_mode",), dict(type=str, default="off", choices=("off", "catalog"),
+                help="'off' (default): the earlier Gaia options; 'catalog': saved Gaia DR3 catalogue, stars kept "
+                     "as targets and cut only from other apertures (doc/aps_ifu_gaia.md)")),
+            (("--seg2d_field_target",), dict(type=str, default="current", choices=("current", "galaxy"),
+                help="'galaxy': keep the whole-field target when a galaxy fills the field")),
+            (("--seg2d_galaxy_table",), dict(type=none_or_str, default=None,
+                help="table of galaxies (ra, dec, d26 in arcmin, ba, pa) for the galaxy rule")),
+            (("--seg2d_star_chi2_margin",), dict(type=float, default=9.0,
+                help="a star beats a galaxy class also when its chi2 is within this of the best (default 9; 0: only when best)")),
             (("--seg2d_ext_thresh",), dict(type=none_or_str, default=2.5)),
             (("--seg2d_minarea",), dict(type=none_or_str, default=400.0)),
             (("--seg2d_deblend_nthresh",), dict(type=none_or_str, default=4)),
@@ -2368,6 +2490,10 @@ def ifu_runner(options=None):
         seg2d_extract=args.seg2d_extract,
         seg2d_exclude_ctarg=args.seg2d_exclude_ctarg,
         seg2d_mask_stars=args.seg2d_mask_stars,
+        seg2d_gaia_mode=args.seg2d_gaia_mode,
+        seg2d_field_target=args.seg2d_field_target,
+        seg2d_galaxy_table=args.seg2d_galaxy_table,
+        seg2d_star_chi2_margin=args.seg2d_star_chi2_margin,
         seg2d_ext_thresh=seg2d_ext_thresh_val,
         seg2d_minarea=seg2d_minarea_val,
         seg2d_deblend_nthresh=seg2d_deblend_nthresh_val,
