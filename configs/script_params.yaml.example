@@ -179,19 +179,13 @@ seg2d_radii_factor: '8.0'
 # (see doc/aps_ifu_prepare.md). Both default False -- 2D SExtractor remains the
 # default/only detection method unless explicitly enabled here.
 seg3d: 'False'
-# seg3d_lmin/lmax: default here is the LOWRES (LIFULR/MIFULR) blue+red
-# combined native wavelength coverage (measured from real L1 headers:
-# blue 3600-5955A, red 5820-9490A), trimmed by ~100A at each end (worse
-# flat-fielding/wavelength-solution reliability right at an arm's true
-# edge). HIGHRES (LIFUHR/MIFUHR) surveys override this via their own
-# IFU_params JSON (measured HR coverage: blue 4695-5505A, red 5930-6840A,
-# with a real gap between the two arms -- load_wavelength_range/mask_gaps
-# handles that gap automatically) -- see doc/aps_ifu_prepare.md.
-seg3d_lmin: '3700.0'
-seg3d_lmax: '9390.0'
+# seg3d_lmin/lmax: 'None' searches the whole range of every arm, each arm on its own wavelength grid
+# (ranges read from the data). A number clips the search, see doc/aps_ifu_prepare.md.
+seg3d_lmin: 'None'
+seg3d_lmax: 'None'
 seg3d_threshold: '6.0'
 seg3d_spatial_bin: '4'
-seg3d_continuum_method: 'pca'
+seg3d_continuum_method: 'median'
 seg3d_ivar_calibration: 'per-wave'
 seg3d_fig: 'True'
 seg3d_min_npix: '3'

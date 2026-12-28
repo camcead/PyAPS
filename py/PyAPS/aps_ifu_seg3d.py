@@ -35,16 +35,18 @@ changing them:
     original failure mode: purity goes *negative* and gets *worse* at
     higher SNR threshold, because real (if unremarkable) noise
     fluctuations cross nominal thresholds far too easily.
-  - PCA/eigenspectrum continuum subtraction (ORIGIN-style) is needed, not
-    a running-mean/median high-pass filter: a real stellar absorption or
-    emission line is a narrow spectral *feature*, not continuum curvature,
-    and no amount of smoothing removes it. A low-rank eigenspectrum basis
-    built from the field's own spaxels captures line shapes that recur
-    across many continuum-bearing spaxels (even ones too faint for the sep
-    broadband catalog) while leaving genuinely rare, spaxel-unique
-    emission lines in the residual.
+  - the continuum is a running median of 300 A over the valid channels of
+    each spaxel, repeated with the first-pass lines left out. It has no
+    random start, so the same cube gives the same table (the eigenspectrum
+    subtraction, still selectable as "pca", does not).
 
-Even with both fixes, purity plateaus around 0.6-0.8 rather than reaching
+The filtered cube is divided by its own scatter, measured per wavelength
+layer and arm on spaxels without sources, so the threshold refers to the
+noise the data show (spaxels share fibres, so errors do not add in
+quadrature). A position is searched when at least half of the template has
+data; a partly covered spatial bin is scaled to its full area.
+
+Purity plateaus around 0.6-0.8 rather than reaching
 1 (see post_veto_purity_scan / the returned 'purity_scan' entry) -- that
 residual contamination needs a different class of tool (injection-recovery
 testing, or a trained classifier on the candidate list, as ORIGIN/MUSE-Wide
@@ -88,7 +90,8 @@ from astropy.wcs import WCS
 from astropy.table import Table, hstack, vstack
 from scipy import ndimage
 
-from PyAPS.aps_utils import APSOB
+from PyAPS.aps_utils import APSOB, a2v
+from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
 from PyAPS import aps_cube_corrections
 
 FWHM_SIGMA = 2.3548200450309493  # 2*sqrt(2*ln2)
@@ -277,6 +280,40 @@ def load_wavelength_range(infiles: list[str], lmin: float, lmax: float, *,
     return Cube(data, ivar, ref_header, wave, collapse, collapse_ivar)
 
 
+def arm_ranges(infiles: list[str], lmin: float | None = None, lmax: float | None = None) -> list[tuple[str, float, float]]:
+    """(file, lo, hi) of every arm that is searched, blue first. The ranges come from the files' own headers;
+    lmin / lmax only clip them (None = the whole arm). An arm that adds less than 20 A to the others is left out."""
+    arms = []
+    for f in infiles:
+        lo, hi = _native_wave_range(f)
+        lo = lo if lmin is None else max(lo, lmin)
+        hi = hi if lmax is None else min(hi, lmax)
+        if hi > lo:
+            arms.append((f, lo, hi))
+    kept: list[tuple[str, float, float]] = []
+    for f, lo, hi in sorted(arms, key=lambda a: a[1] - a[2]):          # widest first
+        covered = sum(max(0.0, min(hi, h) - max(lo, l)) for _, l, h in kept)
+        if (hi - lo) - covered >= 20.0:
+            kept.append((f, lo, hi))
+        else:
+            print(f"aps_ifu_seg3d: {f} adds nothing to the other arms in [{lo:.1f}, {hi:.1f}]A, not searched")
+    if not kept:
+        raise ValueError(f"None of {list(infiles)} overlap the requested wavelength range [{lmin}, {lmax}]A")
+    return sorted(kept, key=lambda a: a[1])
+
+
+def merge_arm_candidates(cands: list[Candidate], dxy: int = 3, dwave: float = 5.0) -> list[Candidate]:
+    """One line seen by two arms where they overlap is one candidate: keep the higher S/N. Candidates of the
+    same arm are left as they are (dedupe_candidates has seen them)."""
+    kept: list[Candidate] = []
+    for c in sorted(cands, key=lambda c: -c.snr):
+        if any(k.arm != c.arm and abs(c.ix - k.ix) <= dxy and abs(c.iy - k.iy) <= dxy and abs(c.wave - k.wave) <= dwave
+               for k in kept):
+            continue
+        kept.append(c)
+    return kept
+
+
 def rebin_wcs(wcs: WCS, bin_factor: int) -> WCS:
     """WCS for a block-binned image (bin_factor x bin_factor, starting at
     pixel 0) -- standard CRPIX/CD rescaling, exact for the no-rotation case
@@ -325,7 +362,7 @@ def apply_wavelength_mask(ivar: np.ndarray, good_wave: np.ndarray) -> np.ndarray
 
 
 def bin_cube_spatial(data: np.ndarray, ivar: np.ndarray, bin_factor: int,
-                      min_valid_frac: float = 0.8):
+                      min_valid_frac: float = 0.25):
     """Flux-conserving spatial rebinning by bin_factor x bin_factor blocks.
 
     Flux is summed (correct for an additive quantity spread over more
@@ -340,18 +377,11 @@ def bin_cube_spatial(data: np.ndarray, ivar: np.ndarray, bin_factor: int,
     (adjacent native spaxels are correlated), but this is the standard
     first-order treatment, and the pipeline's own purity self-check
     (post_veto_purity_scan) is re-run post-binning to verify empirically
-    rather than assume it's exact. Bins with fewer than min_valid_frac of
-    their sub-pixels unmasked are themselves masked (ivar=0) rather than
-    extrapolated from a partial footprint (relevant at the field-of-view
-    edge/footprint boundary).
-
-    min_valid_frac default raised from an earlier 0.5 to 0.8: on real WEAVE
-    data, a 4x4 bin at the oval/hex footprint boundary that was only ~50%
-    covered still got treated as a normal bin, and several of the highest-
-    SNR matched-filter "candidates" turned out to sit exactly 1 binned
-    pixel from the coverage edge (see edge_distance_veto) -- a stricter
-    floor keeps genuinely marginal-coverage bins out of the detection grid
-    entirely instead of letting them in with reduced but nonzero weight.
+    rather than assume it's exact. A bin with at least min_valid_frac of its
+    sub-pixels valid is scaled to the full area of the bin (flux by
+    n_full / n_valid, variance by its square); below that it has no weight.
+    One undithered pointing covers about a third of the spaxels, so a high
+    floor would leave such a cube with nothing to search.
     """
     nwave, ny, nx = data.shape
     ny2, nx2 = ny - (ny % bin_factor), nx - (nx % bin_factor)
@@ -374,7 +404,9 @@ def bin_cube_spatial(data: np.ndarray, ivar: np.ndarray, bin_factor: int,
     ivar_binned = np.where(good & (var_binned > 0),
                             np.divide(1.0, var_binned, out=np.zeros_like(var_binned), where=var_binned > 0),
                             0.0)
-    flux_binned = np.where(good, flux_binned, 0.0)
+    scale = bin_factor * bin_factor / np.maximum(npix_binned, 1)
+    flux_binned = np.where(good, flux_binned * scale, 0.0)
+    ivar_binned = ivar_binned / scale ** 2
     return flux_binned, ivar_binned
 
 
@@ -503,6 +535,33 @@ def continuum_subtract_robust(data: np.ndarray, window: int = 151, niter: int = 
     return data - cont
 
 
+def continuum_subtract_median(data: np.ndarray, ivar: np.ndarray, dwave_A: float, width_A: float = 300.0,
+                              clip_sigma: float = 4.0) -> np.ndarray:
+    """Data minus a running median of width_A along the spectrum, per spaxel, over the channels with weight.
+
+    Second pass: the channels further than clip_sigma from the first median (lines, in emission or absorption)
+    are left out of the median. Channels without weight come out as 0. No random start: the same input gives the
+    same output.
+    """
+    size = max(3, int(round(width_A / dwave_A))) | 1
+    out = np.zeros_like(data)
+    _, ny, nx = data.shape
+    for y in range(ny):
+        for x in range(nx):
+            idx = np.flatnonzero(ivar[:, y, x] > 0)
+            if idx.size < 3:
+                continue
+            values = data[idx, y, x]
+            continuum = ndimage.median_filter(values, size=min(size, idx.size), mode="reflect")
+            resid = values - continuum
+            keep = np.abs(resid) <= clip_sigma * 1.4826 * np.median(np.abs(resid))
+            if 3 <= keep.sum() < idx.size:
+                continuum = np.interp(idx, idx[keep], ndimage.median_filter(
+                    values[keep], size=min(size, int(keep.sum())), mode="reflect"))
+            out[idx, y, x] = values - continuum
+    return out
+
+
 def continuum_subtract_pca(data: np.ndarray, ivar: np.ndarray, good_wave: np.ndarray,
                             n_components: int = 15, niter: int = 2,
                             clip_sigma: float = 4.0) -> np.ndarray:
@@ -576,13 +635,8 @@ def matched_filter_snr(residual: np.ndarray, ivar: np.ndarray, spatial_sigma_pix
     Both sums are separable 3D convolutions, implemented as three
     sequential 1D convolutions per term instead of one heavy 3D one.
 
-    min_coverage_frac guards against the division-blowup right at the edge
-    of the cube's unmasked footprint (WEAVE LIFU's oval/hex footprint
-    boundary, or the wavelength-mask edges): where most neighbours within
-    the kernel support have ivar==0, D -> 0 while N does not shrink
-    proportionally, producing spuriously huge SNR that is a coverage
-    artifact, not a detection. SNR is zeroed wherever the local D falls
-    below min_coverage_frac * the typical (median) D in well-covered voxels.
+    A position is searched when at least min_coverage_frac of the template (weighted as in the sum above) has
+    data; elsewhere the value is 0. This covers the edge of the field, fibre gaps and masked wavelengths.
     """
     k_spec = _gauss_kernel_1d(spectral_sigma_pix)
     k_spat = _gauss_kernel_1d(spatial_sigma_pix)
@@ -597,13 +651,38 @@ def matched_filter_snr(residual: np.ndarray, ivar: np.ndarray, spatial_sigma_pix
     D = conv1(conv1(conv1(w, k_spec2, 0), k_spat2, 1), k_spat2, 2)
     D = np.clip(D, 0, None)
 
-    good = D > 0
-    d_typical = np.median(D[good]) if np.any(good) else 0.0
-    well_covered = good & (D >= min_coverage_frac * d_typical)
+    valid = (ivar > 0).astype(N.dtype)
+    coverage = conv1(conv1(conv1(valid, k_spec2, 0), k_spat2, 1), k_spat2, 2)
+    coverage /= k_spec2.sum() * k_spat2.sum() ** 2
+    well_covered = (D > 0) & (coverage >= min_coverage_frac - 1e-6)
 
     snr = np.zeros_like(N)
     snr[well_covered] = N[well_covered] / np.sqrt(D[well_covered])
     return snr
+
+
+MIN_FREE_SPAXELS = 50
+
+
+def measured_noise(snr_cube: np.ndarray, free: np.ndarray) -> np.ndarray:
+    """The scatter of the filtered values in each wavelength layer, on the spaxels without sources (free, 2D):
+    1.4826 * median(|value|). The filtered cube divided by it has the noise the data show, whatever the variance
+    of the cube says (spaxels share fibres, so their errors do not add in quadrature). Layers with fewer than
+    MIN_FREE_SPAXELS searched spaxels take the value interpolated from the others.
+    """
+    nwave = snr_cube.shape[0]
+    scatter = np.full(nwave, np.nan)
+    for i in range(nwave):
+        values = snr_cube[i][free]
+        values = values[values != 0]
+        if values.size >= MIN_FREE_SPAXELS:
+            scatter[i] = 1.4826 * np.median(np.abs(values))
+    known = np.isfinite(scatter) & (scatter > 0)
+    if not known.any():
+        values = snr_cube[:, free]
+        values = values[values != 0]
+        return np.full(nwave, 1.4826 * np.median(np.abs(values)) if values.size else 1.0)
+    return np.interp(np.arange(nwave), np.flatnonzero(known), scatter[known])
 
 
 # ----------------------------------------------------------------------
@@ -619,6 +698,8 @@ class Candidate:
     snr: float
     npix: int
     template_fwhm_pix: float = 0.0
+    arm: int = 0
+    exposure_snr: float = float("nan")     # line S/N without the strongest exposure; nan: not checked
 
 
 def extract_candidates(snr_cube: np.ndarray, wave: np.ndarray, threshold: float,
@@ -761,35 +842,98 @@ def coincidence_veto(cands: list[Candidate], wave: np.ndarray, wave_tol_pix: int
     return kept, bad_waves
 
 
-def edge_distance_veto(cands: list[Candidate], good_bins: np.ndarray,
-                        min_dist_px: float = 3.0) -> list[Candidate]:
-    """Reject candidates within min_dist_px (Euclidean, detection-grid
-    pixels) of the nearest edge of the spatial coverage mask.
+#: radius in native spaxels of the closing that bridges the gaps between fibres of one pointing
 
-    The spatial matched-filter kernel has a finite support radius (~2
-    binned pixels at this module's defaults); a candidate whose peak sits
-    within that radius of the coverage-mask boundary has necessarily lost
-    real kernel support on one side. min_coverage_frac in
-    matched_filter_snr does not always catch this cleanly in practice --
-    confirmed on real WEAVE data: several of the highest-SNR "candidates"
-    sat exactly 1 binned pixel from the edge (SNR 37-38, ranked #2 and #3
-    overall), and 33% of all candidates were within 2 binned pixels of it.
-    This is the direct, easy-to-verify complement to that guard.
 
-    good_bins: 2D (ny, nx) boolean coverage mask of the detection grid,
-    e.g. np.any(ivar > 0, axis=0) on the (already spatially binned) ivar
-    cube -- reflects exactly which bins survived bin_cube_spatial's
-    min_valid_frac gate.
-    """
-    if not cands:
-        return cands
-    edt = ndimage.distance_transform_edt(good_bins)
-    ny, nx = good_bins.shape
-    kept = []
-    for c in cands:
-        if 0 <= c.iy < ny and 0 <= c.ix < nx and edt[c.iy, c.ix] >= min_dist_px:
-            kept.append(c)
-    return kept
+# ----------------------------------------------------------------------
+# Every exposure has to show the line
+# ----------------------------------------------------------------------
+# A cube stacks a few single exposures. A cosmic ray left in one of them becomes a narrow, positive, compact
+# feature of the cube, which looks like an emission line and which the sign-flipped search cannot count (it is
+# never negative). A real line is in every exposure that covers the position, so its S/N from all exposures
+# but the strongest stays high.
+
+MIN_EXPOSURE_SNR = 3.0
+
+
+def read_exposures(cube_file: str) -> list[dict]:
+    """The single exposures behind a cube: wavelengths (air), fibre positions, data and inverse variance."""
+    exposures = []
+    for path in resolve_single_exposure_files(cube_file) or []:
+        with fits.open(path) as hdul:
+            arm = hdul[1].name.split("_")[0]
+            header = hdul[arm + "_DATA"].header
+            step = header.get("CD1_1", header.get("CDELT1"))
+            table = hdul["FIBTABLE"].data
+            exposures.append(dict(
+                wave=header["CRVAL1"] + (np.arange(header["NAXIS1"]) + 1 - header.get("CRPIX1", 1)) * step,
+                ra=np.asarray(table["FIBRERA"], float), dec=np.asarray(table["FIBREDEC"], float),
+                data=np.nan_to_num(np.asarray(hdul[arm + "_DATA"].data, np.float32)),
+                ivar=np.nan_to_num(np.asarray(hdul[arm + "_IVAR"].data, np.float32))))
+    return exposures
+
+
+def _line_in_exposure(exposure, ra, dec, wave, half_A, radius, sigma, continuum_A=20.0):
+    """(line signal, error) of one exposure from the fibres within radius arcsec, or None without data."""
+    dist = np.hypot((exposure["ra"] - ra) * np.cos(np.radians(dec)), exposure["dec"] - dec) * 3600.0
+    rows = np.flatnonzero(dist < radius)
+    chan = np.flatnonzero(np.abs(exposure["wave"] - wave) <= continuum_A)
+    if not rows.size or not chan.size:
+        return None
+    window = np.abs(exposure["wave"][chan] - wave) <= half_A
+    spec = exposure["data"][np.ix_(rows, chan)].astype(float)
+    ivar = exposure["ivar"][np.ix_(rows, chan)].astype(float)
+    around = np.ma.array(spec, mask=(ivar <= 0) | window[None, :])
+    continuum = np.ma.median(around, axis=1).filled(0.0)
+    used = window[None, :] & (ivar > 0)
+    flux = np.where(used, spec - continuum[:, None], 0.0).sum(axis=1)
+    var = np.where(used, 1.0 / np.where(used, ivar, 1.0), 0.0).sum(axis=1)
+    good = var > 0
+    if not good.any():
+        return None
+    weight = np.exp(-0.5 * (dist[rows] / sigma) ** 2)[good]
+    norm = np.sum(weight ** 2 / var[good])
+    return float(np.sum(weight * flux[good] / var[good]) / norm), float(1.0 / np.sqrt(norm))
+
+
+def snr_without_strongest(values) -> float:
+    """S/N of the (signal, error) pairs combined after leaving out the one with the highest S/N; nan below two."""
+    if len(values) < 2:
+        return float("nan")
+    strongest = int(np.argmax([f / e for f, e in values]))
+    flux = np.array([f for i, (f, _) in enumerate(values) if i != strongest])
+    weight = np.array([1.0 / e ** 2 for i, (_, e) in enumerate(values) if i != strongest])
+    return float(np.sum(flux * weight) / np.sqrt(np.sum(weight)))
+
+
+def check_exposures(cands: list[Candidate], wcs: WCS, cube_files: list[str], dwave_A: list[float], *,
+                    vacuum: bool, pixscale_arcsec: float) -> int:
+    """Set exposure_snr of every candidate from the single exposures behind the cube of its arm.
+    cube_files and dwave_A are per arm. Returns the number that could not be checked (fewer than two exposures
+    at the position, or the single exposures cannot be read)."""
+    unchecked = 0
+    for arm, cube_file in enumerate(cube_files):
+        mine = [c for c in cands if c.arm == arm]
+        if not mine:
+            continue
+        exposures = read_exposures(cube_file)
+        if len(exposures) < 2:
+            print(f"  WARNING: {cube_file}: {len(exposures)} single exposure(s) readable; its candidates are not "
+                  "checked exposure by exposure and are not promoted")
+            unchecked += len(mine)
+            continue
+        half = 0.5 if aps_cube_corrections.ifu_mode(fits.getheader(cube_file, 0)) == "MIFU" else 1.0
+        radius, sigma = max(2.5 * half, 1.25 * pixscale_arcsec), max(1.1 * half, 0.55 * pixscale_arcsec)
+        sky = wcs.pixel_to_world(np.array([c.ix for c in mine], float), np.array([c.iy for c in mine], float))
+        for c, ra, dec in zip(mine, np.atleast_1d(sky.ra.deg), np.atleast_1d(sky.dec.deg)):
+            wave = c.wave
+            if vacuum:                                        # the single exposures are in air wavelengths
+                wave = wave - float(a2v(np.array([wave]))[0] - wave)
+            half_A = max(0.5 * c.template_fwhm_pix, 1.0) * dwave_A[arm]
+            values = [_line_in_exposure(e, ra, dec, wave, half_A, radius, sigma) for e in exposures]
+            c.exposure_snr = snr_without_strongest([v for v in values if v is not None])
+            unchecked += not np.isfinite(c.exposure_snr)
+    return unchecked
 
 
 # ----------------------------------------------------------------------
@@ -803,42 +947,41 @@ SCAN_THRESHOLDS = (7.0, 8.0, 9.0, 10.0, 12.0, 15.0, 18.0, 21.0, 25.0, 30.0, 40.0
 
 def catalog_at_threshold(snr_cubes, fwhms_pix, residual, wave, threshold,
                           resolvedness_min_frac, max_npix, coincidence_min_count,
-                          good_bins=None, min_edge_dist_px=3.0, min_npix=3) -> list[Candidate]:
+                          min_npix=3) -> list[Candidate]:
     """The full veto chain (bank -> dedupe -> resolvedness -> compactness ->
-    coincidence -> edge-distance), re-thresholding pre-computed SNR cubes
+    coincidence), re-thresholding pre-computed SNR cubes
     instead of recomputing the matched filter -- lets many thresholds be
-    scanned for the price of one matched-filter pass per bank width.
-    good_bins=None skips the edge-distance veto (e.g. for callers without
-    a coverage mask handy)."""
+    scanned for the price of one matched-filter pass per bank width."""
     cands = bank_candidates_from_cubes(snr_cubes, fwhms_pix, wave, threshold)
     cands = resolvedness_filter(cands, residual, min_frac=resolvedness_min_frac)
     cands = spatial_extent_veto(cands, max_npix=max_npix, min_npix=min_npix)
     cands, _ = coincidence_veto(cands, wave, min_count=coincidence_min_count)
-    if good_bins is not None:
-        cands = edge_distance_veto(cands, good_bins, min_dist_px=min_edge_dist_px)
     return cands
 
 
-def post_veto_purity_scan(snr_pos, snr_neg, fwhms, residual, wave, thresholds,
-                           resolvedness_min_frac, max_npix, coincidence_min_count,
-                           good_bins=None, min_edge_dist_px=3.0, min_npix=3):
-    """Purity of the FINAL (post-veto) catalog vs SNR threshold -- the
-    object actually shipped as the catalog, both signs, using pre-computed
-    SNR cubes so the expensive matched-filter convolution runs once per
-    bank width regardless of how many thresholds are scanned. Returns a
-    list of (threshold, n_pos, n_neg, purity) tuples."""
+def veto_scan_lists(snr_pos, snr_neg, fwhms, residual, wave, thresholds, arm: int = 0, **vetoes):
+    """{threshold: (candidates, sign-flipped candidates)} of one arm after the full veto chain, from pre-computed
+    SNR cubes (the matched filter runs once per bank width however many thresholds are scanned)."""
+    flipped = -residual
+    lists = {}
+    for t in thresholds:
+        pos = catalog_at_threshold(snr_pos, fwhms, residual, wave, t, **vetoes)
+        neg = catalog_at_threshold(snr_neg, fwhms, flipped, wave, t, **vetoes)
+        for c in pos + neg:
+            c.arm = arm
+        lists[t] = (pos, neg)
+    return lists
+
+
+def post_veto_purity_scan(arm_lists, thresholds, dwave: float = 5.0):
+    """Purity of the FINAL (post-veto) catalog vs SNR threshold -- the object actually shipped as the catalog,
+    both signs, all arms together (veto_scan_lists of each). Returns a list of
+    (threshold, n_pos, n_neg, purity) tuples."""
     results = []
     for t in thresholds:
-        pos = catalog_at_threshold(snr_pos, fwhms, residual, wave, t,
-                                    resolvedness_min_frac, max_npix, coincidence_min_count,
-                                    good_bins=good_bins, min_edge_dist_px=min_edge_dist_px,
-                                    min_npix=min_npix)
-        neg = catalog_at_threshold(snr_neg, fwhms, -residual, wave, t,
-                                    resolvedness_min_frac, max_npix, coincidence_min_count,
-                                    good_bins=good_bins, min_edge_dist_px=min_edge_dist_px,
-                                    min_npix=min_npix)
-        purity = 1 - len(neg) / max(len(pos), 1)
-        results.append((float(t), len(pos), len(neg), purity))
+        n_pos = len(merge_arm_candidates([c for lists in arm_lists for c in lists[t][0]], dwave=dwave))
+        n_neg = len(merge_arm_candidates([c for lists in arm_lists for c in lists[t][1]], dwave=dwave))
+        results.append((float(t), n_pos, n_neg, 1 - n_neg / max(n_pos, 1)))
     return results
 
 
@@ -1383,7 +1526,7 @@ def resolve_group_min_snr(group_purity_scan, min_snr_floor: float = 10.0,
 
 
 def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
-                         group_radius_px: float = 0.0) -> Table:
+                         group_radius_px: float = 0.0, exposure_test: bool = False) -> Table:
     """Build the on-disk candidate catalog (Astropy Table) from a
     flag_line_only() result. Positions are in the (possibly spatially
     binned) pixel grid used for detection; RA/Dec come from that same
@@ -1398,10 +1541,13 @@ def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
     decide multi-line promotion; see its docstring.
     """
     if not flagged:
-        return Table(names=["id", "ix", "iy", "RA_icrs", "DEC_icrs", "wave_A", "snr", "npix",
+        empty = Table(names=["id", "ix", "iy", "RA_icrs", "DEC_icrs", "wave_A", "snr", "npix",
                              "fwhm_template_pix", "no_continuum_counterpart",
                              "group_id", "n_group_lines"],
-                     dtype=[int, int, int, float, float, float, float, int, float, bool, int, int])
+                      dtype=[int, int, int, float, float, float, float, int, float, bool, int, int])
+        if exposure_test:
+            empty["exposure_snr"] = np.zeros(0)
+        return empty
     xs = np.array([c.ix for c, _ in flagged], dtype=float)
     ys = np.array([c.iy for c, _ in flagged], dtype=float)
     sky = wcs.pixel_to_world(xs, ys)
@@ -1420,6 +1566,8 @@ def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
     tbl["no_continuum_counterpart"] = [is_new for _, is_new in flagged]
     tbl["group_id"] = group_id.astype(int)
     tbl["n_group_lines"] = n_group_lines.astype(int)
+    if exposure_test:
+        tbl["exposure_snr"] = [c.exposure_snr for c, _ in flagged]
     tbl.sort("snr", reverse=True)
     return tbl
 
@@ -1542,6 +1690,28 @@ def resolve_extreme_snr_min(loudest_neg_event, safety_margin: float = 1.1):
                         f"safety_margin={safety_margin} -> effective threshold={effective:.2f}")
 
 
+def _on_a_patch(coords, rows, radius_arcsec: float) -> np.ndarray:
+    """Which positions belong to an existing patch: inside its ellipse (A_world, B_world are full axis lengths,
+    read as the extraction reads them) or within radius_arcsec of its centre."""
+    from PyAPS.aps_utils import aperture_sky_region
+
+    on = np.zeros(len(coords), dtype=bool)
+    for row in rows:
+        ra, dec = float(row["RA_icrs"]), float(row["DEC_icrs"])
+        on |= coords.separation(SkyCoord(ra * u.degree, dec * u.degree)).arcsec <= radius_arcsec
+        a, b = float(row["A_world"]) * 3600.0, float(row["B_world"]) * 3600.0
+        if not (np.isfinite(a) and np.isfinite(b) and a > 0 and b > 0):
+            continue
+        local = WCS(naxis=2)
+        local.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        local.wcs.crval = [ra, dec]
+        local.wcs.crpix = [1.0, 1.0]
+        local.wcs.cdelt = [-0.5 / 3600.0, 0.5 / 3600.0]
+        region = aperture_sky_region(ra, dec, a, b, float(row["angle"]))
+        on |= np.atleast_1d(region.contains(coords, local))
+    return on
+
+
 def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: float = 10.0,
                             purity_scan=None, purity_target: float = 0.8, min_n_trust: int = 15,
                             dedup_radius_arcsec: float = 3.0, aperture_radius_arcsec: float = 2.0,
@@ -1559,8 +1729,10 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
     (weak/no continuum), not maximum recall.
 
     A candidate is merged if it has no_continuum_counterpart AND is not
-    already within dedup_radius_arcsec of an existing non-mask patch_table
-    row or of a brighter (higher S/N) candidate being merged, AND EITHER of
+    already on an existing patch (inside its ellipse, or within
+    dedup_radius_arcsec of its centre; mask rows and the whole-field "C" row
+    do not count) or within dedup_radius_arcsec of a brighter (higher S/N)
+    candidate being merged, AND EITHER of
     two independent paths qualifies it:
 
       (a) single-line path: snr >= the EFFECTIVE minimum SNR, which is
@@ -1738,6 +1910,8 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
                       f"the single-line and multi-line paths")
 
     promote_mask = (snr_mask | group_mask | extreme_mask) & seg3d_table["no_continuum_counterpart"]
+    if "exposure_snr" in seg3d_table.colnames:               # a candidate that could not be checked stays listed
+        promote_mask &= np.isfinite(np.asarray(seg3d_table["exposure_snr"], float))
     if "group_id" in seg3d_table.colnames and promote_mask.any():
         # One representative per group among the promoted rows (its
         # highest-SNR member, since seg3d_table is already SNR-sorted)
@@ -1760,20 +1934,16 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
     if len(candidates) == 0:
         return patch_table, 0, 0, empty_ids
 
-    real_rows = patch_table[patch_table["type"] != "M"]
+    # "M" rows are masks; the "C" row is the whole-field target, which every source lies inside
+    real_rows = patch_table[~np.isin(patch_table["type"], ["M", "C"])]
     n_rejected = 0
     if len(real_rows) > 0:
-        existing = SkyCoord(ra=np.asarray(real_rows["RA_icrs"]) * u.degree,
-                             dec=np.asarray(real_rows["DEC_icrs"]) * u.degree)
         cand_coord = SkyCoord(ra=np.asarray(candidates["RA_icrs"]) * u.degree,
-                               dec=np.asarray(candidates["DEC_icrs"]) * u.degree)
-        _, d2d, _ = cand_coord.match_to_catalog_sky(existing)
-        keep_mask = d2d.arcsec > dedup_radius_arcsec
+                             dec=np.asarray(candidates["DEC_icrs"]) * u.degree)
+        keep_mask = ~_on_a_patch(cand_coord, real_rows, dedup_radius_arcsec)
         n_rejected = int((~keep_mask).sum())
         candidates = candidates[keep_mask]
 
-    # One object, one target: of the candidates within dedup_radius_arcsec of each other (lines of one
-    # extended object falling in neighbouring detection pixels) only the one of highest S/N is merged.
     if len(candidates) > 1:
         coords = SkyCoord(ra=np.asarray(candidates["RA_icrs"]) * u.degree,
                           dec=np.asarray(candidates["DEC_icrs"]) * u.degree)
@@ -1831,8 +2001,8 @@ def run_seg3d(
     headname: str,
     outpath: str,
     *,
-    lmin: float = 3700.0,
-    lmax: float = 9390.0,
+    lmin: float | None = None,
+    lmax: float | None = None,
     sens_corr: bool = True,
     mask_gaps: bool = True,
     safe_mask_gaps: bool = True,
@@ -1843,7 +2013,7 @@ def run_seg3d(
     threshold: float = 6.0,
     spatial_bin: int = 4,
     sky_mask_min_A: float | None = None,
-    continuum_method: str = "pca",
+    continuum_method: str = "median",
     pca_n_components: int = 15,
     pca_niter: int = 2,
     ivar_calibration: str = "per-wave",
@@ -1859,174 +2029,182 @@ def run_seg3d(
     bright_mask_radius_factor: float = 3.0,
     bright_mask_min_radius: float = 5.0,
     no_bright_mask: bool = False,
-    min_edge_dist_px: float = 3.0,
     purity_scan_thresholds: list[float] | None = None,
     group_radius_px: float = 0.0,
     group_min_lines: int | None = 2,
+    min_exposure_snr: float = MIN_EXPOSURE_SNR,
 ) -> dict:
-    """Run the full 3D matched-filter detection pipeline over [lmin, lmax]
-    Angstrom -- one arm, or a concatenation of however many arms overlap
-    that range (see load_wavelength_range). Returns a dict (never raises
-    for a "no candidates" result; does raise if no arm covers the
-    requested range, or if multiple overlapping arms don't share a
-    spatial grid):
+    """Run the 3D matched-filter detection on every arm of the field.
+
+    Each arm is loaded and searched on its own wavelength grid (no joined grid, no filled gap between the arms of
+    the high-resolution settings); lmin / lmax only clip the arms' own ranges (None = the whole arm, arm_ranges).
+    The candidates of all arms form one list; a line seen by both arms in their overlap is kept once
+    (merge_arm_candidates). Returns a dict (never raises for a "no candidates" result; raises if no arm covers the
+    requested range or the arms do not share a spatial grid):
 
       candidates   : list of (Candidate, is_new) pairs, post-veto
-      table        : the same, as an Astropy Table (see candidates_to_table
-                     -- includes group_id/n_group_lines from
-                     group_multiline_candidates(radius_px=group_radius_px),
-                     i.e. spatially coincident, wavelength-separated
-                     detections such as a source's Hbeta+[OIII] pair are
-                     already identified as one group here, not left for a
-                     caller to work out)
-      objects      : sep continuum catalog (this module's own binned pass)
+      table        : the same, as an Astropy Table (see candidates_to_table: includes group_id / n_group_lines,
+                     spatially coincident detections at different wavelengths)
+      objects      : sep continuum catalog (on the binned white-light image of all arms)
       wcs          : celestial WCS of the (binned) detection grid
       collapse     : binned white-light image used for the sep pass
+      ranges       : (lo, hi) in Angstrom of every arm searched
       bad_waves    : wavelengths flagged instrumental by coincidence_veto
-      purity_scan  : list of (threshold, n_pos, n_neg, purity) tuples
-      group_purity_scan : the same shape, but for multi-line GROUPS vs a
-                     combined-S/N threshold (see post_veto_group_purity_scan
-                     / combined_group_snr) -- what merge_into_patch_table's
-                     group_purity_scan argument expects
-      loudest_neg_event : single loudest raw S/N anywhere in the sign-
-                     flipped cubes, no veto/threshold applied (see
-                     loudest_event_snr) -- what merge_into_patch_table's
-                     extreme_snr_loudest_event argument expects
-      k_global     : measured global ivar noise-underestimation factor
+      purity_scan  : list of (threshold, n_pos, n_neg, purity) tuples, all arms together
+      group_purity_scan : the same shape for multi-line groups against a combined-S/N threshold
+      loudest_neg_event : loudest raw S/N anywhere in the sign-flipped cubes of any arm (loudest_event_snr)
+      k_global     : measured ivar noise-underestimation factor (median of the arms)
       n_masked_wave, n_bright_masked, spatial_bin, pixscale_arcsec : bookkeeping
-
-    Defaults (lmin=3700, lmax=9390) cover the LOWRES (LIFULR/MIFULR)
-    blue+red combined native wavelength range, measured directly from real
-    L1 file headers (blue arm 3600-5955.5A, red arm 5820-9490.5A, ~135A of
-    overlap between them), trimmed by ~100A at each end -- the same
-    per-edge clearance the old edge_trim_A parameter used to apply
-    automatically, now the caller's responsibility via the choice of
-    lmin/lmax itself, not a separate parameter. `load_wavelength_range`
-    (via APSOB) draws on whichever file(s) among `infiles` actually cover
-    the requested window, so a range spanning both arms is exactly as
-    valid as one confined to a single arm -- this module was originally
-    validated on a BLUE-only window (3680-5835A) and nothing about that
-    validation depended on staying within one arm.
-    HIGHRES (LIFUHR/MIFUHR) fields should NOT use this module default --
-    their native coverage (blue 4695-5505A, red 5930-6840A) has a real gap
-    between the two arms (unlike LOWRES's overlap) and does not overlap
-    this LOWRES-derived window at all; pass lmin/lmax explicitly (or via
-    IFU_params JSON, which every HIGHRES survey config in
-    configs/ExGal_configs/ already does) instead. See doc/aps_ifu_prepare.md.
     """
-    cube = load_wavelength_range(infiles, lmin, lmax, sens_corr=sens_corr, mask_gaps=mask_gaps,
-                                  safe_mask_gaps=safe_mask_gaps, tellurics=tellurics,
-                                  vacuum=vacuum, arms_ratio=arms_ratio, crr=crr)
-    print(f"  shape={cube.data.shape}  wave={cube.wave[0]:.1f}-{cube.wave[-1]:.1f}A")
+    arms = arm_ranges(infiles, lmin, lmax)
+    ratios = None if arms_ratio is None else {f: r for f, r in zip(infiles, arms_ratio)}
+    print("  arms searched: " + ", ".join(f"{lo:.0f}-{hi:.0f}A" for _, lo, hi in arms))
 
-    wcs_native = WCS(cube.header).celestial
-
-    good_wave = wavelength_mask(cube.wave, sky_dominated_min_A=sky_mask_min_A)
-    n_masked_wave = int((~good_wave).sum())
-    if n_masked_wave:
-        print(f"  sky-dominated mask: excluding {n_masked_wave}/{len(cube.wave)} channels "
-              f"(sky_mask_min={sky_mask_min_A})")
-    cube.ivar = apply_wavelength_mask(cube.ivar, good_wave)
-
-    effective_pixscale = pixscale_arcsec
-    wcs_use = wcs_native
-    if spatial_bin > 1:
-        ny0, nx0 = cube.data.shape[1:]
-        cube.data, cube.ivar = bin_cube_spatial(cube.data, cube.ivar, spatial_bin)
-        cube.collapse = bin_image_spatial(cube.collapse, spatial_bin)
-        effective_pixscale = pixscale_arcsec * spatial_bin
-        wcs_use = rebin_wcs(wcs_native, spatial_bin)
-        print(f"  spatial binning {spatial_bin}x{spatial_bin}: {ny0}x{nx0} -> "
-              f"{cube.data.shape[1]}x{cube.data.shape[2]} spaxels ({effective_pixscale}\"/bin)")
-
-    # Spatial coverage mask for edge_distance_veto -- computed from coverage
-    # alone (any wavelength with ivar>0), BEFORE the bright-source mask is
-    # applied below, so a bright star's exclusion zone is never mistaken
-    # for the field-of-view edge.
-    good_bins = np.any(cube.ivar > 0, axis=0)
-
-    print(f"  continuum removal: {continuum_method}")
-    if continuum_method == "pca":
-        residual = continuum_subtract_pca(cube.data, cube.ivar, good_wave,
-                                           n_components=pca_n_components, niter=pca_niter)
-    elif continuum_method == "robust":
-        residual = continuum_subtract_robust(cube.data)
-    else:
-        residual = continuum_subtract(cube.data)
-
-    spatial_sigma_pix = (spatial_fwhm_arcsec / effective_pixscale) / FWHM_SIGMA
     spectral_sigmas_pix = [f / FWHM_SIGMA for f in spectral_fwhm_pix]
     fwhms = [s * FWHM_SIGMA for s in spectral_sigmas_pix]
+    scan_thresholds = sorted(set(purity_scan_thresholds or (threshold,) + SCAN_THRESHOLDS))
 
-    k_global = calibrate_ivar_scale(residual, cube.ivar)
-    print(f"  ivar noise-underestimation factor: k={k_global:.3f} "
-          f"(ivar too optimistic by ~{k_global**2:.1f}x in variance)")
-    if ivar_calibration == "per-wave":
-        smooth_ch = max(1, int(round(ivar_calib_smooth_A / abs(cube.wave[1] - cube.wave[0]))))
-        k_wave = calibrate_ivar_scale_per_wave(residual, cube.ivar, smooth_window=smooth_ch)
-        print(f"  per-wavelength k range: {k_wave.min():.2f}-{k_wave.max():.2f}, "
-              f"median {np.median(k_wave):.2f}")
-        ivar_calibrated = cube.ivar / k_wave[:, None, None] ** 2
-    else:
-        ivar_calibrated = cube.ivar / max(k_global, 1.0) ** 2
+    cands: list[Candidate] = []
+    cands_neg: list[Candidate] = []
+    arm_lists = []
+    bad_waves, k_values, loudest, dwl = [], [], [], []
+    n_masked_wave = n_rej_npix = 0
+    wcs_use, effective_pixscale, shape = None, pixscale_arcsec, None
 
-    ivar_use = normalize_ivar(ivar_calibrated, cap_factor=ivar_cap_factor)
+    # load one arm at a time and keep it binned
+    loaded, collapse = [], 0.0
+    for arm, (fname, lo, hi) in enumerate(arms):
+        cube = load_wavelength_range([fname], lo, hi, sens_corr=sens_corr, mask_gaps=mask_gaps,
+                                      safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum,
+                                      arms_ratio=None if ratios is None else [ratios[fname]], crr=crr)
+        print(f"  arm {arm + 1}: shape={cube.data.shape}  wave={cube.wave[0]:.1f}-{cube.wave[-1]:.1f}A")
+        if shape is None:
+            shape, wcs_use = cube.data.shape[1:], WCS(cube.header).celestial
+            if spatial_bin > 1:
+                effective_pixscale = pixscale_arcsec * spatial_bin
+                wcs_use = rebin_wcs(wcs_use, spatial_bin)
+                print(f"  spatial binning {spatial_bin}x{spatial_bin} ({effective_pixscale}\"/bin)")
+        elif cube.data.shape[1:] != shape:
+            raise ValueError(f"arm {fname} has another spatial grid: {cube.data.shape[1:]} against {shape}")
+        good_wave = wavelength_mask(cube.wave, sky_dominated_min_A=sky_mask_min_A)
+        n_masked_wave += int((~good_wave).sum())
+        cube.ivar = apply_wavelength_mask(cube.ivar, good_wave)
+        if spatial_bin > 1:
+            cube.data, cube.ivar = bin_cube_spatial(cube.data, cube.ivar, spatial_bin)
+            cube.collapse = bin_image_spatial(cube.collapse, spatial_bin)
+        collapse = collapse + cube.collapse
+        loaded.append((cube, good_wave))
 
+    # continuum sources of the white-light image of all arms, and the mask around them
     sep_bin = max(1, spatial_bin)
-    objects = sep_catalog(cube.collapse, bw=max(4, 32 // sep_bin), bh=max(4, 32 // sep_bin),
+    objects = sep_catalog(collapse, bw=max(4, 32 // sep_bin), bh=max(4, 32 // sep_bin),
                            minarea=max(3, 20 // sep_bin ** 2))
     print(f"  {len(objects)} continuum sources from sep (binned grid)")
-
+    bmask, source_mask = None, np.zeros(collapse.shape, dtype=bool)
     n_bright_masked = 0
+    if len(objects) > 0:
+        source_mask = bright_source_mask(collapse.shape, objects, radius_factor=bright_mask_radius_factor,
+                                          min_radius=bright_mask_min_radius)
     if not no_bright_mask and len(objects) > 0:
-        bmask = bright_source_mask(cube.data.shape[1:], objects,
-                                    radius_factor=bright_mask_radius_factor,
-                                    min_radius=bright_mask_min_radius)
+        bmask = source_mask
         n_bright_masked = int(bmask.sum())
         print(f"  bright-source mask: excluding {n_bright_masked}/{bmask.size} spaxels "
               f"({100 * n_bright_masked / bmask.size:.1f}%) around {len(objects)} continuum sources")
-        ivar_use = ivar_use * (~bmask)[None, :, :]
 
-    print("  running matched-filter width bank ...")
-    snr_pos = [matched_filter_snr(residual, ivar_use, spatial_sigma_pix, s) for s in spectral_sigmas_pix]
-    cands = bank_candidates_from_cubes(snr_pos, fwhms, cube.wave, threshold)
-    cands = resolvedness_filter(cands, residual, min_frac=resolvedness_min_frac)
-    n_pre_npix = len(cands)
-    cands = spatial_extent_veto(cands, max_npix=max_npix, min_npix=min_npix)
-    n_rej_npix = n_pre_npix - len(cands)
-    cands, bad_waves = coincidence_veto(cands, cube.wave, min_count=coincidence_min_count)
-    n_pre_edge = len(cands)
-    cands = edge_distance_veto(cands, good_bins, min_dist_px=min_edge_dist_px)
+    for arm in range(len(loaded)):
+        cube, good_wave = loaded[arm]
+        loaded[arm] = None
+        print(f"  continuum removal: {continuum_method}")
+        if continuum_method == "median":
+            residual = continuum_subtract_median(cube.data, cube.ivar, abs(float(cube.wave[1] - cube.wave[0])))
+        elif continuum_method == "pca":
+            residual = continuum_subtract_pca(cube.data, cube.ivar, good_wave,
+                                               n_components=pca_n_components, niter=pca_niter)
+        elif continuum_method == "robust":
+            residual = continuum_subtract_robust(cube.data)
+        else:
+            residual = continuum_subtract(cube.data)
+
+        spatial_sigma_pix = (spatial_fwhm_arcsec / effective_pixscale) / FWHM_SIGMA
+        k_arm = calibrate_ivar_scale(residual, cube.ivar)
+        k_values.append(k_arm)
+        print(f"  ivar noise-underestimation factor: k={k_arm:.3f} "
+              f"(ivar too optimistic by ~{k_arm**2:.1f}x in variance)")
+        if ivar_calibration == "per-wave":
+            smooth_ch = max(1, int(round(ivar_calib_smooth_A / abs(cube.wave[1] - cube.wave[0]))))
+            k_wave = calibrate_ivar_scale_per_wave(residual, cube.ivar, smooth_window=smooth_ch)
+            print(f"  per-wavelength k range: {k_wave.min():.2f}-{k_wave.max():.2f}, median {np.median(k_wave):.2f}")
+            ivar_calibrated = cube.ivar / k_wave[:, None, None] ** 2
+        else:
+            ivar_calibrated = cube.ivar / max(k_arm, 1.0) ** 2
+        ivar_use = normalize_ivar(ivar_calibrated, cap_factor=ivar_cap_factor)
+        if bmask is not None:
+            ivar_use = ivar_use * (~bmask)[None, :, :]
+
+        print("  running matched-filter width bank ...")
+        vetoes = dict(resolvedness_min_frac=resolvedness_min_frac, max_npix=max_npix,
+                      coincidence_min_count=coincidence_min_count, min_npix=min_npix)
+        snr_pos = [matched_filter_snr(residual, ivar_use, spatial_sigma_pix, s) for s in spectral_sigmas_pix]
+        searched = np.any([np.any(snr != 0, axis=0) for snr in snr_pos], axis=0)
+        if not searched.any():
+            raise RuntimeError(f"seg3d: arm {arm + 1} ({cube.wave[0]:.0f}-{cube.wave[-1]:.0f} A) has no position "
+                               "with half of the search template covered; nothing was searched")
+        print(f"  positions searched: {100 * searched.sum() / searched.size:.0f}% of the binned grid")
+        # the noise of each template and wavelength layer as measured away from sources
+        free = searched & ~source_mask
+        if free.sum() < MIN_FREE_SPAXELS:
+            free = searched
+        noise = [measured_noise(snr, free) for snr in snr_pos]
+        print("  measured noise / propagated (median over wavelength, per template): "
+              + ", ".join(f"{np.median(n):.2f}" for n in noise))
+        for snr, n in zip(snr_pos, noise):
+            snr /= np.where(n > 0, n, 1.0)[:, None, None]
+        found = bank_candidates_from_cubes(snr_pos, fwhms, cube.wave, threshold)
+        found = resolvedness_filter(found, residual, min_frac=resolvedness_min_frac)
+        n_pre_npix = len(found)
+        found = spatial_extent_veto(found, max_npix=max_npix, min_npix=min_npix)
+        n_rej_npix += n_pre_npix - len(found)
+        found, bad = coincidence_veto(found, cube.wave, min_count=coincidence_min_count)
+        bad_waves.extend(np.asarray(bad, float).tolist())
+
+        snr_neg = [-snr for snr in snr_pos]     # the filter is linear: the filtered sign-flipped cube
+        flipped = catalog_at_threshold(snr_neg, fwhms, -residual, cube.wave, threshold, **vetoes)
+        arm_lists.append(veto_scan_lists(snr_pos, snr_neg, fwhms, residual, cube.wave, scan_thresholds,
+                                          arm=arm, **vetoes))
+        for candidate in found + flipped:
+            candidate.arm = arm
+        cands.extend(found)
+        cands_neg.extend(flipped)
+        loudest.append(loudest_event_snr(snr_neg))
+        dwl.append(abs(float(cube.wave[1] - cube.wave[0])))
+        del cube, residual, ivar_use, ivar_calibrated, snr_pos, snr_neg
+
+    dwave = max(5.0, 4 * max(dwl))          # one line measured by two arms can peak a few Angstrom apart
+    cands = merge_arm_candidates(cands, dwave=dwave)
+    cands_neg = merge_arm_candidates(cands_neg, dwave=dwave)
+    bad_waves = np.asarray(sorted(bad_waves), float)
+    k_global = float(np.median(k_values))
+    n_cosmic = n_unchecked = 0
+    if min_exposure_snr > 0:
+        n_unchecked = check_exposures(cands, wcs_use, [fname for fname, _, _ in arms], dwl, vacuum=vacuum,
+                                      pixscale_arcsec=effective_pixscale)
+        n_before = len(cands)
+        cands = [c for c in cands if not c.exposure_snr < min_exposure_snr]        # nan (not checked) stays
+        n_cosmic = n_before - len(cands)
+        print(f"  single exposures: {n_cosmic} candidate(s) removed (below {min_exposure_snr:g} sigma without the "
+              f"strongest exposure), {n_unchecked} not checked")
     print(f"  {len(cands)} candidates survive the full veto chain "
           f"({len(bad_waves)} wavelength bins flagged instrumental, "
-          f"{n_rej_npix} rejected by the npix floor/ceiling (min={min_npix}, max={max_npix}), "
-          f"{n_pre_edge - len(cands)} rejected within {min_edge_dist_px}px of the field edge)")
+          f"{n_rej_npix} rejected by the npix floor/ceiling (min={min_npix}, max={max_npix}))")
 
     flagged = flag_line_only(cands, objects)
     n_new = sum(1 for _, is_new in flagged if is_new)
     print(f"  {n_new}/{len(cands)} have no continuum counterpart")
 
-    scan_thresholds = sorted(set(purity_scan_thresholds or (threshold,) + SCAN_THRESHOLDS))
-    snr_neg = [matched_filter_snr(-residual, ivar_use, spatial_sigma_pix, s) for s in spectral_sigmas_pix]
-    purity_scan = post_veto_purity_scan(snr_pos, snr_neg, fwhms, residual, cube.wave, scan_thresholds,
-                                         resolvedness_min_frac, max_npix, coincidence_min_count,
-                                         good_bins=good_bins, min_edge_dist_px=min_edge_dist_px,
-                                         min_npix=min_npix)
+    purity_scan = post_veto_purity_scan(arm_lists, scan_thresholds, dwave=dwave)
     print("  purity vs threshold: " +
           ", ".join(f"SNR>{t:.0f}:{p:.2f}" for t, _, _, p in purity_scan))
 
-    # Sign-flipped candidate list AT THE PRIMARY THRESHOLD, full veto chain
-    # applied -- the group-level analog of snr_neg's role above. Re-uses
-    # catalog_at_threshold (the same re-thresholding path post_veto_purity_
-    # scan already runs) rather than recomputing the veto chain by hand, so
-    # this stays a genuine full-post-veto sign-flipped population, not an
-    # approximation of one. post_veto_group_purity_scan then groups both
-    # `cands` and `cands_neg` itself (see its docstring for why no further
-    # per-threshold re-extraction is needed here, unlike snr_neg above).
-    cands_neg = catalog_at_threshold(snr_neg, fwhms, -residual, cube.wave, threshold,
-                                      resolvedness_min_frac, max_npix, coincidence_min_count,
-                                      good_bins=good_bins, min_edge_dist_px=min_edge_dist_px,
-                                      min_npix=min_npix)
     # the same minimum number of lines the merge asks of a group (2 when the group path is off)
     group_purity_scan = post_veto_group_purity_scan(cands, cands_neg, scan_thresholds,
                                                       radius_px=group_radius_px,
@@ -2035,16 +2213,13 @@ def run_seg3d(
           ", ".join(f"S/N>{t:.0f}:{p:.2f}({n_pos}v{n_neg})"
                      for t, n_pos, n_neg, p in group_purity_scan))
 
-    # Loudest event the FULL sign-flipped search ever produced (see
-    # loudest_event_snr) -- no threshold/veto applied, every voxel of both
-    # snr_neg cubes. The fallback merge_into_patch_table's extreme-S/N path
-    # (resolve_extreme_snr_min) uses when the ratio-based purity_scan above
-    # has no statistical power left to calibrate a genuinely extreme,
-    # ungrouped candidate's own S/N.
-    loudest_neg_event = loudest_event_snr(snr_neg)
+    # Loudest event of the full sign-flipped search (loudest_event_snr: no threshold, no veto), the fallback of
+    # merge_into_patch_table's extreme-S/N path
+    loudest_neg_event = max(loudest)
     print(f"  loudest sign-flipped event (full search, no veto): S/N={loudest_neg_event:.2f}")
 
-    table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px)
+    table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px,
+                                exposure_test=min_exposure_snr > 0)
     if len(table) > 0:
         line_only = table[table["no_continuum_counterpart"]]
         multi = np.unique(line_only["group_id"][line_only["n_group_lines"] > 1])
@@ -2055,10 +2230,11 @@ def run_seg3d(
                   f"n_group_lines in the candidate table")
 
     return dict(
-        candidates=flagged, table=table, objects=objects, wcs=wcs_use, collapse=cube.collapse,
+        candidates=flagged, table=table, objects=objects, wcs=wcs_use, collapse=collapse,
+        ranges=[(lo, hi) for _, lo, hi in arms],
         bad_waves=bad_waves, purity_scan=purity_scan, group_purity_scan=group_purity_scan,
         loudest_neg_event=loudest_neg_event, k_global=k_global,
         n_masked_wave=n_masked_wave, n_bright_masked=n_bright_masked,
         spatial_bin=spatial_bin, pixscale_arcsec=effective_pixscale, group_radius_px=group_radius_px,
-        lmin=lmin, lmax=lmax, headname=headname,
+        lmin=min(a[1] for a in arms), lmax=max(a[2] for a in arms), headname=headname,
     )
