@@ -596,7 +596,7 @@ class ifu_seg2d ():
     field_rules = None
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
-                 gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=0.0):
+                 gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -1707,7 +1707,7 @@ def ifu_worker_prepare(
     seg2d_gaia_mode="off",
     seg2d_field_target="current",
     seg2d_galaxy_table=None,
-    seg2d_star_chi2_margin=0.0,
+    seg2d_star_chi2_margin=9.0,
     seg2d_ext_thresh=2.5,
     seg2d_minarea=400,
     seg2d_deblend_nthresh=4,
@@ -2355,8 +2355,8 @@ def ifu_runner(options=None):
                 help="'galaxy': keep the whole-field target when a galaxy fills the field")),
             (("--seg2d_galaxy_table",), dict(type=none_or_str, default=None,
                 help="table of galaxies (ra, dec, d26 in arcmin, ba, pa) for the galaxy rule")),
-            (("--seg2d_star_chi2_margin",), dict(type=float, default=0.0,
-                help="a star beats a galaxy class also when its chi2 is within this of the best (0: only when best)")),
+            (("--seg2d_star_chi2_margin",), dict(type=float, default=9.0,
+                help="a star beats a galaxy class also when its chi2 is within this of the best (default 9; 0: only when best)")),
             (("--seg2d_ext_thresh",), dict(type=none_or_str, default=2.5)),
             (("--seg2d_minarea",), dict(type=none_or_str, default=400.0)),
             (("--seg2d_deblend_nthresh",), dict(type=none_or_str, default=4)),

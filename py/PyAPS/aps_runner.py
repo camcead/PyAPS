@@ -1451,7 +1451,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_gaia_mode      = get_ifu_param(conf_json, conf, 'seg2d_gaia_mode',      'off')
     seg2d_field_target   = get_ifu_param(conf_json, conf, 'seg2d_field_target',   'current')
     seg2d_galaxy_table   = get_ifu_param(conf_json, conf, 'seg2d_galaxy_table',   'None')
-    seg2d_star_chi2_margin = get_ifu_param(conf_json, conf, 'seg2d_star_chi2_margin', '0')
+    seg2d_star_chi2_margin = get_ifu_param(conf_json, conf, 'seg2d_star_chi2_margin', '9')
     # ext_thresh/minarea: 'None' in the IFU_params JSON triggers automatic,
     # data-driven estimation (measured PSF size + purity-calibrated
     # threshold) instead of a fixed guess -- see

@@ -7,7 +7,7 @@ Both are off by default. With the shipped settings the preparation behaves as be
 | `seg2d_gaia_mode` | `off` | `catalog`: saved Gaia DR3 catalogue (`aps_ifu_catalog.md`); replaces `seg2d_search_gaia` and `seg2d_mask_stars` |
 | `seg2d_field_target` | `current` | `galaxy`: keep the whole-field target when a galaxy fills the field |
 | `seg2d_galaxy_table` | none | galaxies: `ra`, `dec` (deg), `d26` (arcmin), `ba`, `pa` (deg E of N) |
-| `seg2d_star_chi2_margin` | 0 | see "Class of a star" |
+| `seg2d_star_chi2_margin` | 9 | see "Class of a star" |
 
 ## Stars (`catalog`)
 
@@ -23,8 +23,8 @@ Both are off by default. With the shipped settings the preparation behaves as be
 ## Class of a star
 
 Redrock's galaxy and quasar ranks of a detection on a star are dropped only when STAR is its best class, or its
-chi2 is within the margin of the best. The margin is 0 because chi2 differences are only meaningful with correct
-patch noise; 9 (redrock's `min_deltachi2`) is the intended value once it is. When STAR does not win, all classes
+chi2 is within the margin of the best. The margin is 9 (redrock's `min_deltachi2`), which is meaningful only with
+the shared-fibre factor on the patch noise (`APS_BIN_COVARIANCE` on, the default). When STAR does not win, all classes
 stay and the star's mask row is withdrawn.
 
 ## Whole-field target (`galaxy`)
@@ -34,6 +34,8 @@ stay and the star's mask row is withdrawn.
    region of the ellipse that has data, away from stars.
 2. Else, detections that are not stars cover half of the valid pixels or more: the whole-field row is kept.
 3. Else as before.
+
+The table can be made from SGA-2020 with `tools/make_sga_extract.py`; none is shipped.
 
 ## Output
 

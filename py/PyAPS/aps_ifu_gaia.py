@@ -246,7 +246,7 @@ class FieldRules:
     """
 
     def __init__(self, infile, wcs, shape, outpath, headname, use_gaia=False, field_target="current",
-                 galaxy_table=None, chi2_margin=0.0, query=catalog.query_gaia):
+                 galaxy_table=None, chi2_margin=9.0, query=catalog.query_gaia):
         if field_target not in ("current", "galaxy"):
             raise ValueError("seg2d_field_target must be 'current' or 'galaxy', not %r" % field_target)
         self.wcs, self.shape = wcs, shape
@@ -361,8 +361,8 @@ class FieldRules:
         """for a detection on a star: which of redrock's ranked classes stay.
 
         Galaxy and quasar ranks are dropped only when STAR is the best class, or its chi2 is within
-        ``chi2_margin`` of the best. The margin is 0 while the patch noise is underestimated (chi2 differences
-        then mean nothing). Otherwise everything stays and the star's mask row is withdrawn.
+        ``chi2_margin`` of the best (9, redrock's min_deltachi2; it needs the patch noise to include the
+        shared-fibre factor). Otherwise everything stays and the star's mask row is withdrawn.
         """
         names = [str(c).strip().upper() for c in classes]
         keep = np.ones(len(names), bool)

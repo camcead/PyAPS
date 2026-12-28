@@ -117,7 +117,7 @@ def test_mask_discs_never_take_more_than_the_cap(tmp_path):
 
 
 def test_star_wins_only_as_best_class_or_within_the_margin(tmp_path):
-    rules = field(tmp_path, stars=[(40, 40)])
+    rules = field(tmp_path, stars=[(40, 40)], chi2_margin=0.0)
     out = rules.apply(patch_table((40, 40, 8)), image())
     assert list(rules.keep_classes(out[1], ["STAR", "GALAXY", "QSO"])) == [True, False, False]
     assert rules.keep_classes(out[1], ["GALAXY", "STAR", "QSO"], [10.0, 12.0, 30.0]).all()
