@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Run seg2d options of the IFU benchmark on one field (development tool; nothing of the pipeline is written).
 
-    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min|zero] [--stars FILE]
+    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min|zero] [--noise variance|skyfibres] [--stars FILE]
 
 field_dir holds the stackcube_*.fit of one observation (the arms) and the single_*.fit they were made from. An option
 is I0D1 to I3D3 (aps_ifu_segment_options), or "all". With one option the products go to out_dir, with several to
@@ -22,6 +22,10 @@ median of the sky fibres (light can only raise the image's level; the image is r
 below the sky fibres). zero: nothing (the cube is sky subtracted; the slit residual from the sky fibres stays where
 its gate accepts), noise from the variance maps instead of the image, Gaussian thresholds; and a field that the light
 fills (aps_ifu_segment_options.field_filled) gets the whole footprint as parent patch (rule "field").
+
+--noise (with --sky zero): variance (default) takes the variance maps alone; skyfibres adds the scatter of the sky
+fibres (of one exposure, over the square root of the number of exposures), which holds what the variance does not:
+the fibre-to-fibre residuals that dominate a white image.
 
 --stars: csv with columns ra, dec (deg, ICRS, at the observing date) of secure foreground stars; a circle of one PSF
 radius around each is left out of the field parent.
@@ -63,8 +67,8 @@ def version():
 class Field:
     """what the options share: the grid, the cube's spectra, the arm images, the PSF"""
 
-    def __init__(self, directory, obid=None, sky="today", stars=None):
-        self.sky, self.levels, self.stars_file = sky, [], stars
+    def __init__(self, directory, obid=None, sky="today", stars=None, noise="variance"):
+        self.sky, self.levels, self.stars_file, self.noise_from = sky, [], stars, noise
         stacks = sorted(glob.glob(os.path.join(directory, "stackcube_*.fit")))
         if obid is not None:
             stacks = [f for f in stacks if str(fits.getheader(f).get("OBID")) == str(obid)]
@@ -92,14 +96,15 @@ class Field:
     def channels(self, views, nulls=True):
         """(images, difference images, variances, sky errors, slit info) of the views of the cube"""
         corrections, sigmas, slit = seg.slit_correction(self.stacks, self.header, self.shape, views=views, **FLAGS)
-        ceilings = self.sky_fibres(views) if self.sky == "min" else [np.inf] * len(views)
+        ceilings = self.sky_fibres(views)[0] if self.sky == "min" else [np.inf] * len(views)
+        extra = self.sky_fibres(views)[1] if self.sky == "zero" and self.noise_from == "skyfibres" else [0.0] * len(views)
         images, variances, self.levels = [], [], []
-        for view, correction, ceiling in zip(views, corrections, ceilings):
+        for view, correction, ceiling, scatter in zip(views, corrections, ceilings, extra):
             value = aps_ifu_collapse.collapse_view(self.arms, view)
             image = self.grid(value.image)
             have = np.isfinite(image)
             image = np.where(have, image + correction, np.nan)
-            variances.append(np.where(have, self.grid(value.error) ** 2, np.nan))
+            variances.append(np.where(have, self.grid(value.error) ** 2 + scatter ** 2, np.nan))
             if self.sky == "zero":
                 self.levels.append(dict(used=0.0))
                 images.append(image)
@@ -115,7 +120,8 @@ class Field:
         return images, differences, variances, sigmas, slit
 
     def sky_fibres(self, views):
-        """median of the sky fibres of all exposures in each view; inf where there is none"""
+        """(median, noise) of the sky fibres in each view: the median of all of them (inf where there is none) and the
+        robust scatter within one exposure over the square root of the number of exposures (0 where there is none)"""
         values = [[] for _ in views]
         for files in aps_ifu_noise.exposure_groups(self.stacks):
             arms, _ids, (_ra, _dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, **FLAGS)
@@ -123,7 +129,11 @@ class Field:
                 value = aps_ifu_collapse.collapse_view(arms, view).image
                 kept.append(value[(targuse == "S") & np.isfinite(value)])
         joined = [np.concatenate(v) if v else np.array([]) for v in values]
-        return [float(np.median(v)) if v.size else np.inf for v in joined]
+        noise = []
+        for kept in values:
+            spread = [1.4826 * np.median(np.abs(k - np.median(k))) for k in kept if k.size > 2]
+            noise.append(float(np.median(spread) / np.sqrt(len(spread))) if spread else 0.0)
+        return [float(np.median(v)) if v.size else np.inf for v in joined], noise
 
     def eta(self):
         ys, xs = np.nonzero(self.footprint)
@@ -221,6 +231,7 @@ def main():
     parser.add_argument("--obid")
     parser.add_argument("--sky", choices=("today", "min", "zero"), default="today")
     parser.add_argument("--stars")
+    parser.add_argument("--noise", choices=("variance", "skyfibres"), default="variance")
     args = parser.parse_args()
     wanted = EVERY if args.option == "all" else args.option.split(",")
     unknown = [o for o in wanted if o not in EVERY]
@@ -228,7 +239,7 @@ def main():
         parser.error("unknown option %s; use %s or all" % (unknown, " ".join(EVERY)))
 
     start = time.time()
-    field = Field(args.field_dir, args.obid, args.sky, args.stars)
+    field = Field(args.field_dir, args.obid, args.sky, args.stars, args.noise)
     built, first = {}, {}
 
     def image(name):
@@ -254,7 +265,7 @@ def main():
                     thresholds={k: round(v, 2) for k, v in thresholds.items()},
                     psf_arcsec=field.psf_pix * field.pixscale, sigma_sky=channels.sigma_sky,
                     noise_images=len(channels.nulls[0]), arms=len(field.parts), code=version(),
-                    slit=record["slit"], sky=args.sky, sky_levels=record["levels"],
+                    slit=record["slit"], sky=args.sky, noise_from=args.noise, sky_levels=record["levels"],
                     casuvers=str(fits.getheader(field.stacks[0]).get("CASUVERS", "")))
         if args.sky == "zero":
             mask, used = field.stars()
