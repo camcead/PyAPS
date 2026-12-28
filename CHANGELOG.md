@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU seg3d: the whole-arm range of the field settings did not apply, 2026-12-28)
+- The runner read `"seg3d_lmin": "None"` / `"seg3d_lmax": "None"` of the `IFU_params` JSON as not set and took the numbers of the site `script_params.yaml` (3700 and 9390 A on some). An explicit `"None"` now searches the whole arm; a number or a missing key is read as before. Where the YAML clipped, low-resolution candidate lists can change. Tests: `tests/test_ifu_seg3d_range.py`.
+
 ### Fixed (IFU: flag 3 of a patch table did not mean "added by seg3d", 2026-12-28; doc/aps_ifu_prepare.md)
 - The extraction flags of `sep` went into the `flag` column, so a target that was merged and truncated also had 3. The column of a seg2d target is now 0; the preparation log lists sep's flags. 3 (seg3d) and 4 (star mask) are unchanged. Tests: `tests/test_ifu_patch_flag.py`.
 

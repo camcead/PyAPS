@@ -191,7 +191,8 @@ def get_ifu_param_allow_none(conf_json, conf_yaml, key, default):
     seg3d_merge_group_min_lines -- None DISABLES the multi-line merge path
     entirely; seg3d_merge_extreme_safety_margin -- None DISABLES the
     extreme-S/N merge path entirely; see aps_ifu_seg3d.merge_into_patch_
-    table). For every other
+    table; seg3d_lmin, seg3d_lmax -- None searches the whole range of every
+    arm, whatever the YAML of the site says). For every other
     key, plain get_ifu_param (where JSON 'None' means "not set, use
     YAML/default") is correct -- do not swap it in without checking the
     receiving code actually handles a None value.
@@ -199,7 +200,7 @@ def get_ifu_param_allow_none(conf_json, conf_yaml, key, default):
     if conf_json is not None and key in conf_json and conf_json[key] is not None:
         val = str(conf_json[key]).strip()
         if val.lower() in ('none', 'null'):
-            print(f"  {key}: from IFU_params JSON = None -> will auto-estimate from data")
+            print(f"  {key}: from IFU_params JSON = None (not taken from the YAML)")
             return 'None'
     return get_ifu_param(conf_json, conf_yaml, key, default)
 ############################################################################################
@@ -1479,8 +1480,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     # per-survey in IFU_params JSON rather than only in script_params YAML.
     seg3d_on               = get_ifu_param(conf_json, conf, 'seg3d',                 'False')
     seg3d_merge_on         = get_ifu_param(conf_json, conf, 'seg3d_merge',           'False')
-    seg3d_lmin          = get_ifu_param(conf_json, conf, 'seg3d_lmin',          'None')
-    seg3d_lmax          = get_ifu_param(conf_json, conf, 'seg3d_lmax',          'None')
+    seg3d_lmin          = get_ifu_param_allow_none(conf_json, conf, 'seg3d_lmin',          'None')
+    seg3d_lmax          = get_ifu_param_allow_none(conf_json, conf, 'seg3d_lmax',          'None')
     seg3d_threshold       = get_ifu_param(conf_json, conf, 'seg3d_threshold',       '6.0')
     seg3d_spatial_bin     = get_ifu_param(conf_json, conf, 'seg3d_spatial_bin',     '4')
     seg3d_continuum_method= get_ifu_param(conf_json, conf, 'seg3d_continuum_method','median')
