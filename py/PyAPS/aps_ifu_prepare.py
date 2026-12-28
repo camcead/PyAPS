@@ -1848,6 +1848,7 @@ def ifu_worker_prepare(
     seg3d_verify_alpha=0.05,
     seg3d_verify_local_zones=False,
     seg3d_verify_pool=None,
+    seg3d_verify_bright_uncertain=False,
     # off: the ExGal and Gal stages take the ellipses of the patch table; on: the spaxels of every patch are also
     # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
     patch_map=False,
@@ -2103,7 +2104,8 @@ def ifu_worker_prepare(
                 group_min_lines=seg3d_merge_group_min_lines,
                 outline=seg3d_merge and seg3d_merge_outline,
                 verify=(aps_ifu_seg3d_verify.VerifyConfig(alpha=seg3d_verify_alpha, local_zones=seg3d_verify_local_zones,
-                                                         pool=seg3d_verify_pool) if seg3d_verify else None),
+                                                         pool=seg3d_verify_pool,
+                                                         bright_uncertain=seg3d_verify_bright_uncertain) if seg3d_verify else None),
                 field_filling=seg3d_field_filling,
                 **star_labels,
             )
@@ -2480,6 +2482,8 @@ def ifu_runner(options=None):
                 help="never read the shifted exposures near a real detection at that place")),
             (("--seg3d_verify_pool",), dict(type=none_or_str, default=None,
                 help="file of shifted events of like fields (aps_ifu_seg3d_verify.write_pool)")),
+            (("--seg3d_verify_bright_uncertain",), dict(type=str2bool, default=False,
+                help="nothing flagged on a bright source is confirmed, it stays uncertain")),
             (("--seg3d_field_filling",), dict(type=str2bool, default=False,
                 help="for galaxies that fill the field: zero sky level and variance noise for the continuum sources, "
                      "their mask only flags, and a patch over half the field does not absorb candidates")),
@@ -2606,6 +2610,7 @@ def ifu_runner(options=None):
         seg3d_verify_alpha=args.seg3d_verify_alpha,
         seg3d_verify_local_zones=args.seg3d_verify_local_zones,
         seg3d_verify_pool=args.seg3d_verify_pool,
+        seg3d_verify_bright_uncertain=args.seg3d_verify_bright_uncertain,
         patch_map=args.patch_map,
         class_patch=args.class_patch,
         class_templates=args.class_templates,

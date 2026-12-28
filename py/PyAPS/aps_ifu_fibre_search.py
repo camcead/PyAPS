@@ -136,17 +136,23 @@ def search_cube(grid: Grid, parts: list) -> np.ndarray:
     return out.reshape(nchan, *grid.shape)
 
 
-def bright_flag_mask(cube_files: list[str]) -> np.ndarray:
-    """The continuum-source mask of the cube search (``run_seg3d`` defaults), on the cube's spaxel grid."""
-    collapse = 0.0
+def bright_flag_mask(cube_files: list[str], field_filling: bool = False) -> tuple:
+    """The continuum-source mask of the cube search on its 4x binned grid, its sources and the searched spaxels.
+    ``field_filling`` as in ``run_seg3d``: zero sky level and the noise of the variance."""
+    collapse = variance = 0.0
     for name, lo, hi in S.arm_ranges(cube_files):
         cube = S.load_wavelength_range([name], lo, hi, sens_corr=True, mask_gaps=True, safe_mask_gaps=True,
                                        tellurics=False, vacuum=False, arms_ratio=[1.0], crr=False)
         collapse = collapse + S.bin_image_spatial(cube.collapse, 4)
+        if field_filling:
+            ivar = np.asarray(cube.collapse_ivar, float)
+            var = np.divide(1.0, ivar, out=np.zeros_like(ivar), where=np.isfinite(ivar) & (ivar > 0))
+            variance = variance + S.bin_image_spatial(var, 4)
         del cube
-    objects = S.sep_catalog(collapse, bw=8, bh=8, minarea=max(3, 20 // 16))
+    objects = S.sep_catalog(collapse, bw=8, bh=8, minarea=max(3, 20 // 16),
+                            variance=variance if field_filling else None)
     mask = S.bright_source_mask(collapse.shape, objects) if len(objects) else np.zeros(collapse.shape, bool)
-    return mask, objects
+    return mask, objects, np.nan_to_num(collapse) != 0
 
 
 def exposure_snr(grid: Grid, parts: list, position: int, channel: int) -> list:
@@ -160,7 +166,7 @@ def exposure_snr(grid: Grid, parts: list, position: int, channel: int) -> list:
 
 
 def search_field(cube_files: list[str], clean: bool = False, threshold: float = 6.0,
-                 config: V.VerifyConfig | None = None, verbose=print) -> dict:
+                 config: V.VerifyConfig | None = None, verbose=print, field_filling: bool = False) -> dict:
     """Candidates and sign-flipped detections of one field, judged by the exposure score.
 
     Returns dict(table = candidate table of both signs, confirm = outcome of each, files, summary)."""
@@ -169,7 +175,7 @@ def search_field(cube_files: list[str], clean: bool = False, threshold: float = 
     mode = str(head0.get("MODE", "")).upper()
     model = V.SourceModel(0.5 if V.aps_cube_corrections.ifu_mode(head0) == "MIFU" else 1.0)
     seeing = V.seeing_arcsec(head0)
-    mask, objects = bright_flag_mask(cube_files)
+    mask, objects, searched_area = bright_flag_mask(cube_files, field_filling)
 
     arms, grid = [], None
     found, flipped, arm_widths, files = [], [], [], []
@@ -280,8 +286,11 @@ def search_field(cube_files: list[str], clean: bool = False, threshold: float = 
                                   cube_files, continuum, config, arms=arms, arm_widths_A=arm_widths)
     rows = [dict(sign=s, wave=w, width=wd, snr=c.snr, ra=r.get("ra", ra[i]), dec=r.get("dec", dec[i]),
                  pos_error=r.get("pos_error", 0.0), score=r.get("score", np.nan), ts=r.get("ts", np.nan),
-                 fixed=r["fixed"], absorption=r.get("absorption", False))
+                 fixed=r["fixed"], absorption=r.get("absorption", False),
+                 bright=config.bright_uncertain and bool(flags[i] & ON_BRIGHT_SOURCE))
             for i, (c, s, w, wd, r) in enumerate(zip(everything, signs, air, widths_A, checked["results"]))]
+    if config.bright_uncertain:
+        S.state_bright_share(mask, searched_area)
     verdicts, summary = V.judge(rows, checked["events"], alpha=config.alpha, n_shifts=config.n_shifts,
                                 n_trials=checked["n_trials"], windows=checked["windows"],
                                 high_resolution=checked["high_resolution"], psf=checked["psf"],
@@ -338,8 +347,12 @@ def main(argv=None) -> None:
     parser.add_argument("--clean", choices=("C0", "C2"), default="C0", help="C2: leave out narrow events, both signs")
     parser.add_argument("--parents", help="integer image of the seg2d parents, with WCS")
     parser.add_argument("--threshold", type=float, default=6.0)
+    parser.add_argument("--field_filling", action="store_true", help="bright-source flag for a filled field")
+    parser.add_argument("--bright_uncertain", action="store_true", help="confirm nothing on a bright source")
     args = parser.parse_args(argv)
-    result = search_field(args.cubes, clean=args.clean == "C2", threshold=args.threshold)
+    result = search_field(args.cubes, clean=args.clean == "C2", threshold=args.threshold,
+                          field_filling=args.field_filling,
+                          config=V.VerifyConfig(bright_uncertain=args.bright_uncertain))
     if args.parents and os.path.exists(args.parents):
         mark_parents(result["table"], args.parents)
     os.makedirs(args.out, exist_ok=True)

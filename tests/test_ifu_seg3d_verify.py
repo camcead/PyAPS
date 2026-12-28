@@ -359,6 +359,14 @@ def test_at_low_resolution_a_place_with_one_line_stays_uncertain():
     assert [v["outcome"] for v in judged(rows, high=True)[0]] == ["confirmed"] * 4
 
 
+def test_nothing_on_a_bright_source_is_confirmed():
+    rows = [row(200, 5000, bright=True), row(180, 5100, bright=True), row(200, 5000, x=30), row(180, 5100, x=30),
+            row(5.0, 5200, bright=True)]
+    verdicts, summary = judged(rows, [event(20, wave=4500)])
+    assert [v["outcome"] for v in verdicts] == ["uncertain", "uncertain", "confirmed", "confirmed", "rejected"]
+    assert verdicts[0]["reason"] == "on a bright source" and summary["n_confirmed"] == 2
+
+
 def test_several_lines_at_an_untested_place_are_uncertain():
     verdicts, _ = judged([row(np.nan, 5000), row(np.nan, 5100), row(np.nan, 5200, x=30)])
     assert [v["outcome"] for v in verdicts] == ["uncertain", "uncertain", "rejected"]
