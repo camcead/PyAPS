@@ -99,11 +99,9 @@ def test_a_field_filled_by_small_sources_is_marked_as_crowded():
     white, _images, outline = scene(rng, (180, 180), stars)
     noise = seg.NoiseMap(outline, 10.4, variance=np.where(np.isfinite(white), 1.0, np.nan))
     parts = [seg.arm_snr(white, 5.2, outline)] * 2
-    disk = outline & (np.hypot(*np.indices(outline.shape)[::-1] - np.array([20, 20])[:, None, None]) < 6)
-    own = [options._patch(20.0, 20.0, "compact", disk)]
-    out = options.whole_field(own, white, noise, 5.2, np.zeros(outline.shape, bool), parts)
+    out = options.whole_field([], white, noise, 5.2, np.zeros(outline.shape, bool), parts)
     assert out[0]["rule"] == "crowd" and np.array_equal(out[0]["region"], outline)
-    assert len(out) == 2 and out[1]["parent"] == 0 and np.array_equal(out[1]["region"], disk)
+    assert len(out) > 40 and all(p["parent"] >= 0 and p["region"].sum() < 500 for p in out[1:])     # the stars
     galaxy, _i, edge = scene(rng, (180, 180), [(90, 90, 70.0, 30.0)])
     assert options.smooth_share(galaxy, edge, 5.2) > 0.8 > options.CROWDED_SHARE > options.smooth_share(white, outline, 5.2)
 

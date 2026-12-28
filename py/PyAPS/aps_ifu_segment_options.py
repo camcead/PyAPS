@@ -365,8 +365,8 @@ def whole_field(patches, image, noise, psf_pix, stars, parts):
     every such source are kept too. Nothing takes a pixel from the parent.
 
     Where less than CROWDED_SHARE of the light is smooth (smooth_share) the field is filled by many small sources, not
-    by one object: the first patch then has the rule "crowd", for its spectrum to be read as that of a crowded field,
-    and the option's own detections are all kept unchanged inside it.
+    by one object: the first patch then has the rule "crowd", for its spectrum to be read as that of a crowded field.
+    Nothing else differs.
     """
     outline = noise.outline
     region = outline & ~stars
@@ -377,10 +377,7 @@ def whole_field(patches, image, noise, psf_pix, stars, parts):
     if not region[int(round(y)), int(round(x))]:
         near = int(np.argmin((xs - x) ** 2 + (ys - y) ** 2))
         x, y = float(xs[near]), float(ys[near])
-    if smooth_share(image, region, psf_pix) < CROWDED_SHARE:
-        return [_patch(x, y, "crowd", region)] + [dict(p, parent=p["parent"] + 1 if p["parent"] >= 0 else 0)
-                                                  for p in patches]
-    out = [_patch(x, y, "field", region)]
+    out = [_patch(x, y, "crowd" if smooth_share(image, region, psf_pix) < CROWDED_SHARE else "field", region)]
 
     model = np.nan_to_num(seg.median_filtered(image, seg.LARGE_RADIUS_PSF * psf_pix))
     compact = seg.compact_pass(image, noise, psf_pix, dict(model=model))
