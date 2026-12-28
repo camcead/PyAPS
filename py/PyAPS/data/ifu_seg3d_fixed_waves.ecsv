@@ -1,0 +1,34 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - {name: mode, datatype: string}
+# - {name: lo_A, datatype: float64}
+# - {name: hi_A, datatype: float64}
+# - {name: n_fields, datatype: int64}
+# - {name: n_searched, datatype: int64}
+# meta: !!omap
+# - comments: [Observed wavelengths (air) where verified sign-flipped detections of unrelated fields, pile up. Nothing inside is confirmed
+#       by the seg3d verification., Made by tools/make_seg3d_fixed_waves.py]
+# schema: astropy-2.0
+mode lo_A hi_A n_fields n_searched
+HIGHRES 6249.5 6272.7 8 10
+LOWRES 3692.5 3699.5 9 73
+LOWRES 4335.5 4342.0 6 73
+LOWRES 4432.0 4439.0 6 73
+LOWRES 4581.5 4588.5 5 73
+LOWRES 4619.0 4626.0 5 73
+LOWRES 4748.5 4755.5 10 73
+LOWRES 4768.0 4774.5 5 73
+LOWRES 5027.0 5033.5 4 73
+LOWRES 5233.5 5251.5 11 73
+LOWRES 5645.5 5652.5 5 73
+LOWRES 5769.0 5782.0 12 73
+LOWRES 5912.5 5922.0 6 73
+LOWRES 6182.5 6192.0 64 73
+LOWRES 6546.5 6558.0 18 73
+LOWRES 6689.5 6698.5 24 73
+LOWRES 7000.5 7011.5 57 73
+LOWRES 7062.0 7076.0 52 73
+LOWRES 7078.0 7086.0 61 73
+LOWRES 8566.6 8577.9 43 73
+LOWRES 8822.5 8840.5 12 73

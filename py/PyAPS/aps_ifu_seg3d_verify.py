@@ -17,11 +17,13 @@ No redshift and no catalogue enters. Documentation: doc/aps_ifu_prepare.md.
 """
 from __future__ import annotations
 
+import os
 import warnings
 from dataclasses import dataclass
 
 import numpy as np
 from astropy.io import fits
+from astropy.table import Table
 from scipy import ndimage, stats
 
 from PyAPS import aps_cube_corrections
@@ -50,6 +52,11 @@ MIN_KERNEL_COVERAGE = 0.7                       # part of the line template that
 SEEN_ONCE_COVER = 0.1                           # second exposures see less than this part of the weight, prototype
 SEARCH_CHANNELS_LR = (-1, 0, 1)                 # line centre tried around the cube wavelength, prototype
 SEARCH_CHANNELS_HR = (-2, 0, 2)                 # prototype
+CONTINUUM_DETECTED_SIGMA = 3.0                  # "on detected continuum": fibre level above the field's, design A3.2
+CONTINUUM_MATCH_ARCSEC = 1.6                    # the nearest fibre within this gives the continuum, prototype
+
+#: observed wavelengths (air) where artefacts pile up, made by tools/make_seg3d_fixed_waves.py
+FIXED_WAVES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ifu_seg3d_fixed_waves.ecsv")
 
 SEEN_ONCE = "seen by one exposure only"
 NOT_VERIFIABLE = "one exposure, not verifiable"
@@ -59,8 +66,52 @@ SCORED = "scored"
 
 @dataclass
 class VerifyConfig:
-    """Settings of the verification. ``flux_error`` None: measured on the continuum sources of the field."""
+    """Settings of the verification. ``flux_error`` None: measured on the continuum sources of the field.
+    ``fixed_waves``: table of fixed instrument wavelengths (None: the one of the package; "none": no table)."""
     flux_error: float | None = None
+    fixed_waves: str | None = None
+
+
+def load_fixed_waves(path: str | None = None, mode: str = "LOWRES"):
+    """(lo, hi) windows in Angstrom (air) of one resolution mode."""
+    if path is not None and path.lower() == "none":
+        return []
+    table = Table.read(path or FIXED_WAVES_FILE, format="ascii.ecsv")
+    high = "HIGH" in mode.upper()
+    return [(float(r["lo_A"]), float(r["hi_A"])) for r in table if ("HIGH" in str(r["mode"]).upper()) == high]
+
+
+def in_windows(wave: float, windows) -> bool:
+    return any(lo <= wave <= hi for lo, hi in windows)
+
+
+def continuum_under(exposures, lines, ra, dec, wave, width_A, sign, match_arcsec):
+    """Continuum and line height in the nearest fibre of every exposure: (continuum in units of the scatter of the
+    field's fibres above their median, line height / continuum). Medians over the exposures."""
+    level, sigma, peak = [], [], []
+    for k, e in enumerate(exposures):
+        x = np.hypot((e["ra"] - ra) * np.cos(np.radians(dec)), e["dec"] - dec) * 3600
+        x = np.where(e["use"], x, np.inf)
+        j = int(np.argmin(x))
+        c = int(round((wave - e["wave"][0]) / e["step"]))
+        if x[j] > match_arcsec or c < 0 or c >= len(e["wave"]):
+            continue
+        n = min(c // e["block"], e["cont"].shape[1] - 1)
+        field_ = e["cont"][e["use"], n]
+        scatter = 1.4826 * np.median(np.abs(field_ - np.median(field_)))
+        level.append(float(e["cont"][j, n]))
+        sigma.append(float((e["cont"][j, n] - np.median(field_)) / scatter) if scatter > 0 else 0.0)
+        width = max(width_A / FWHM_SIGMA / e["step"], MIN_KERNEL_SIGMA_CH)
+        peak.append(float(lines[k][0][j, c]) * sign / (width * np.sqrt(2 * np.pi)))
+    if not level:
+        return 0.0, float("inf")
+    level = float(np.median(level))
+    return float(np.median(sigma)), float(np.median(peak)) / level if level > 0 else float("inf")
+
+
+def is_absorption(sign, cont_sigma, line_to_cont) -> bool:
+    """A sign-flipped detection on detected continuum, not deeper than that continuum: a real absorption line."""
+    return bool(sign < 0 and cont_sigma > CONTINUUM_DETECTED_SIGMA and line_to_cont <= 1.0)
 
 
 # ----------------------------------------------------------------------
@@ -281,7 +332,9 @@ def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files
     config = config or VerifyConfig()
     header = fits.getheader(cube_files[0], 0)
     model = SourceModel(0.5 if aps_cube_corrections.ifu_mode(header) == "MIFU" else 1.0)
-    high = "HIGH" in str(header.get("MODE", "")).upper()
+    mode = str(header.get("MODE", "")).upper()
+    high = "HIGH" in mode
+    windows = load_fixed_waves(config.fixed_waves, mode)
     arms = [read_arm(f) for f in cube_files] if arms is None else arms
     if config.flux_error is None:
         flux_error, n_ratios = measure_flux_error(arms, continuum_positions, model)
@@ -292,7 +345,8 @@ def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files
         mine = [i for i, c in enumerate(candidates) if c.arm == arm]
         if len(exposures) < 2:
             for i in mine:
-                results[i] = dict(reason=NOT_VERIFIABLE, n_exp=len(exposures))
+                results[i] = dict(reason=NOT_VERIFIABLE, n_exp=len(exposures),
+                                  fixed=in_windows(air_waves[i], windows))
             continue
         for width in sorted({round(float(widths_A[i]), 3) for i in mine}):
             lines = [filtered(e, width) for e in exposures]
@@ -300,15 +354,19 @@ def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files
                 ra, dec = places[i]
                 fit = fit_candidate(model, exposures, lines, ra, dec, air_waves[i], signs[i], flux_error, high)
                 if fit is None:
-                    results[i] = dict(reason=NO_FIBRES, n_exp=0)
+                    results[i] = dict(reason=NO_FIBRES, n_exp=0, fixed=in_windows(air_waves[i], windows))
                     continue
+                fit["fixed"] = in_windows(air_waves[i], windows)
                 fit["ra"] = ra + fit["dx"] / 3600 / np.cos(np.radians(dec))
                 fit["dec"] = dec + fit["dy"] / 3600
                 fit["reason"] = SEEN_ONCE if fit["cover2"] < SEEN_ONCE_COVER else SCORED
                 fit["arm"], fit["width"] = arm, width
+                fit["cont_sigma"], fit["line_to_cont"] = continuum_under(
+                    exposures, lines, fit["ra"], fit["dec"], air_waves[i] + fit["dwave"], width, signs[i],
+                    CONTINUUM_MATCH_ARCSEC * model.scale)
+                fit["absorption"] = is_absorption(signs[i], fit["cont_sigma"], fit["line_to_cont"])
                 results[i] = fit
-    return dict(results=results, flux_error=flux_error, n_flux_ratios=n_ratios, arms=arms, model=model,
-                high_resolution=high)
+    return dict(results=results, flux_error=flux_error, n_flux_ratios=n_ratios, mode=mode)
 
 
 #: columns of the candidate table: (name, key of the result, empty value)
@@ -316,6 +374,8 @@ COLUMNS = (("exp_arm", "arm", -1), ("exp_width_A", "width", np.nan), ("exp_score
            ("exp_sigma_arcsec", "sigma", np.nan), ("exp_RA", "ra", np.nan), ("exp_DEC", "dec", np.nan),
            ("exp_pos_error_arcsec", "pos_error", np.nan), ("exp_dwave_A", "dwave", np.nan),
            ("exp_flux", "amp", np.nan), ("exp_n", "n_exp", 0), ("exp_cover2", "cover2", np.nan),
+           ("exp_cont_sigma", "cont_sigma", np.nan), ("exp_line_to_cont", "line_to_cont", np.nan),
+           ("verify_fixed_wave", "fixed", False), ("verify_absorption", "absorption", False),
            ("verify_reason", "reason", ""))
 
 
@@ -325,6 +385,10 @@ def write_candidates(path, out) -> None:
     main = fits.table_to_hdu(out["table"])
     info = out["verification"]
     main.header["SEG3DVER"] = (True, "candidates verified on the single exposures")
+    main.header["S3MODE"] = (info["mode"], "resolution mode")
+    main.header["S3RA"] = (round(float(info["ra"]), 5), "centre of the search grid, deg")
+    main.header["S3DEC"] = (round(float(info["dec"]), 5), "centre of the search grid, deg")
+    main.header["S3RANGE"] = (" ".join(f"{lo:.0f}-{hi:.0f}" for lo, hi in out["ranges"]), "Angstrom searched")
     main.header["S3FLXERR"] = (round(float(info["flux_error"]), 4), "flux error between exposures")
     main.header["S3NFLXR"] = (int(info["n_flux_ratios"]), "flux ratios it was measured from")
     flipped = fits.table_to_hdu(out["flipped_table"])
@@ -339,4 +403,4 @@ def add_columns(table, results) -> None:
         if isinstance(empty, str):
             table[name] = np.array(values, dtype="U40")
         else:
-            table[name] = np.array(values, dtype=int if isinstance(empty, int) else float)
+            table[name] = np.array(values, dtype=type(empty) if isinstance(empty, (bool, int)) else float)

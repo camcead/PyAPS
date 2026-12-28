@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg3d verification: fixed instrument wavelengths, 2026-12-28; doc/aps_ifu_prepare.md)
+- With `seg3d_verify`, candidates at observed wavelengths where verified sign-flipped detections of unrelated fields pile up are marked (`verify_fixed_wave`); the table `PyAPS/data/ifu_seg3d_fixed_waves.ecsv` is made by `tools/make_seg3d_fixed_waves.py`. It replaces, for that run, the veto on 8 candidates at one wavelength. A sign-flipped detection within its own continuum is marked as absorption.
+
 ### Added (IFU seg3d: exposure score of every line candidate, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `--seg3d_verify` (runner key `seg3d_verify`): every candidate and every sign-flipped detection is fitted on the fibre spectra of the single exposures (a source on the sky against one exposure alone); the score and its reason are written to the candidate table. No candidate is removed and no patch is made. Without the setting nothing changes. Module `aps_ifu_seg3d_verify.py`; tests: `tests/test_ifu_seg3d_verify.py`.
 

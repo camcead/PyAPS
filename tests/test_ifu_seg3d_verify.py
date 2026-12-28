@@ -1,7 +1,11 @@
 """seg3d verification on the single exposures (aps_ifu_seg3d_verify): synthetic fibre spectra only."""
+import importlib.util
+from pathlib import Path
+
 import numpy as np
 import pytest
 from astropy.io import fits
+from astropy.table import Table
 
 from PyAPS import aps_ifu_seg3d as seg3d
 from PyAPS import aps_ifu_seg3d_verify as verify
@@ -71,11 +75,11 @@ def write_field(path, sources=(), *, spikes=(), gap=None, dithers=DITHERS, seed=
     return name
 
 
-def score(cube, x=0.0, y=0.0, wave=LINE, sign=1, flux_error=verify.FLUX_ERROR_DEFAULT):
+def score(cube, x=0.0, y=0.0, wave=LINE, sign=1, flux_error=verify.FLUX_ERROR_DEFAULT, **config):
     candidate = seg3d.Candidate(0, 0, 0, wave, 8.0, 9)
     place = (RA + x / 3600 / np.cos(np.radians(DEC)), DEC + y / 3600)
     out = verify.verify_candidates([candidate], [place], [wave], [WIDTH], [sign], [cube], [],
-                                   verify.VerifyConfig(flux_error=flux_error))
+                                   verify.VerifyConfig(flux_error=flux_error, **config))
     return out["results"][0]
 
 
@@ -220,3 +224,53 @@ def test_the_fibre_model_holds_all_the_light_of_a_small_source_at_the_centre(sca
     model = verify.SourceModel(scale)
     assert model.fraction(0.2 * scale, 0.0)[0] == pytest.approx(1.0, abs=0.02)
     assert model.fraction(0.45 * scale, 5.0 * scale)[0] < 1e-6
+
+
+# ------------------------------------------------------------------ fixed wavelengths and absorption
+def waves_file(path, rows):
+    table = Table(rows=rows, names=("mode", "lo_A", "hi_A", "n_fields", "n_searched"))
+    table.write(path, format="ascii.ecsv", overwrite=True)
+    return str(path)
+
+
+def test_a_candidate_at_a_fixed_instrument_wavelength_is_marked(tmp_path):
+    cube = write_field(tmp_path, [(0.0, 0.0, 1.5, 80.0, None)])
+    table = waves_file(tmp_path / "w.ecsv", [("LOWRES", LINE - 3, LINE + 3, 4, 20)])
+    assert score(cube, fixed_waves=table)["fixed"]
+    assert not score(cube, fixed_waves="none")["fixed"]
+    assert verify.load_fixed_waves(table, "HIGHRES") == []
+
+
+def test_the_table_of_the_package_is_read():
+    for mode in ("LOWRES", "HIGHRES"):
+        assert all(3000 < lo < hi < 10000 for lo, hi in verify.load_fixed_waves(mode=mode))
+
+
+def test_a_negative_line_within_its_continuum_is_absorption(tmp_path):
+    cube = write_field(tmp_path, [(0.0, 0.0, 1.5, -30.0, None)],
+                       continuum=[(0.0, 0.0, 1.5, 60.0, (1.0, 1.0, 1.0))])
+    result = score(cube, sign=-1)
+    assert result["score"] > 9 and result["absorption"]
+    assert result["cont_sigma"] > verify.CONTINUUM_DETECTED_SIGMA and result["line_to_cont"] <= 1
+    assert not score(write_field(tmp_path, [(0.0, 0.0, 1.5, -30.0, None)]), sign=-1)["absorption"]
+
+
+def table_script():
+    path = Path(__file__).resolve().parents[1] / "tools" / "make_seg3d_fixed_waves.py"
+    spec = importlib.util.spec_from_file_location("make_seg3d_fixed_waves", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_table_script_finds_the_wavelength_that_piles_up_in_many_fields():
+    script = table_script()
+    rng = np.random.default_rng(5)
+    waves = np.concatenate([rng.uniform(4000, 9000, 60), 6187 + rng.normal(0, 1, 12)])
+    fields = np.concatenate([rng.integers(0, 40, 60), np.arange(12)])
+    found = script.windows(waves, fields, 40, 5000.0, 2500.0)
+    assert len(found) == 1 and found[0][0] < 6187 < found[0][1] and found[0][2] >= 12
+    assert script.windows(np.full(12, 6187.0), np.zeros(12, int), 40, 5000.0, 2500.0) == []     # one field
+    spread = np.array([7872.0, 7878.0, 7884.0])      # counted together, but no window holds three of them
+    assert script.windows(spread, np.arange(3), 40, 5000.0, 2500.0) == []
+    assert script.group_fields([(10.0, 0.0), (10.01, 0.0), (11.0, 0.0)]) == ([0, 0, 1], 2)

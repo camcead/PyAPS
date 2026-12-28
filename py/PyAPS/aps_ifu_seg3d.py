@@ -850,8 +850,8 @@ def coincidence_veto(cands: list[Candidate], wave: np.ndarray, wave_tol_pix: int
     (median + mad_k*MAD, floor min_count) as instrumental (sky-subtraction
     residual, bad CCD column/region, ghost, ...) -- the same logic
     LSDCat/CubEx apply via a static skyline mask, but built empirically
-    from the candidate list itself."""
-    if not cands:
+    from the candidate list itself. min_count None: no veto."""
+    if not cands or min_count is None:
         return cands, np.array([], dtype=bool)
     iwaves = np.array([c.iwave for c in cands])
     nwave = len(wave)
@@ -2315,6 +2315,7 @@ def run_seg3d(
     """
     if verify is not None:
         min_exposure_snr = 0        # the exposure score replaces the test without the strongest exposure
+        coincidence_min_count = None   # the table of fixed wavelengths replaces the veto on many at one wavelength
     arms = arm_ranges(infiles, lmin, lmax)
     ratios = None if arms_ratio is None else {f: r for f, r in zip(infiles, arms_ratio)}
     print("  arms searched: " + ", ".join(f"{lo:.0f}-{hi:.0f}A" for _, lo, hi in arms))
@@ -2506,7 +2507,9 @@ def run_seg3d(
               f"({checked['n_flux_ratios']} flux ratios of continuum sources)")
         flipped_table = candidates_to_table(flag_line_only(cands_neg, objects), wcs_use,
                                             group_radius_px=group_radius_px, verify=True)
-        checked = {key: checked[key] for key in ("flux_error", "n_flux_ratios")}
+        centre = wcs_use.pixel_to_world((collapse.shape[1] - 1) / 2, (collapse.shape[0] - 1) / 2)
+        checked = dict({key: checked[key] for key in ("flux_error", "n_flux_ratios", "mode")},
+                       ra=float(centre.ra.deg), dec=float(centre.dec.deg))
     table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px,
                                 exposure_test=min_exposure_snr > 0, verify=verify is not None)
     if star_field is not None:                                  # columns added only, no candidate removed

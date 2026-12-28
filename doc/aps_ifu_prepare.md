@@ -895,6 +895,18 @@ The candidate table gains `exp_arm`, `exp_width_A`, `exp_score`, `exp_chi2_sourc
 single exposures), `exp_n`, `exp_cover2` (weight of the second and further exposures) and `verify_reason`. The
 sign-flipped detections are written with the same columns in the extension `SEG3DFLIP`.
 
+**Fixed instrument wavelengths.** Sign-flipped detections that pass the exposure score cannot be sources, and in
+unrelated fields they fall at the same observed wavelengths. These windows are in
+`py/PyAPS/data/ifu_seg3d_fixed_waves.ecsv` (air wavelengths, per resolution mode), made from many fields by
+`tools/make_seg3d_fixed_waves.py`: a window needs at least three fields more than 10' apart, and fewer than 0.05 such
+windows are expected by chance in one mode. A candidate inside a window has `verify_fixed_wave` True and is never
+confirmed. With verification on, this table replaces the veto on 8 or more candidates at one wavelength, which also
+removed real nebulae. The cause of the pile-ups is not established.
+
+**Absorption is not noise.** A sign-flipped detection on detected continuum (`exp_cont_sigma` above 3, the fibre level
+against the other fibres) and not deeper than that continuum (`exp_line_to_cont` up to 1) is a real absorption line
+(`verify_absorption` True) and is not counted as false.
+
 ---
 
 ## 7. Step 2 — Source Classification and Redshift Measurement
