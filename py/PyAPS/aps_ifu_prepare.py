@@ -74,6 +74,7 @@ from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_membership
 from PyAPS import aps_ifu_gaia
 from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_seg3d
+from PyAPS import aps_ifu_seg3d_verify
 
 # for photutils <=1.5
 # from photutils import CircularAperture, aperture_photometry
@@ -1829,6 +1830,7 @@ def ifu_worker_prepare(
     # off: every seg3d patch is the circle of seg3d_merge_aperture_arcsec; on: its outline is measured on the
     # candidate's own narrow-band image (aps_ifu_seg3d.add_outlines)
     seg3d_merge_outline=False,
+    seg3d_verify=False,
     class_patch=False,
     class_templates=None,
     class_templates_ARC=None,
@@ -2080,10 +2082,14 @@ def ifu_worker_prepare(
                 group_radius_px=seg3d_group_radius_px,
                 group_min_lines=seg3d_merge_group_min_lines,
                 outline=seg3d_merge and seg3d_merge_outline,
+                verify=aps_ifu_seg3d_verify.VerifyConfig() if seg3d_verify else None,
                 **star_labels,
             )
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
-            seg3d_out["table"].write(str(candidates_fname), overwrite=True)
+            if seg3d_verify:
+                aps_ifu_seg3d_verify.write_candidates(candidates_fname, seg3d_out)
+            else:
+                seg3d_out["table"].write(str(candidates_fname), overwrite=True)
             print(f"INFO: seg3d candidate table written to {candidates_fname} "
                   f"({len(seg3d_out['table'])} candidates)")
 
@@ -2092,7 +2098,10 @@ def ifu_worker_prepare(
             # table (merged_ids), rather than the figure guessing at a
             # duplicate of this same filtering logic.
             merged_ids = np.array([], dtype=int)
-            if seg3d_merge:
+            if seg3d_merge and seg3d_verify:
+                print("WARNING: seg3d_verify=True writes the candidate table only; seg3d_merge is skipped "
+                      "(no patches are made from verified candidates).")
+            elif seg3d_merge:
                 if not seg2d:
                     print("WARNING: seg3d_merge=True requires seg2d=True (need an existing "
                           "patch table to merge into) -- skipping merge.")
@@ -2432,6 +2441,9 @@ def ifu_runner(options=None):
             (("--seg3d_group_radius_px",), dict(type=float, default=0.0)),
             (("--seg3d_merge_extreme_safety_margin",), dict(type=none_or_str, default=1.1)),
             (("--seg3d_merge_outline",), dict(type=str2bool, default=False)),
+            (("--seg3d_verify",), dict(type=str2bool, default=False,
+                help="verify every line candidate on the single exposures and write the result to the seg3d "
+                     "candidate table (no patches)")),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
@@ -2549,6 +2561,7 @@ def ifu_runner(options=None):
         seg3d_group_radius_px=args.seg3d_group_radius_px,
         seg3d_merge_extreme_safety_margin=seg3d_merge_extreme_safety_margin_val,
         seg3d_merge_outline=args.seg3d_merge_outline,
+        seg3d_verify=args.seg3d_verify,
         class_patch=args.class_patch,
         class_templates=args.class_templates,
         class_templates_ARC=args.class_templates_ARC,

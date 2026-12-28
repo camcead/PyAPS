@@ -866,6 +866,35 @@ single loudest-event number doesn't need a curve); a merged extreme-S/N
 candidate is still visible in panel (2) via its aperture outline, same as
 any other merged candidate.
 
+#### Verification on the single exposures (`seg3d_verify`, off by default)
+
+`--seg3d_verify True` (runner key `seg3d_verify`) asks of every line candidate, **of both signs**: is it a source on
+the sky, or is one exposure enough to explain it? It writes its answer to the candidate table only. No candidate is
+removed, no patch is made (`seg3d_merge` is skipped with a warning), and no redshift or catalogue enters. It replaces,
+for that run, the test "3 sigma without the strongest exposure". Module: `aps_ifu_seg3d_verify.py`.
+
+**Exposure score.** The line flux and its error are measured in every fibre of every single exposure within 6" of the
+candidate, with a line template of the width that found it; the error is the scatter over all fibres of that exposure
+at that wavelength. Two explanations are compared:
+
+- a source: a Gaussian on the sky (sigma 0.45" to 3"), integrated over the 2.6" fibre at the true fibre positions,
+  one flux for all exposures, position free within 1.6";
+- one exposure alone explains everything, whatever its fibres do.
+
+`exp_score` = (chi-square gained by the source model) - (chi-square gained by the best single exposure). Its square
+root is roughly the S/N left when the best exposure is given away. A fibre that should have seen the source and did
+not counts against it; a gap counts as nothing. A point source that falls where only one exposure has a fibre cannot
+be told from a cosmic ray: its score stays near zero however bright it is (`seen by one exposure only`).
+
+The flux error allowed between exposures is measured on the continuum sources of the field (their broad-band flux per
+exposure, at the S/N of 20 or more in every exposure); with fewer than six values it is 15%. Header: `S3FLXERR`,
+`S3NFLXR`. The arcsec values are written for the LIFU and are halved for the mIFU (not tested).
+
+The candidate table gains `exp_arm`, `exp_width_A`, `exp_score`, `exp_chi2_source`, `exp_chi2_single`,
+`exp_sigma_arcsec`, `exp_RA`, `exp_DEC`, `exp_pos_error_arcsec`, `exp_dwave_A`, `exp_flux` (in the counts of the
+single exposures), `exp_n`, `exp_cover2` (weight of the second and further exposures) and `verify_reason`. The
+sign-flipped detections are written with the same columns in the extension `SEG3DFLIP`.
+
 ---
 
 ## 7. Step 2 — Source Classification and Redshift Measurement

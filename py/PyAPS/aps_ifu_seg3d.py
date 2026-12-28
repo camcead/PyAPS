@@ -80,7 +80,7 @@ from __future__ import annotations
 import warnings
 from collections import Counter
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import sep
@@ -94,6 +94,7 @@ from scipy import ndimage
 from PyAPS.aps_utils import APSOB, a2v, aperture_sky_region
 from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
 from PyAPS import aps_cube_corrections
+from PyAPS import aps_ifu_seg3d_verify
 
 FWHM_SIGMA = 2.3548200450309493  # 2*sqrt(2*ln2)
 
@@ -701,6 +702,7 @@ class Candidate:
     template_fwhm_pix: float = 0.0
     arm: int = 0
     exposure_snr: float = float("nan")     # line S/N without the strongest exposure; nan: not checked
+    verify: dict | None = field(default=None, compare=False, repr=False)   # aps_ifu_seg3d_verify result
 
 
 def extract_candidates(snr_cube: np.ndarray, wave: np.ndarray, threshold: float,
@@ -1613,7 +1615,8 @@ def resolve_group_min_snr(group_purity_scan, min_snr_floor: float = 10.0,
 
 
 def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
-                         group_radius_px: float = 0.0, exposure_test: bool = False) -> Table:
+                         group_radius_px: float = 0.0, exposure_test: bool = False,
+                         verify: bool = False) -> Table:
     """Build the on-disk candidate catalog (Astropy Table) from a
     flag_line_only() result. Positions are in the (possibly spatially
     binned) pixel grid used for detection; RA/Dec come from that same
@@ -1634,6 +1637,8 @@ def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
                       dtype=[int, int, int, float, float, float, float, int, float, bool, int, int])
         if exposure_test:
             empty["exposure_snr"] = np.zeros(0)
+        if verify:
+            aps_ifu_seg3d_verify.add_columns(empty, [])
         return empty
     xs = np.array([c.ix for c, _ in flagged], dtype=float)
     ys = np.array([c.iy for c, _ in flagged], dtype=float)
@@ -1655,6 +1660,8 @@ def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
     tbl["n_group_lines"] = n_group_lines.astype(int)
     if exposure_test:
         tbl["exposure_snr"] = [c.exposure_snr for c, _ in flagged]
+    if verify:
+        aps_ifu_seg3d_verify.add_columns(tbl, [c.verify for c, _ in flagged])
     tbl.sort("snr", reverse=True)
     return tbl
 
@@ -2281,6 +2288,7 @@ def run_seg3d(
     min_exposure_snr: float = MIN_EXPOSURE_SNR,
     star_field=None,
     outline: bool = False,
+    verify: aps_ifu_seg3d_verify.VerifyConfig | None = None,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -2305,6 +2313,8 @@ def run_seg3d(
       k_global     : measured ivar noise-underestimation factor (median of the arms)
       n_masked_wave, n_bright_masked, spatial_bin, pixscale_arcsec : bookkeeping
     """
+    if verify is not None:
+        min_exposure_snr = 0        # the exposure score replaces the test without the strongest exposure
     arms = arm_ranges(infiles, lmin, lmax)
     ratios = None if arms_ratio is None else {f: r for f, r in zip(infiles, arms_ratio)}
     print("  arms searched: " + ", ".join(f"{lo:.0f}-{hi:.0f}A" for _, lo, hi in arms))
@@ -2488,8 +2498,17 @@ def run_seg3d(
     loudest_neg_event = max(loudest) if loudest_tested is None else loudest_tested
     print(f"  loudest sign-flipped event (full search, no veto, same exposure test): S/N={loudest_neg_event:.2f}")
 
+    checked, flipped_table = None, None
+    if verify is not None:
+        checked = _verify(cands, cands_neg, [fname for fname, _, _ in arms], dwl, wcs_use, objects,
+                          vacuum=vacuum, config=verify)
+        print(f"  verification: flux error between exposures {checked['flux_error']:.3f} "
+              f"({checked['n_flux_ratios']} flux ratios of continuum sources)")
+        flipped_table = candidates_to_table(flag_line_only(cands_neg, objects), wcs_use,
+                                            group_radius_px=group_radius_px, verify=True)
+        checked = {key: checked[key] for key in ("flux_error", "n_flux_ratios")}
     table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px,
-                                exposure_test=min_exposure_snr > 0)
+                                exposure_test=min_exposure_snr > 0, verify=verify is not None)
     if star_field is not None:                                  # columns added only, no candidate removed
         table = star_field.label_candidates(table)
     if outline:                                                 # columns added only, no candidate removed
@@ -2511,4 +2530,24 @@ def run_seg3d(
         n_masked_wave=n_masked_wave, n_bright_masked=n_bright_masked,
         spatial_bin=spatial_bin, pixscale_arcsec=effective_pixscale, group_radius_px=group_radius_px,
         lmin=min(a[1] for a in arms), lmax=max(a[2] for a in arms), headname=headname,
+        verification=checked, flipped_table=flipped_table,
     )
+
+
+def _verify(cands, cands_neg, cube_files, dwl, wcs, objects, *, vacuum, config):
+    """Exposure score of the candidates and the sign-flipped detections; the result of each is set on it."""
+    everything = list(cands) + list(cands_neg)
+    def sky(x, y):
+        if not len(x):
+            return []
+        s = wcs.pixel_to_world(np.asarray(x, float), np.asarray(y, float))
+        return list(zip(np.atleast_1d(s.ra.deg).tolist(), np.atleast_1d(s.dec.deg).tolist()))
+    places = sky([c.ix for c in everything], [c.iy for c in everything])
+    waves = [c.wave - float(a2v(np.array([c.wave]))[0] - c.wave) if vacuum else c.wave for c in everything]
+    continuum = sky(objects["x"], objects["y"]) if len(objects) else []
+    checked = aps_ifu_seg3d_verify.verify_candidates(
+        everything, places, waves, [c.template_fwhm_pix * dwl[c.arm] for c in everything],
+        [1] * len(cands) + [-1] * len(cands_neg), cube_files, continuum, config)
+    for candidate, result in zip(everything, checked["results"]):
+        candidate.verify = result
+    return checked
