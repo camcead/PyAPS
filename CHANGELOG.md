@@ -6,6 +6,13 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: margin round the seg2d patches, and what is left to the line search, off by default, 2026-12-28)
+
+- `seg2d_margin` (`--seg2d_margin`, default off): every seg2d ellipse holds its detected pixels and a margin round them
+  (one fibre diameter, or the PSF of the image when wider); an ellipse that does already stays, none gets smaller.
+- `aps_ifu_exclusion.exclude_map`: the pixels the line search leaves alone, by geometry only: every detection ellipse
+  with its margin, the star mask rows, and of the whole-field row only the pixels whose light is above the noise.
+
 ### Fixed (IFU: arm cubes of one observation that differ in size, 2026-12-28)
 
 - CPS can write the two arm cubes of one observation with different widths or heights (same pixel scale). APS ids are
@@ -33,8 +40,8 @@ All notable changes to PyAPS are documented here. The format follows
 - Its `--sky` choices: `today`, `min` (at most the sky fibres' median), `zero` (no level from the image; a level only
   where the image's median is significantly negative; `--noise` takes the noise from the variance maps, the variance
   plus the sky-fibre scatter, or the exposure-difference images).
-- Its `--field-parent` (off by default): where light fills the field, one row over the whole footprint (`field`, or
-  `crowd` where the light is in small sources) is added as the parent; the other detections stay as they are.
+- Its `--field-parent` (off by default): where light fills the field, one row over the whole footprint (`field`)
+  is added as the parent; the other detections stay as they are.
 
 ### Added (IFU seg2d: detected areas, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `--seg2d_region segment` (IFU setting `seg2d_region`; default `ellipse`, today): detection and area of every

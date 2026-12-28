@@ -1512,6 +1512,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     patch_map = get_ifu_param(conf_json, conf, 'patch_map', 'False')
     # ellipse: patches are enlarged ellipses; segment: the detected areas, carried by the patch map
     seg2d_region = get_ifu_param(conf_json, conf, 'seg2d_region', 'ellipse')
+    # on: every seg2d ellipse holds its detected pixels and a margin round them
+    seg2d_margin = get_ifu_param(conf_json, conf, 'seg2d_margin', 'False')
 
 
 
@@ -1587,6 +1589,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_merge_outline ' + seg3d_merge_outline
         + ' --patch_map '          + patch_map
         + ' --seg2d_region '       + seg2d_region
+        + ' --seg2d_margin '       + seg2d_margin
         + ' --class_z_rad '            + class_z_rad
         + ' --class_patch '            + conf['class_patch']
         + ' --class_templates '        + f"{Path(conf['IFU_templates_CLASS_PCA'])}{os.sep}"

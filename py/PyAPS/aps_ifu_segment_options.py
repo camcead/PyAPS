@@ -301,7 +301,6 @@ def area_from_first(patches, reference, snr):
 
 
 # ---------------------------------------------------------------- a galaxy that fills the field
-CROWDED_SHARE = 0.5
 RING_ARCSEC = 8.0       # width of the ring along the edge of the field
 SECTORS, LIT_SECTORS, LIT_SIGMA = 8, 6, 3.0
 
@@ -358,9 +357,8 @@ def field_patch(image, outline, psf_pix, stars):
     """The one patch over a filled field: the whole field outline but the secure foreground stars (boolean mask).
 
     It is added to the detections, which stay as they are: it takes no pixel from any of them. Its position is the
-    centre of the light of `image` (level zero). Its rule is "field", or "crowd" where less than CROWDED_SHARE of the
-    light is smooth (smooth_share): the field is then filled by many small sources, not by one object, and its spectrum
-    is to be read as that of a crowded field.
+    centre of the light of `image` (level zero). Its rule is "field" whatever fills the field: no choice is made about
+    what the light comes from (smooth_share is a number to report, nothing depends on it).
     """
     region = outline & ~stars
     weight = np.where(region, np.clip(np.nan_to_num(image), 0.0, None), 0.0)
@@ -370,4 +368,4 @@ def field_patch(image, outline, psf_pix, stars):
     if not region[int(round(y)), int(round(x))]:
         near = int(np.argmin((xs - x) ** 2 + (ys - y) ** 2))
         x, y = float(xs[near]), float(ys[near])
-    return _patch(x, y, "crowd" if smooth_share(image, region, psf_pix) < CROWDED_SHARE else "field", region)
+    return _patch(x, y, "field", region)

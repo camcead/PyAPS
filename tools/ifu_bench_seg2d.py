@@ -2,7 +2,7 @@
 """Run seg2d options of the IFU benchmark on one field (development tool; nothing of the pipeline is written).
 
     ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min|zero]
-                       [--noise variance|skyfibres|difference] [--field-parent] [--stars FILE]
+                       [--noise variance|skyfibres|difference] [--field-parent] [--margin] [--stars FILE]
 
 field_dir holds the stackcube_*.fit of one observation (the arms) and the single_*.fit they were made from. An option
 is I0D1 to I3D3 (aps_ifu_segment_options), or "all". With one option the products go to out_dir, with several to
@@ -12,7 +12,8 @@ out_dir/<option>:
                    the patch; full axes, deg), type,
                    parent_id (0: not inside another one), snr, flags (1 possible blend, 2 reaches the field edge),
                    rule, NPIX, OUTSIDE (share of the ellipse's data pixels outside the area), CENTRES_IN (other patch
-                   centres inside the ellipse), SPAXELS (0-based y * nx + x on the cube grid; the area of the patch)
+                   centres inside the ellipse), SPAXELS (0-based y * nx + x on the cube grid; the area of the patch),
+                   DETECTED_SPAXELS (the detected pixels, before any margin)
     segments.fits  the patches that are not inside another one (pixel = id), children.fits the others
     noise.fits     the S/N map of the detection
     run.json       thresholds, PSF, sky correction and level, code version
@@ -26,7 +27,7 @@ make, that median is taken off), noise from the variance maps instead of the ima
 
 --field-parent (off by default): where the light fills the field (aps_ifu_segment_options.field_filled, on the I1
 image with --sky zero and the variance noise, whatever --sky and --noise say for the detection) one row is added with
-the whole footprint (rule "field", or "crowd" where the light is in small sources rather than one object). The other
+the whole footprint (rule "field", type C, whatever fills the field). The other
 rows are those of the same run without the flag; those not inside another patch name it as their parent. segments.fits
 and children.fits stay as without the flag.
 
@@ -35,6 +36,11 @@ fibres (of one exposure, over the square root of the number of exposures), which
 the fibre-to-fibre residuals that dominate a white image; difference takes the noise from the exposure-difference
 images, as the today and min choices do (the light of a galaxy cancels in them), and falls back to the variance with
 one exposure.
+
+--margin (off by default): every patch's pixels (SPAXELS) and ellipse take in a margin round the detected pixels (one
+fibre diameter, or the PSF when wider; aps_ifu_exclusion). DETECTED_SPAXELS holds the pixels before the margin; for the
+field row, whose SPAXELS are the whole footprint, those whose light is above the noise. run.json then says how much
+area the margin adds and how much is left to the line search.
 
 --stars (with --field-parent): csv with columns ra, dec (deg, ICRS, at the observing date) of secure foreground stars;
 a circle of one PSF
@@ -59,7 +65,8 @@ from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py"))
 
-from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_noise, aps_ifu_seg3d  # noqa: E402
+from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_exclusion  # noqa: E402
+from PyAPS import aps_ifu_noise, aps_ifu_seg3d                          # noqa: E402
 from PyAPS import aps_ifu_segment as seg                                # noqa: E402
 from PyAPS import aps_ifu_segment_options as options                    # noqa: E402
 
@@ -191,7 +198,9 @@ class Field:
         return channels, dict(slit=slit, levels=levels)
 
 
-def write(field, out, patches, snr, info, whole=None):
+def write(field, out, patches, snr, info, whole=None, margin=None, zero=None):
+    """patches.fits, the maps and run.json of one option. margin: arcsec round the detected pixels (None: none);
+    zero: (white image without a sky level, its error) for what is left to the line search"""
     out.mkdir(parents=True, exist_ok=True)
     kept, found, _map = seg.areas(patches, field.footprint, field.outline, field.psf_pix)
     wcs = WCS(field.header).celestial
@@ -205,27 +214,37 @@ def write(field, out, patches, snr, info, whole=None):
         kept = kept + [whole]
         found = found + [dict(region=region, rule=whole["rule"], truncated=bool((region & edge).any()), parent=-1,
                               blend=False)]
+    taken, seen = np.zeros(field.shape, bool), np.zeros(field.shape, bool)
     for k, (patch, area) in enumerate(zip(kept, found)):
-        x, y, a, b, angle = seg.enclosing_ellipse(area["region"], field.pixscale)
+        detected = region = area["region"]
+        if k >= inner:
+            detected = whole["detected"] & field.footprint
+        elif margin:
+            grown = aps_ifu_exclusion.grow(detected, margin / field.pixscale) & field.outline
+            region = grown & field.footprint
+        x, y, a, b, angle = seg.enclosing_ellipse(grown if margin and k < inner else region, field.pixscale)
         inside = seg.inside_ellipse(field.shape, x, y, a, b, angle, field.pixscale) & field.footprint
-        outside = 1.0 - (inside & area["region"]).sum() / max(int(inside.sum()), 1)
+        outside = 1.0 - (inside & region).sum() / max(int(inside.sum()), 1)
         others = sum(bool(inside[int(round(o["y"])), int(round(o["x"]))])
                      for j, o in enumerate(kept[:inner]) if j != k)
         ra, dec = wcs.all_pix2world(x, y, 0)
         place = SkyCoord(float(ra) * u.deg, float(dec) * u.deg, frame=frame).icrs
         parent = area["parent"] + 1
         if k < inner:                                       # the maps are those of the detection alone
-            (children if parent else parents)[area["region"]] = k + 1
+            (children if parent else parents)[detected] = k + 1
             if whole is not None and not parent:
                 parent = inner + 1
-        rows.append((k + 1, place.ra.deg, place.dec.deg, a / 3600.0, b / 3600.0, angle, "T", parent,
-                     float(np.max(snr[area["region"]])), int(area["blend"]) + 2 * int(area["truncated"]), area["rule"],
-                     int(area["region"].sum()), float(outside), int(others),
-                     np.flatnonzero(area["region"]).astype(np.int32)))
+        if k < inner:
+            taken |= region
+            seen |= detected
+        rows.append((k + 1, place.ra.deg, place.dec.deg, a / 3600.0, b / 3600.0, angle, "T" if k < inner else "C",
+                     parent, float(np.max(snr[area["region"]])), int(area["blend"]) + 2 * int(area["truncated"]),
+                     area["rule"], int(region.sum()), float(outside), int(others),
+                     np.flatnonzero(region).astype(np.int32), np.flatnonzero(detected).astype(np.int32)))
     names = ("id", "RA_icrs", "DEC_icrs", "A_world", "B_world", "angle", "type", "parent_id", "snr", "flags", "rule",
-             "NPIX", "OUTSIDE", "CENTRES_IN", "SPAXELS")
+             "NPIX", "OUTSIDE", "CENTRES_IN", "SPAXELS", "DETECTED_SPAXELS")
     columns = list(zip(*rows)) if rows else [[] for _ in names]
-    formats = ("K", "D", "D", "D", "D", "D", "1A", "K", "E", "K", "8A", "K", "E", "K", "PJ()")
+    formats = ("K", "D", "D", "D", "D", "D", "1A", "K", "E", "K", "8A", "K", "E", "K", "PJ()", "PJ()")
     cards = []
     for name, form, values in zip(names, formats, columns):
         if form == "PJ()":
@@ -234,7 +253,17 @@ def write(field, out, patches, snr, info, whole=None):
         else:
             array = np.array(values, dtype="U8" if "A" in form else None)
         cards.append(fits.Column(name=name, format=form, array=array))
-    fits.BinTableHDU.from_columns(cards, name="PATCHES").writeto(out / "patches.fits", overwrite=True)
+    table = fits.BinTableHDU.from_columns(cards, name="PATCHES")
+    if margin:
+        table.header[aps_ifu_exclusion.MARGIN_CARD] = round(margin, 3)
+    table.writeto(out / "patches.fits", overwrite=True)
+    if zero is not None:
+        spaxel = field.pixscale ** 2
+        excluded = aps_ifu_exclusion.exclude_map(out / "patches.fits", field.header, field.shape, image=zero[0],
+                                                 error=zero[1], psf_arcsec=field.psf_pix * field.pixscale)
+        info.update(margin_arcsec=margin, margin_area_arcsec2=round(float((taken & ~seen).sum()) * spaxel, 1),
+                    field_area_arcsec2=round(float(field.footprint.sum()) * spaxel, 1),
+                    left_for_seg3d_arcsec2=round(float((field.footprint & ~excluded).sum()) * spaxel, 1))
     for filename, image in (("segments.fits", parents), ("children.fits", children),
                             ("noise.fits", snr.astype(np.float32))):
         fits.writeto(out / filename, image, field.header, overwrite=True)
@@ -242,7 +271,7 @@ def write(field, out, patches, snr, info, whole=None):
                 n_blend=int(sum(r[9] & 1 for r in rows)), n_truncated=int(sum(bool(r[9] & 2) for r in rows)),
                 nx=field.shape[1], ny=field.shape[0])
     (out / "run.json").write_text(json.dumps(info, indent=1, sort_keys=True))
-    return Table(rows=[r[:-1] for r in rows], names=names[:-1]) if rows else None
+    return Table(rows=[r[:-2] for r in rows], names=names[:-2]) if rows else None
 
 
 def main():
@@ -254,6 +283,7 @@ def main():
     parser.add_argument("--sky", choices=("today", "min", "zero"), default="today")
     parser.add_argument("--stars")
     parser.add_argument("--field-parent", action="store_true")
+    parser.add_argument("--margin", action="store_true")
     parser.add_argument("--noise", choices=("variance", "skyfibres", "difference"), default="variance")
     args = parser.parse_args()
     wanted = EVERY if args.option == "all" else args.option.split(",")
@@ -290,23 +320,28 @@ def main():
                     noise_images=len(channels.nulls[0]), arms=len(field.parts), code=version(),
                     slit=record["slit"], sky=args.sky, noise_from=args.noise, sky_levels=record["levels"],
                     casuvers=str(fits.getheader(field.stacks[0]).get("CASUVERS", "")))
-        whole = None
-        if args.field_parent:
+        whole, zero, margin = None, None, None
+        if args.margin:
+            margin = aps_ifu_exclusion.margin_arcsec(field.psf_pix * field.pixscale)
+        if args.field_parent or args.margin:
             images, _nulls, variances, sigmas, _slit = field.channels([(None, None)], nulls=False, sky="zero",
                                                                       noise="variance")
-            filled, sectors = options.field_filled(images[0], variances[0], field.outline, float(sigmas[0]),
+            zero = (images[0], np.sqrt(variances[0]))
+        if args.field_parent:
+            filled, sectors = options.field_filled(zero[0], variances[0], field.outline, float(sigmas[0]),
                                                    field.eta(), field.pixscale)
             info.update(field_parent=True, field_filled=bool(filled),
                         sectors=[[round(v, 3), round(e, 3)] for v, e in sectors])
             if filled:
                 mask, used = field.stars()
-                whole = options.field_patch(images[0], field.outline, field.psf_pix, mask)
+                whole = options.field_patch(zero[0], field.outline, field.psf_pix, mask)
+                whole["detected"] = aps_ifu_exclusion.lit_pixels(zero[0], zero[1], field.outline, field.psf_pix) & ~mask
                 info.update(stars_left_out=used,
-                            smooth_share=round(options.smooth_share(images[0], whole["region"], field.psf_pix), 3),
+                            smooth_share=round(options.smooth_share(zero[0], whole["region"], field.psf_pix), 3),
                             covered_share=round(float((whole["region"] & field.footprint).sum()
                                                       / field.footprint.sum()), 3))
         out = Path(args.out_dir) if len(wanted) == 1 else Path(args.out_dir) / option
-        write(field, out, [dict(p) for p in patches], snr, info, whole)
+        write(field, out, [dict(p) for p in patches], snr, info, whole, margin, zero)
         print("BENCH %s obid %s: %d patches (%d inside another, %d possible blends), thresholds %s, %.0f s (%.0f s since "
               "start)" % (option, field.obid, info["n_patches"], info["n_children"], info["n_blend"],
                           info["thresholds"], time.time() - began, time.time() - start), flush=True)

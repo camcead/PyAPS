@@ -68,6 +68,7 @@ from PyAPS import ExGalutil
 from PyAPS.apsPlot.export import write_image
 from PyAPS.apsPlot.region_plot import plot_region
 from PyAPS import aps_cube_corrections
+from PyAPS import aps_ifu_exclusion
 from PyAPS.apsPlot.source_detection import build_figure as _build_source_detection_figure
 from PyAPS.apsPlot.source_detection_3d import build_figure as _build_source_detection_3d_figure
 from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_membership, aps_ifu_segment
@@ -613,7 +614,8 @@ class ifu_seg2d ():
     segment_areas = ()
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
-                 gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse'):
+                 gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
+                 margin=False):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -643,6 +645,7 @@ class ifu_seg2d ():
         self.infiles = infiles
         # 'ellipse' = a patch is the ellipse radii_factor x the moments of the detection; 'segment' = the detection
         # and the area are those of aps_ifu_segment, and the row gets the ellipse with the same moments
+        self.margin = bool(margin)
         self.region = str(region or 'ellipse').strip().lower()
         if self.region not in ('ellipse', 'segment'):
             raise ValueError("seg2d_region must be 'ellipse' or 'segment', not %r" % region)
@@ -1339,6 +1342,50 @@ class ifu_seg2d ():
                   % (patch_table['id'][k], a, b, 100 * outside,
                      ", holds the centres of id %s" % ", ".join(map(str, others)) if others else ""))
 
+    def _margin_ellipses(self, patch_table, extc_table):
+        """seg2d_margin: every detection's ellipse holds its detected pixels and a margin round them (never less than
+        one fibre; the PSF of the image when wider). An ellipse that does already stays; none gets smaller."""
+        wcs = self.extc_wcs
+        pixscale = float(wcs.proj_plane_pixel_scales()[0].value) * 3600.0
+        psf = self.seg2d_summary.get('psf_arcsec')
+        if not psf and self._seg2d_est:
+            psf = self._seg2d_est['fwhm_pix'] * pixscale
+        margin = aps_ifu_exclusion.margin_arcsec(psf)
+        image = fits.getdata(self.whiteimage)
+        outline = aps_ifu_segment.field_outline(np.isfinite(image) & (image != 0))
+        areas = {tuple(a['aperture']): a for a in (self.area_regions if self.region == 'segment' else [])}
+        labels = {int(i): int(k) for i, k in zip(extc_table['id'], extc_table['label'])}
+        enlarged, added = 0, np.zeros(outline.shape, bool)
+        for k, row in enumerate(patch_table):
+            if str(row['type']) != 'T':
+                continue
+            area = areas.get(tuple(aps_ifu_patchmap.aperture_of(row)))
+            if area is not None:
+                region = area['region']
+            elif int(row['id']) in labels and self.segmap is not None:
+                region = self.segmap == labels[int(row['id'])]
+            else:
+                continue
+            x, y = wcs.world_to_pixel(SkyCoord(float(row['RA_icrs']) * u.deg, float(row['DEC_icrs']) * u.deg))
+            now = (float(x), float(y), float(row['A_world']) * 3600.0, float(row['B_world']) * 3600.0,
+                   float(row['angle']))
+            new, grown = aps_ifu_exclusion.ellipse_with_margin(region, now, outline, pixscale, margin,
+                                                              refit=area is not None)
+            added |= grown & ~region
+            if new == now:
+                continue
+            enlarged += 1
+            place = wcs.pixel_to_world(new[0], new[1]).transform_to('icrs')
+            for name, value in (('RA_icrs', place.ra), ('DEC_icrs', place.dec)):
+                patch_table[name][k] = value if isinstance(patch_table[name], u.Quantity) else value.deg
+            patch_table['A_world'][k], patch_table['B_world'][k] = new[2] / 3600.0, new[3] / 3600.0
+            patch_table['angle'][k] = new[4]
+            if area is not None:
+                area['aperture'] = aps_ifu_patchmap.aperture_of(patch_table[k])
+        patch_table.meta[aps_ifu_exclusion.MARGIN_CARD] = round(margin, 3)
+        print("INFO: seg2d margin %.1f arcsec: %d ellipses enlarged; %.0f arcsec2 of margin round the detections"
+              % (margin, enlarged, float(added.sum()) * pixscale ** 2))
+
     def _apply_field_rules(self, patch_table, extc_table):
         """whole-field target and star mask rows (aps_ifu_gaia); the target rows are not changed"""
         image = fits.getdata(self.whiteimage).astype(np.float64)
@@ -1462,6 +1509,9 @@ class ifu_seg2d ():
 
         if self.region == 'segment' and self.segment_areas and extc_table is not None:
             self._area_ellipses(patch_table)
+
+        if self.margin and extc_table is not None:
+            self._margin_ellipses(patch_table, extc_table)
 
         ### Step 5 (method 1): Create empty columns for redshift/classification info
         # patch_table.add_column(np.nan, name='Z')
@@ -1986,6 +2036,7 @@ def ifu_worker_prepare(
     # 'ellipse' (today): a patch is an ellipse seg2d_radii_factor x the detection, enlarged again by ExGal for single
     # targets; 'segment': detection and areas of aps_ifu_segment, carried by the patch map
     seg2d_region='ellipse',
+    seg2d_margin=False,
     class_patch=False,
     class_templates=None,
     class_templates_ARC=None,
@@ -2207,6 +2258,7 @@ def ifu_worker_prepare(
             galaxy_table=seg2d_galaxy_table,
             star_chi2_margin=seg2d_star_chi2_margin,
             region=seg2d_region,
+            margin=seg2d_margin,
         )
         patch_file  = ifu_seg2d_out.get_targets_fname()
         area_regions = getattr(ifu_seg2d_out, "area_regions", ())      # a stand-in object may not have it
@@ -2606,6 +2658,7 @@ def ifu_runner(options=None):
             (("--seg3d_merge_outline",), dict(type=str2bool, default=False)),
             (("--patch_map",), dict(type=str2bool, default=False)),
             (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment"))),
+            (("--seg2d_margin",), dict(type=str2bool, default=False)),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
@@ -2725,6 +2778,7 @@ def ifu_runner(options=None):
         seg3d_merge_outline=args.seg3d_merge_outline,
         patch_map=args.patch_map,
         seg2d_region=args.seg2d_region,
+        seg2d_margin=args.seg2d_margin,
         class_patch=args.class_patch,
         class_templates=args.class_templates,
         class_templates_ARC=args.class_templates_ARC,

@@ -1487,6 +1487,18 @@ ellipse: a row edited by hand, another `gal_aperture_factor`, a table without th
 ellipses as before. Classification is not changed: it extracts a small circle of its own at the patch position. The
 header of a patch product records the ellipse of the patch.
 
+### Margin round the patches (`seg2d_margin`, off by default)
+
+`--seg2d_margin True` makes every seg2d ellipse hold its detected pixels and a margin round them: one fibre diameter
+(2.6" for the LIFU), or the PSF width of the white image when that is wider. An ellipse that does already stays as it
+is. Otherwise, with `seg2d_region = ellipse` both axes are scaled until it does, and with `segment` the smallest ellipse
+round the area plus margin is taken. None gets smaller. The patch table header then has `APSMARG` (arcsec).
+
+`aps_ifu_exclusion.exclude_map(patch_table, header, shape, image=white, error=white_error, psf_arcsec=...)` gives the
+pixels the line search (seg3d) leaves alone, True = not searched: every detection ellipse with its margin, the star mask
+rows, and of the whole-field row only the pixels whose light is above the noise (with the margin). `image` is the white
+image with no sky level taken off. `cap` (radius in PSF widths) limits what a compact patch excludes; no value is set.
+
 ### Detected areas (`seg2d_region = segment`, off by default)
 
 With `seg2d_region: "segment"` the detection and the area of each seg2d patch come from aps_ifu_segment, in place of a

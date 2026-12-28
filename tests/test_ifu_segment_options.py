@@ -93,18 +93,19 @@ def test_a_field_filled_by_light_is_one_parent_of_all():
     assert not options.field_filled(white, variance, outline, 30.0, None, 0.5)[0]      # the sky is not known so well
 
 
-def test_the_field_patch_is_the_whole_outline_but_the_stars_and_says_when_the_field_is_crowded():
+def test_the_field_patch_is_the_whole_outline_but_the_stars_whatever_fills_it():
     rng = np.random.default_rng(10)
     small = [(x, y, 2.6, 60.0) for x in range(20, 170, 22) for y in range(20, 170, 22)]
     white, _images, outline = scene(rng, (180, 180), small)
     stars = np.zeros(outline.shape, bool)
     stars[30:36, 80:86] = True
     patch = options.field_patch(white, outline, 5.2, stars)
-    assert patch["rule"] == "crowd" and patch["parent"] == -1 and np.array_equal(patch["region"], outline & ~stars)
+    assert patch["rule"] == "field" and patch["parent"] == -1 and np.array_equal(patch["region"], outline & ~stars)
+    assert options.smooth_share(white, outline, 5.2) < 0.5
     galaxy, _i, edge = scene(rng, (180, 180), [(90, 90, 70.0, 30.0)])
     patch = options.field_patch(galaxy, edge, 5.2, np.zeros(edge.shape, bool))
     assert patch["rule"] == "field" and np.array_equal(patch["region"], edge)
-    assert np.hypot(patch["x"] - 90, patch["y"] - 90) < 10
+    assert np.hypot(patch["x"] - 90, patch["y"] - 90) < 10 and options.smooth_share(galaxy, edge, 5.2) > 0.8
 
 
 def test_the_zero_level_moves_only_for_an_image_below_zero():
