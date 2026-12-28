@@ -6,6 +6,12 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU ExGal: a patch failed at a redshift where pPXF has no window, 2026-12-28; doc/aps_ifu_ExGal.md)
+- When the rest-frame window is too narrow the preparation sets `LMIN_PPXF` / `LMAX_PPXF` (or `LMIN_EMI` / `LMAX_EMI`) to `None` and says the fit is skipped, but the fit was still called and the patch failed with `TypeError: '>' not supported between instances of 'float' and 'NoneType'`. The skip is now applied to pPXF, the emission lines and the line strengths. The patch gets its product with what can be fitted: the lines without stellar kinematics, or only the table and binned spectra. Files of an earlier run for a skipped fit are removed. High resolution reaches this at a lower redshift than low resolution, as it covers less wavelength. The IFU viewer opens a product with an empty `GALAXY_TABLE` / `GALAXY_SPEC`. Patches with a window are unchanged. Tests: `tests/test_ifu_highz_window.py`.
+
+### Fixed (LSF / FWHM cache read while another patch wrote it, 2026-12-28)
+- Patches running side by side built and saved the same cache file in place, so one could read a part of it (`invalid load key, '\x00'`). `aps_lsf.atomic_pickle_dump` writes a temporary file in the same folder and moves it over the cache with `os.replace`; both cache writers use it. A damaged cache is built again, as before. Tests: `tests/test_lsf_cache_atomic.py`.
+
 ### Fixed (FERRE: a stage could hang for ever in ferre.x, 2026-12-28)
 - FERRE: a ferre.x run has a time limit (600 s + 60 s per spectrum, or `PYAPS_FERRE_TIMEOUT` seconds) and is stopped there; its outputs are removed. In IFU Gal the patch is then reported failed (its product keeps the RVS results). IFU Gal also leaves out pixels outside the wavelength range of the grids: ferre.x does not finish on such a spectrum (HR with the full arm range instead of the `mod_wlranges` one).
 
