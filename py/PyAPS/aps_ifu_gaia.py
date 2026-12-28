@@ -20,6 +20,7 @@ CONE_MARGIN = 30.0         # arcsec added round the field corners
 COVERED = 0.5              # fraction of the valid pixels that makes a galaxy fill the field
 AREA_CAP = 0.25            # at most this fraction of an aperture is cut by mask discs
 CENTRE_MERGE = catalog.CENTRE_VETO
+FIELD_ZMAX = 0.1           # a galaxy that fills half a field is nearby: a larger redshift is a wrong fit
 GALAXY_CLASSES = ("GALAXY", "QSO")
 STAR_CLASSES = ("STAR", "WD")
 
@@ -273,6 +274,8 @@ class FieldRules:
         self.masks = {}
         self.removed = []
         self.crowded = []
+        self.plain = None          # the patch table as the segmentation made it
+        self.image = None
 
     def sidecar(self):
         return self.outpath / (self.headname + "_gaia_sources.fits")
@@ -299,6 +302,7 @@ class FieldRules:
         index, self.offset = match_stars(ra, dec, self.stars)
         self.matched = [(float(ra[k]), float(dec[k]), int(index[k])) for k in range(len(rows)) if index[k] >= 0]
         drop = []
+        self.plain, self.image = patch_table.copy(), image
         if self.field_target == "galaxy":
             galaxy, _ = covering_galaxy(self.galaxies, self.wcs, valid)
             if galaxy is not None:
@@ -374,6 +378,42 @@ class FieldRules:
         table["star_source_id"] = np.array([f["source_id"] or 0 for f in found], np.int64)
         table["star_sep_arcsec"] = np.array([f["separation"] for f in found], float)
         return table
+
+    def field_usable(self, row):
+        """True unless the whole-field target was kept by a field rule and its redshift cannot be right: no
+        galaxy or quasar rank (the fit failed, for one), or the best of them beyond FIELD_ZMAX. The catalogue
+        redshift of the galaxy is not used."""
+        if not self.keep_field:
+            return True
+        for name, z in zip(class_names(row["CLASS"]), np.ravel(np.asarray(row["Z"], float))):
+            if name in GALAXY_CLASSES:
+                return bool(np.isfinite(z) and z <= FIELD_ZMAX)
+        return False
+
+    def fall_back(self, patch_table):
+        """the classified patch table with the whole-field target as it is without a field rule.
+
+        The rows of the segmentation come back (the field target in its own place, targets at the galaxy centre
+        too) and the mask rows are made for them. A target keeps its class and redshift; the field target and
+        the rows that come back have none yet, for the caller to classify.
+        """
+        print("WARNING: the whole-field redshift is not usable: no whole-field target from the %s rule" % self.rule)
+        self.keep_field, self.class_radec, self.rule = False, None, "fallback"
+        new = self.plain.copy()
+        if self.use_gaia and len(self.stars["ra"]):
+            new = self._add_masks(new, self.image, np.isfinite(self.image) & (self.image != 0), self.fwhm)
+        for name in ("Z", "ZERR", "ZWARN", "CLASS"):
+            old = patch_table[name]
+            blank = "" if old.dtype.kind in "SU" else np.nan
+            new[name] = np.full((len(new),) + old.shape[1:], blank, dtype=old.dtype)
+        done = {(str(r["type"]).strip(), int(r["id"])): i for i, r in enumerate(patch_table)}
+        for i, row in enumerate(new):
+            key = (str(row["type"]).strip(), int(row["id"]))
+            if key[0] == "T" and key in done:
+                for name in ("Z", "ZERR", "ZWARN", "CLASS"):
+                    new[name][i] = patch_table[name][done[key]]
+        self.write()
+        return new
 
     def class_area(self, row):
         """(ra, dec) at which to take the spectrum for class and redshift of a patch-table row"""

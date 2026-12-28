@@ -169,6 +169,37 @@ def test_mask_rows_are_numbered_after_the_targets_and_not_split():
     assert out["id"][-1] == max(out["id"]) and len(set(out["id"])) == len(out)
 
 
+def classified(table, z, names):
+    for name, fill, kind in (("Z", np.nan, float), ("ZERR", np.nan, float), ("ZWARN", np.nan, float),
+                             ("CLASS", "", "U18")):
+        table[name] = np.full((len(table), 3), fill, dtype=kind)
+    for i in range(len(table)):
+        if str(table["type"][i]) != "M":
+            table["Z"][i], table["CLASS"][i] = z, names
+    return table
+
+
+def test_a_wrong_field_redshift_gives_the_field_as_without_the_rule(tmp_path):
+    rules = field(tmp_path, stars=[(70, 50)], target="galaxy", galaxies=[(RA0, DEC0, 3.0, 0.8, 30.0)])
+    plain = patch_table((100, 100, 8), (60, 60, 8))
+    out = rules.apply(plain.copy(), image())
+    assert rules.keep_field and len(out[out["type"] == "T"]) == 1          # the central target is merged
+    good = classified(out, [0.01, 0.0, np.nan], ["GALAXY", "STAR", ""])
+    assert rules.field_usable(good[good["type"] == "C"][0])
+    bad = classified(out, [0.0, 0.19, np.nan], ["STAR", "GALAXY", ""])
+    assert not rules.field_usable(bad[bad["type"] == "C"][0])
+    back = rules.fall_back(bad)
+    assert not rules.keep_field and rules.class_radec is None
+    for name in ("RA_icrs", "DEC_icrs", "A_world", "angle"):
+        assert back[name][0] == plain[name][0]
+    targets = back[back["type"] == "T"]
+    assert list(targets["id"]) == list(plain["id"][plain["type"] == "T"])
+    assert np.isnan(back["Z"][0]).all()
+    assert np.isnan(targets["Z"][0]).all() and targets["Z"][1][1] == pytest.approx(0.19)
+    assert fits.getheader(rules.sidecar(), 1)["FIELDTGT"] == "fallback"
+    assert rules.field_usable(back[0])
+
+
 def test_old_gaia_query_passes_the_radius_and_survives_a_failure(monkeypatch):
     import sys
     import types
