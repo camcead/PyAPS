@@ -1487,6 +1487,26 @@ ellipse: a row edited by hand, another `gal_aperture_factor`, a table without th
 ellipses as before. Classification is not changed: it extracts a small circle of its own at the patch position. The
 header of a patch product records the ellipse of the patch.
 
+### Areas grown from the data (`seg2d_region = grown`, off by default)
+
+With `seg2d_region: "grown"` each seg2d patch is a region of spaxels that follows its light (aps_ifu_region), in place
+of an ellipse `seg2d_radii_factor` times the moments of the detection. The region never takes a spaxel of another
+detection, a star mask or a blank, and two sources are divided along the watershed of the smoothed image.
+
+- Compact (no larger than 1.3 times the field PSF, or a catalogue star): the smallest area, grown from the peak in
+  order of brightness, that reaches 98% of the best S/N of the summed light, and at least one fibre with the seeing.
+- Resolved: rings one fibre wide, grown from the detection, while their mean surface brightness is at least 3 times its
+  noise; growth stops after two rings that are not. A patch that reaches the edge of the field is marked a lower limit.
+- The noise of any set of spaxels is measured on the exposure-difference images, with the uncertainty of the sky level
+  from the sky fibres; with one exposure, the shared-fibre factor of the cube.
+
+The patch map (switched on with it) carries the regions (`GROWN`, `RULE`, `FIELD_END`, `LEVEL`, `EXCLUDED` = share of
+light inside the outline that belongs to another detection). The table row gets the ellipse with the same moments about
+its position. ExGal and Gal take the region and apply no size factor (neither ExGal's 3 nor Gal's 0.5) to it; rows
+without a region (the field row, seg3d rows, masks) are unchanged. Classification still extracts its own small circle.
+Not done: an atlas galaxy is not treated as resolved whatever its size; a detection inside a galaxy is left out of the
+galaxy's area whether or not it is part of it.
+
 ---
 
 ## 14. Output Files

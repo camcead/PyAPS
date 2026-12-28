@@ -1510,6 +1510,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg3d_merge_outline = get_ifu_param(conf_json, conf, 'seg3d_merge_outline', 'False')
     # off: ExGal and Gal take the ellipses of the patch table; on: the spaxels of each patch from a patch map
     patch_map = get_ifu_param(conf_json, conf, 'patch_map', 'False')
+    # ellipse: patches are enlarged ellipses; grown: areas grown from the data, carried by the patch map
+    seg2d_region = get_ifu_param(conf_json, conf, 'seg2d_region', 'ellipse')
 
 
 
@@ -1584,6 +1586,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_merge_extreme_safety_margin ' + seg3d_merge_extreme_safety_margin
         + ' --seg3d_merge_outline ' + seg3d_merge_outline
         + ' --patch_map '          + patch_map
+        + ' --seg2d_region '       + seg2d_region
         + ' --class_z_rad '            + class_z_rad
         + ' --class_patch '            + conf['class_patch']
         + ' --class_templates '        + f"{Path(conf['IFU_templates_CLASS_PCA'])}{os.sep}"

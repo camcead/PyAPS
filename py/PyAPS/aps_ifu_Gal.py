@@ -768,10 +768,12 @@ def ifu_Gal(
 
         exclusive = exclusive_apertures(wp_table, trgs) if exclusive_spaxels and not patch_array_mode else None
 
-        region = patch_map.aps_ids(patch_area)
+        region, patch_area, grown = patch_map.for_row(trgs, patch_area)
+        if grown:
+            exclusive = None     # grown areas do not overlap
         if patch_map.path is not None:
-            print("** GAL: id=%d  spaxels from the %s" % (trgs["id"], "patch map" if region is not None
-                                                          else "ellipse (not in the patch map)"))
+            source = "grown area" if grown else "patch map" if region is not None else "ellipse (not in the map)"
+            print("** GAL: id=%d  spaxels from the %s" % (trgs["id"], source))
 
         tasks.append({
             "id": int(trgs["id"]), "z": z, "zerr": zerr, "zwarn": zwarn, "class_value": class_value,

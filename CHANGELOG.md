@@ -6,6 +6,13 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg2d: patch areas grown from the data, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+
+- `--seg2d_region grown` (IFU setting `seg2d_region`; default `ellipse`, today): the area of every seg2d patch is grown
+  from the data (aps_ifu_region) and travels in the patch map, which is then switched on. ExGal and Gal put no size
+  factor on such a row; the row gets the ellipse with the same moments. Classification keeps its own small circle.
+  Its pass values have not all been measured yet: not to be enabled.
+
 ### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 
 - `--patch_map` (IFU setting `patch_map`): the preparation step writes `<head>_patchmap.fits` with the spaxels of
