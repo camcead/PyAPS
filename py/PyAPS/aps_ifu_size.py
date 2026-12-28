@@ -151,6 +151,12 @@ def is_isophotal(row, apertures, tolerance: float = 1.0) -> bool:
     return False
 
 
+def count_target_sources(patch_table) -> int:
+    """Number of target sources of a patch table. The rows of one source, split by redrock's classes, count once."""
+    return len({(float(r["RA_icrs"]), float(r["DEC_icrs"]), float(r["A_world"]), float(r["B_world"]))
+                for r in patch_table if str(r["type"]).strip().upper() == "T"})
+
+
 def aperture_factor(row, n_targets: int, ctarg_excluded: bool, apertures=()) -> float:
     """The factor the extragalactic route puts on a target's aperture: 3 for a single or large target when the
     central target was excluded (moment sizes fall short of a galaxy), 1 for an isophotal size."""

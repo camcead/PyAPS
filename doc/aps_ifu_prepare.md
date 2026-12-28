@@ -955,12 +955,23 @@ Available editing functions summary:
 | `remove_row(table, row_id)` | Remove a source entirely |
 | `save_patch_table(table, path)` | Write the modified table to disk |
 
-> **Important:** Stage 2 always reads `<headname>_targets_mod.fits`.
-> If you make no edits, copy the raw file before running Stage 2:
->
-> ```bash
-> cp stackcube_..._targets.fits stackcube_..._targets_mod.fits
-> ```
+> **Important:** Stage 2 always reads `<headname>_targets_mod.fits`. Stage 1 always writes it (a copy of
+> `_targets.fits` when no row had to be split by class).
+
+### Failed patches and failed preparations
+
+* A patch whose redshift could not be measured keeps its row. Its first `CLASS` is `NOSPECTRA` (no usable spectrum
+  in the aperture) or `RRFAILED` (redrock or the reading of the spectra failed), `Z` is NaN, and
+  `<headname>_patch_status.json` gives the reason. ExGal and Gal skip it. Such rows come last when the table is
+  renumbered.
+* The central target is excluded (`seg2d_exclude_ctarg`) only when at least one extracted target has a class and a
+  redshift.
+* Preparation exits with an error when no patch has a class and a redshift.
+* A preparation run (no `--patch_file`) first removes `_targets.fits`, `_targets_mod.fits` and
+  `_patch_status.json` of an earlier run, and the generated scripts do the same at submission. Keep a copy of a
+  hand-edited `_targets_mod.fits` before running Stage 1 again.
+* `IFU_ExGal` / `IFU_Gal` exit with an error when they attempted patches and wrote no product, or when no patch of
+  the table has a class and a redshift. A stage whose classes are all in the other stage ends successfully.
 
 ---
 
