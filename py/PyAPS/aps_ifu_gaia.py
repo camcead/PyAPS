@@ -98,6 +98,16 @@ def stars_of_field(wcs, shape, mjd, path, galaxies=(), query=catalog.query_gaia)
                 source_id=np.asarray(table["source_id"], np.int64), provenance=provenance)
 
 
+def galaxies_near(galaxies, ra, dec, radius_deg):
+    """the galaxies of a table whose ellipse can reach a cone: a whole-sky table is cut to one field first"""
+    if not galaxies:
+        return []
+    table = np.asarray([g[:3] for g in galaxies], float)
+    centres = SkyCoord(table[:, 0] * u.deg, table[:, 1] * u.deg)
+    apart = SkyCoord(ra * u.deg, dec * u.deg).separation(centres).deg
+    return [galaxies[i] for i in np.flatnonzero(apart <= radius_deg + table[:, 2] / 3600.0)]
+
+
 # ---------------------------------------------------------------------- matching
 def match_stars(ra, dec, stars):
     """(index of the star of every detection or -1, field offset (east, north) in arcsec or None).
@@ -242,7 +252,7 @@ class FieldRules:
         self.wcs, self.shape = wcs, shape
         self.outpath, self.headname = Path(outpath), headname
         self.use_gaia, self.field_target, self.chi2_margin = use_gaia, field_target, float(chi2_margin)
-        self.galaxies = load_galaxies(galaxy_table) if galaxy_table else []
+        self.galaxies = galaxies_near(load_galaxies(galaxy_table), *field_cone(wcs, shape)) if galaxy_table else []
         self.stars = dict(ra=np.array([]), dec=np.array([]), g=np.array([]),
                           source_id=np.array([], np.int64), provenance={})
         if use_gaia:

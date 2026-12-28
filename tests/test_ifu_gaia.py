@@ -198,3 +198,8 @@ def test_a_field_across_ra_zero_has_its_centre_on_the_field():
     centre, width = ra_extent([359.99, 0.01, 359.99, 0.01])
     assert min(centre, 360 - centre) < 1e-6 and width == pytest.approx(0.02)
     assert ra_extent([10.0, 10.5]) == (10.25, 0.5)
+
+
+def test_a_whole_sky_galaxy_table_is_cut_to_the_field():
+    near, big, far = (RA0, DEC0, 30.0), (RA0, DEC0 + 0.5, 1800.0), (RA0, DEC0 + 5.0, 30.0)
+    assert gaia.galaxies_near([near, big, far], RA0, DEC0, 0.02) == [near, big]
