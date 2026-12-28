@@ -6,6 +6,12 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU seg3d: the purity checks skipped the single-exposure test, 2026-12-28)
+
+- The exposure test now applies to candidates and sign-flipped detections alike before the single purity, the group
+  purity and the loudest flipped event. Before, the single purity and the loudest event used it for neither sign, and
+  the group purity for the candidates only.
+
 ### Added (IFU: one owner per spaxel between targets, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
 - `--exclusive_spaxels` of `aps_ifu_ExGal` / `aps_ifu_Gal` (runner key `seg2d_exclusive_spaxels`): a spaxel inside the patch-table aperture of another target, and at a smaller normalised elliptical radius there, is left to that target. The whole-field target may share. Tests: `tests/test_ifu_exclusive.py`.
 

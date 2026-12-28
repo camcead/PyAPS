@@ -299,3 +299,41 @@ def test_a_place_only_one_exposure_covers_is_not_chosen():
     assert seg3d.snr_without_strongest([ray, other]) == pytest.approx(0.2)
     assert np.isnan(seg3d.snr_without_strongest([ray, term([0.0, 0.0])]))
 
+
+
+def test_the_flipped_side_takes_the_same_exposure_test(monkeypatch):
+    """a negative spike of one exposure fails it, a negative feature all exposures share passes it"""
+    exposures = fake_exposures([(4900.0, 12, 14, -4.0, (0, 1, 2)), (5050.0, 30, 32, -12.0, (1,))])
+    monkeypatch.setattr(seg3d, "read_exposures", exposures)
+    monkeypatch.setattr(seg3d.fits, "getheader", lambda *args: fits.Header())
+    make = lambda wave, x, y: seg3d.Candidate(iwave=0, iy=y, ix=x, wave=wave, snr=10.0, npix=5, arm=0,
+                                              template_fwhm_pix=3.0)
+    shared, ray = make(4900.0, 14, 12), make(5050.0, 32, 30)
+    args = (seg3d.WCS(header()).celestial, ["a"], [1.0])
+    seg3d.check_exposures([shared, ray], *args, vacuum=False, pixscale_arcsec=1.0, sign=-1.0)
+    assert shared.exposure_snr >= seg3d.MIN_EXPOSURE_SNR > ray.exposure_snr
+    seg3d.check_exposures([shared], *args, vacuum=False, pixscale_arcsec=1.0)
+    assert shared.exposure_snr < 0                                  # as a positive line it is not there
+    ray.snr, shared.snr = 20.0, 8.0
+    assert seg3d.loudest_passing([ray, shared], 3.0, 6.0, *args, vacuum=False, pixscale_arcsec=1.0) == 8.0
+    assert seg3d.loudest_passing([ray], 3.0, 6.0, *args, vacuum=False, pixscale_arcsec=1.0) == 6.0
+    copy = make(4900.0, 14, 12)
+    seg3d.check_copies([shared, copy], *args, vacuum=False, pixscale_arcsec=1.0, sign=-1.0)
+    assert copy.exposure_snr == shared.exposure_snr
+
+
+def test_the_purity_scans_count_only_what_passes_the_exposure_test(tmp_path, monkeypatch):
+    """a line of one exposure only is in no purity count, of either sign"""
+    seen = {}
+    real = seg3d.post_veto_purity_scan
+
+    def spy(arm_lists, thresholds, **kwargs):
+        seen["lists"] = arm_lists
+        return real(arm_lists, thresholds, **kwargs)
+
+    monkeypatch.setattr(seg3d, "post_veto_purity_scan", spy)
+    exposures = fake_exposures([(4900.0, 12, 14, 4.0, (0, 1, 2)), (5050.0, 30, 32, 12.0, (1,))])
+    run_with_exposures(tmp_path, monkeypatch, exposures)
+    everything = [c for lists in seen["lists"] for pos, neg in lists.values() for c in pos + neg]
+    assert everything and all(c.exposure_snr >= seg3d.MIN_EXPOSURE_SNR for c in everything)
+    assert not any(abs(c.wave - 5050.0) < 5 and c.ix == 32 for c in everything)

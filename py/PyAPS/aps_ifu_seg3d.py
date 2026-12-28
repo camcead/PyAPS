@@ -960,19 +960,25 @@ def snr_without_strongest(terms) -> float:
 
 
 def check_exposures(cands: list[Candidate], wcs: WCS, cube_files: list[str], dwave_A: list[float], *,
-                    vacuum: bool, pixscale_arcsec: float) -> int:
+                    vacuum: bool, pixscale_arcsec: float, sign: float = 1.0, loaded: dict | None = None) -> int:
     """Set exposure_snr of every candidate from the single exposures behind the cube of its arm.
     cube_files and dwave_A are per arm. Returns the number that could not be checked (fewer than two exposures
-    at the position, or the single exposures cannot be read)."""
+    at the position, or the single exposures cannot be read).
+    sign=-1 asks the same of sign-flipped candidates (the strongest exposure is then the most negative one).
+    ``loaded`` keeps the exposures of each cube between calls."""
     unchecked = 0
+    loaded = {} if loaded is None else loaded
     for arm, cube_file in enumerate(cube_files):
         mine = [c for c in cands if c.arm == arm]
         if not mine:
             continue
-        exposures = read_exposures(cube_file)
+        if cube_file not in loaded:
+            loaded[cube_file] = read_exposures(cube_file)
+            if len(loaded[cube_file]) < 2:
+                print(f"  WARNING: {cube_file}: {len(loaded[cube_file])} single exposure(s) readable; its candidates "
+                      "are not checked exposure by exposure and are not promoted")
+        exposures = loaded[cube_file]
         if len(exposures) < 2:
-            print(f"  WARNING: {cube_file}: {len(exposures)} single exposure(s) readable; its candidates are not "
-                  "checked exposure by exposure and are not promoted")
             unchecked += len(mine)
             continue
         half = 0.5 if aps_cube_corrections.ifu_mode(fits.getheader(cube_file, 0)) == "MIFU" else 1.0
@@ -986,9 +992,34 @@ def check_exposures(cands: list[Candidate], wcs: WCS, cube_files: list[str], dwa
             half_A = [n * dwave_A[arm] for n in (*TRIAL_HALF_WIDTHS, max(0.5 * c.template_fwhm_pix, 1.5))]
             terms = [_exposure_terms(e, ra, dec, wave, half_A, radius, sigma, TRIAL_OFFSETS_ARCSEC)
                      for e in exposures]
-            c.exposure_snr = snr_without_strongest([t for t in terms if t is not None])
+            c.exposure_snr = snr_without_strongest([(sign * t[0], t[1]) for t in terms if t is not None])
             unchecked += not np.isfinite(c.exposure_snr)
     return unchecked
+
+
+def check_copies(cands: list[Candidate], *args, **kwargs) -> None:
+    """check_exposures once per (arm, place, wavelength, template), the result copied to every candidate there:
+    the scan lists of the purity thresholds hold the same detections many times."""
+    places: dict[tuple, list[Candidate]] = {}
+    for c in cands:
+        places.setdefault((c.arm, c.iy, c.ix, c.iwave, c.template_fwhm_pix), []).append(c)
+    check_exposures([same[0] for same in places.values()], *args, **kwargs)
+    for same in places.values():
+        for c in same[1:]:
+            c.exposure_snr = same[0].exposure_snr
+
+
+def loudest_passing(cands: list[Candidate], min_exposure_snr: float, floor: float, *args, **kwargs) -> float:
+    """S/N of the loudest sign-flipped detection that passes the exposure test; ``floor`` (the detection
+    threshold) if none does."""
+    ordered = sorted(cands, key=lambda c: -c.snr)
+    for start in range(0, len(ordered), 50):
+        batch = ordered[start:start + 50]
+        check_exposures(batch, *args, sign=-1.0, **kwargs)
+        for c in batch:
+            if c.exposure_snr >= min_exposure_snr:
+                return float(c.snr)
+    return float(floor)
 
 
 # ----------------------------------------------------------------------
@@ -1842,9 +1873,10 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
           a candidate unmerged purely on a statistical-power technicality,
           this path compares its S/N directly against the single loudest
           fluctuation the FULL sign-flipped search ever produced
-          (loudest_event_snr / run_seg3d's returned loudest_neg_event --
-          every voxel of every template width, no veto or threshold
-          applied first), the same "loudest event" fallback used to
+          (run_seg3d's returned loudest_neg_event -- every detection of
+          every template width, no veto, that passes the same single-
+          exposure test as a candidate; without single exposures, the
+          loudest voxel), the same "loudest event" fallback used to
           validate extreme-significance detections once a ratio-based
           background estimate runs out of trials (see resolve_extreme_
           snr_min). effective_extreme_snr = loudest_neg_event *
@@ -2110,7 +2142,8 @@ def run_seg3d(
       bad_waves    : wavelengths flagged instrumental by coincidence_veto
       purity_scan  : list of (threshold, n_pos, n_neg, purity) tuples, all arms together
       group_purity_scan : the same shape for multi-line groups against a combined-S/N threshold
-      loudest_neg_event : loudest raw S/N anywhere in the sign-flipped cubes of any arm (loudest_event_snr)
+      loudest_neg_event : loudest sign-flipped detection of any arm that passes the exposure test (the loudest
+                          voxel, loudest_event_snr, when min_exposure_snr is 0)
       k_global     : measured ivar noise-underestimation factor (median of the arms)
       n_masked_wave, n_bright_masked, spatial_bin, pixscale_arcsec : bookkeeping
     """
@@ -2122,6 +2155,7 @@ def run_seg3d(
 
     cands: list[Candidate] = []
     cands_neg: list[Candidate] = []
+    raw_neg: list[Candidate] = []            # sign-flipped detections before any veto, for the loudest event
     arm_lists = []
     bad_waves, k_values, loudest, dwl = [], [], [], []
     n_masked_wave = n_rej_npix = 0
@@ -2234,6 +2268,11 @@ def run_seg3d(
             candidate.arm = arm
         cands.extend(found)
         cands_neg.extend(flipped)
+        if min_exposure_snr > 0:            # every flipped detection, no veto: the loudest one that passes the test
+            raw = bank_candidates_from_cubes(snr_neg, fwhms, cube.wave, threshold)
+            for candidate in raw:
+                candidate.arm = arm
+            raw_neg.extend(raw)
         loudest.append(loudest_event_snr(snr_neg))
         dwl.append(abs(float(cube.wave[1] - cube.wave[0])))
         del cube, residual, ivar_use, ivar_calibrated, snr_pos, snr_neg
@@ -2244,14 +2283,25 @@ def run_seg3d(
     bad_waves = np.asarray(sorted(bad_waves), float)
     k_global = float(np.median(k_values))
     n_cosmic = n_unchecked = 0
+    loudest_tested = None
     if min_exposure_snr > 0:
-        n_unchecked = check_exposures(cands, wcs_use, [fname for fname, _, _ in arms], dwl, vacuum=vacuum,
-                                      pixscale_arcsec=effective_pixscale)
+        exposure_args = (wcs_use, [fname for fname, _, _ in arms], dwl)
+        exposure_kwargs = dict(vacuum=vacuum, pixscale_arcsec=effective_pixscale, loaded={})
+        n_unchecked = check_exposures(cands, *exposure_args, **exposure_kwargs)
         n_before = len(cands)
         cands = [c for c in cands if not c.exposure_snr < min_exposure_snr]        # nan (not checked) stays
         n_cosmic = n_before - len(cands)
         print(f"  single exposures: {n_cosmic} candidate(s) removed (below {min_exposure_snr:g} sigma without the "
               f"strongest exposure), {n_unchecked} not checked")
+        # every purity compares like with like: both signs take the test the candidates take, and only what could
+        # be promoted (checked and passed) is counted
+        passed = lambda cs: [c for c in cs if c.exposure_snr >= min_exposure_snr]
+        check_copies([c for lists in arm_lists for t in lists for c in lists[t][0]], *exposure_args,
+                     **exposure_kwargs)
+        check_copies(cands_neg + [c for lists in arm_lists for t in lists for c in lists[t][1]], *exposure_args,
+                     sign=-1.0, **exposure_kwargs)
+        arm_lists = [{t: (passed(pos), passed(neg)) for t, (pos, neg) in lists.items()} for lists in arm_lists]
+        loudest_tested = loudest_passing(raw_neg, min_exposure_snr, threshold, *exposure_args, **exposure_kwargs)
     print(f"  {len(cands)} candidates survive the full veto chain "
           f"({len(bad_waves)} wavelength bins flagged instrumental, "
           f"{n_rej_npix} rejected by the npix floor/ceiling (min={min_npix}, max={max_npix}))")
@@ -2265,7 +2315,10 @@ def run_seg3d(
           ", ".join(f"SNR>{t:.0f}:{p:.2f}" for t, _, _, p in purity_scan))
 
     # the same minimum number of lines the merge asks of a group (2 when the group path is off)
-    group_purity_scan = post_veto_group_purity_scan(cands, cands_neg, scan_thresholds,
+    counted, counted_neg = cands, cands_neg
+    if min_exposure_snr > 0:
+        counted, counted_neg = passed(cands), passed(cands_neg)
+    group_purity_scan = post_veto_group_purity_scan(counted, counted_neg, scan_thresholds,
                                                       radius_px=group_radius_px,
                                                       min_lines=group_min_lines or 2)
     print("  group purity vs combined-S/N threshold: " +
@@ -2274,8 +2327,8 @@ def run_seg3d(
 
     # Loudest event of the full sign-flipped search (loudest_event_snr: no threshold, no veto), the fallback of
     # merge_into_patch_table's extreme-S/N path
-    loudest_neg_event = max(loudest)
-    print(f"  loudest sign-flipped event (full search, no veto): S/N={loudest_neg_event:.2f}")
+    loudest_neg_event = max(loudest) if loudest_tested is None else loudest_tested
+    print(f"  loudest sign-flipped event (full search, no veto, same exposure test): S/N={loudest_neg_event:.2f}")
 
     table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px,
                                 exposure_test=min_exposure_snr > 0)

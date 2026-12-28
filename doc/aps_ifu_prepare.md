@@ -519,7 +519,7 @@ python aps_ifu_prepare.py \
 | `--seg3d_threshold` | float | `6.0` | Matched-filter SNR threshold for the primary candidate list. |
 | `--seg3d_spatial_bin` | int | `4` | Spatial rebinning factor before detection (`4` with native 0.5" pixels ≈ 2" bins). A bin with at least a quarter of its spaxels valid is scaled to the full area. A position is searched when at least half of the search template has data (there is no separate veto at the field edge); a cube with no such position fails the step. The filtered values are divided by their scatter measured on spaxels without sources. Mainly a speed lever (~16x fewer spaxels at the default, ~10x faster end to end) but also reduces the effect of correlated noise on an oversampled/drizzled cube. |
 | `--seg3d_sky_mask_min_A` | float | `None` | Mask everything redward of this wavelength (OH airglow forest) — relevant whenever `seg3d_lmax` reaches into the red arm, which the LOWRES **default now does** (unlike the previous BLUE-only default). **Not yet wired into any `IFU_params` JSON or `script_params_*.yaml`** (unlike every other `seg3d_*` parameter — see [Per-survey configuration via JSON](#per-survey-configuration-via-json)), and no empirical OH-forest cutoff has been measured for this pipeline the way `k_global`/`k_wave` are for the ivar calibration; `None` (no masking) is applied by default even though the default window now spans well into the red arm's airglow-affected region. Treat this as an open follow-up, not a validated default — pass an explicit value (e.g. `7500`) for any LOWRES field where red-arm OH residuals are a concern until it is measured and wired through like the other parameters. |
-| (no option) | | | Every candidate is measured in the single exposures behind the cube: it is kept only if it stays at 3 sigma or more without the strongest exposure (column `exposure_snr`). The position (within 1 arcsec) and the line width are first chosen from all exposures together. A cosmic ray is in one exposure only. |
+| (no option) | | | Every candidate is measured in the single exposures behind the cube: it is kept only if it stays at 3 sigma or more without the strongest exposure (column `exposure_snr`). The position (within 1 arcsec) and the line width are first chosen from all exposures together. A cosmic ray is in one exposure only. The sign-flipped detections take the same test (their strongest exposure is the most negative one), and the purity scans count, for both signs, only what passes it. |
 | (no option) | | | Line templates per arm: the instrumental width (R 2500 low, 20000 high resolution) alone and combined with 50, 200 and 500 km/s (FWHM; a width within 25 % of the one below is left out, so low resolution has no 50 km/s). |
 | `--seg3d_continuum_method` | str | `median` | `median`: running median of 300 A per spaxel over valid channels, repeated with the lines of the first pass left out; same input, same output. `pca`, `robust`, `mean` remain selectable. |
 | `--seg3d_ivar_calibration` | str | `per-wave` | `global` / `per-wave`. Corrects the ivar cube's measured noise-underestimation — this is the single most important seg3d step; do not disable. |
@@ -800,10 +800,9 @@ so high that the single-line purity self-check simply never gets measured
 with enough samples (`n_pos >= min_n_trust`) that far out on the curve to
 certify it via path (a) either. Rather than leave such a candidate
 unmerged purely on a statistical-power technicality, this path compares
-its S/N directly against the single loudest fluctuation the **entire**
-sign-flipped search ever produced (`aps_ifu_seg3d.loudest_event_snr` —
-every voxel of every template width in the sign-flipped cubes, no veto or
-threshold applied first; `run_seg3d`'s returned `loudest_neg_event`), the
+its S/N directly against the loudest detection the **entire** sign-flipped search produced that passes the
+single-exposure test a candidate has to pass (every template width, no other veto; `run_seg3d`'s returned
+`loudest_neg_event`; without single exposures, the loudest voxel), the
 same "loudest event" fallback used to validate extreme-significance
 detections once a ratio-based background estimate runs out of trials
 (e.g. gravitational-wave searches):
