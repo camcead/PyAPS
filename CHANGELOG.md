@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg3d: setting for galaxies that fill the field, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `seg3d_field_filling`: continuum sources with zero sky level and variance noise, their mask only flags candidates, and a patch over more than half the field does not absorb them in `seg3d_merge`. Without it nothing changes.
+
 ### Changed (IFU seg3d verification: two settings for the shifted-exposure control, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `seg3d_verify_local_zones`: the shifted exposures are never read near a real detection at that place. `seg3d_verify_pool`: the expected false number from the shifted events of like fields, so that a field with no bright line has a threshold. Without them nothing changes.
 

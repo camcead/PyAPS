@@ -138,3 +138,40 @@ def test_a_detection_inside_a_patch_ellipse_is_the_same_object():
     cands["RA_icrs"] = 150.0 + np.array([10.0, 0.0]) / 3600.0 / np.cos(np.radians(30.0))
     merged, n_new, n_dup, ids = sg.merge_into_patch_table(patches, cands, min_snr=15.0, class_ntop=3)
     assert ids.tolist() == [2] and n_dup == 1
+
+
+def test_a_patch_over_most_of_the_field_is_noted_and_does_not_absorb_the_candidates():
+    patches = _patch_table()
+    _row(patches, 2, 150.0, 30.0, 80.0, 70.0, 0.0, "T")                      # a galaxy that fills the field
+    cands = _candidates([0.0, 10.0], [30.0, 25.0])
+    assert sg.merge_into_patch_table(patches, cands.copy(), min_snr=15.0, class_ntop=3)[1] == 0
+    _, n_new, n_dup, _ = sg.merge_into_patch_table(patches, cands, min_snr=15.0, class_ntop=3,
+                                                   field_area_arcsec2=80.0 * 90.0 * 0.75)
+    assert n_new == 2 and n_dup == 0 and cands["on_field_parent"].tolist() == [True, True]
+
+
+def test_the_continuum_sources_with_variance_noise_and_zero_level_find_a_galaxy_over_the_whole_image():
+    rng = np.random.default_rng(4)
+    y, x = np.indices((60, 60))
+    galaxy = 40.0 * np.exp(-0.5 * ((x - 30) ** 2 + (y - 30) ** 2) / 25.0 ** 2)          # fills the image
+    image = galaxy + rng.normal(0.0, 1.0, galaxy.shape)
+    found = sg.sep_catalog(image, variance=np.ones_like(image), minarea=20)
+    assert max(o["npix"] for o in found) > 0.5 * image.size
+    assert max((o["npix"] for o in sg.sep_catalog(image, minarea=20)), default=0) < 0.5 * image.size
+
+
+def test_the_bright_source_mask_only_flags_with_field_filling(monkeypatch):
+    def bright(*a, **k):
+        cube = _cube()
+        cube.collapse = cube.collapse + 50.0 * np.exp(-0.5 * ((np.indices(cube.collapse.shape) - 12.0) ** 2).sum(0) / 16.0)
+        return cube
+
+    monkeypatch.setattr(sg, "load_wavelength_range", bright)
+    monkeypatch.setattr(sg, "arm_ranges", lambda *a: [("x", 5000.0, 5060.0)])
+    run = lambda **kw: sg.run_seg3d(["x"], "x", ".", spatial_bin=2, continuum_method="running",
+                                    ivar_calibration="global", threshold=4.0, **kw)
+    plain, filled = run(), run(field_filling=True)
+    assert plain["n_bright_masked"] > 0 and filled["n_bright_masked"] == 0
+    assert "on_bright_source" not in plain["table"].colnames and filled["footprint_arcsec2"] > 0
+    if len(filled["table"]):
+        assert "on_bright_source" in filled["table"].colnames

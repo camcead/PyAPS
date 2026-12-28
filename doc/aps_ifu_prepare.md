@@ -916,6 +916,12 @@ the lowest score (not below 9) with expected / confirmed at most `seg3d_verify_a
 does that, nothing is confirmed in the field. Where no shifted fit could be made at all there is no control, and
 nothing is confirmed either (`S3NTRIAL` 0).
 
+**Galaxies that fill the field** (`seg3d_field_filling`, off by default). The level and scatter measured from a
+collapsed image are then those of the galaxy. With the setting the continuum sources of the search are found with the
+sky level at zero (the cubes are sky subtracted) and the noise of the variance; their mask excludes nothing and is
+written as the flag `on_bright_source`; and `seg3d_merge` does not drop a candidate because it lies on a patch that
+covers more than half of the searched area (column `on_field_parent`).
+
 Two settings, off by default, change this control (added after the threshold failed in sparse and in crowded fields):
 
 * `seg3d_verify_local_zones`: instead of leaving out lit wavelengths over the whole field, the exposures are never

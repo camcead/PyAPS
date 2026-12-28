@@ -1384,15 +1384,23 @@ def estimate_seg2d_params(image: np.ndarray, minarea_factor: float = 1.0,
 # ----------------------------------------------------------------------
 
 def sep_catalog(collapse: np.ndarray, ext_thresh: float = 2.5, minarea: int = 20,
-                 bw: int = 32, bh: int = 32):
+                 bw: int = 32, bh: int = 32, variance: np.ndarray | None = None):
     """bw/bh/minarea default values are tuned for the native (unbinned)
     white-light image; on a spatially-binned image the caller should scale
     them down (run_seg3d does this automatically) or the background mesh
     barely resolves any structure and minarea can demand more connected
     pixels than a real, now much smaller, point source spans -- silently
     under-detecting continuum sources, which matters because
-    bright_source_mask depends on this catalog being complete."""
+    bright_source_mask depends on this catalog being complete.
+
+    With ``variance`` (of the collapse, per pixel) nothing is estimated from the image: the sky level is zero (the
+    cubes are sky subtracted) and the noise is that of the variance. On a galaxy that fills the field the level and
+    scatter measured from the image are the galaxy's own."""
     data, mask = prepare_white(collapse)
+    if variance is not None:
+        good = ~mask & np.isfinite(variance) & (variance > 0)
+        error = np.ascontiguousarray(np.sqrt(np.where(good, variance, 1.0)), dtype="<f8")
+        return sep.extract(data, ext_thresh, minarea=minarea, err=error, mask=~good)
     bw = max(4, min(bw, data.shape[1] // 2))
     bh = max(4, min(bh, data.shape[0] // 2))
     bkg, rms, _info = robust_background(data, mask, bw=bw, bh=bh)     # robust sky, see robust_background
@@ -1421,6 +1429,20 @@ def bright_source_mask(shape_yx: tuple[int, int], objects, radius_factor: float 
         r = max(min_radius, radius_factor * np.sqrt(max(obj["a"] * obj["b"], 0.0)))
         mask |= (np.hypot(xx - obj["x"], yy - obj["y"]) <= r)
     return mask
+
+
+def _at_positions(image: np.ndarray, wcs: WCS, table: Table) -> np.ndarray:
+    """The value of a boolean image at the positions of the table (False outside it)."""
+    if len(table) == 0:
+        return np.zeros(0, bool)
+    x, y = wcs.world_to_pixel_values(np.asarray(table["RA_icrs"], float), np.asarray(table["DEC_icrs"], float))
+    x, y = np.round(x).astype(int), np.round(y).astype(int)
+    inside = (x >= 0) & (y >= 0) & (x < image.shape[1]) & (y < image.shape[0])
+    return inside & image[np.clip(y, 0, image.shape[0] - 1), np.clip(x, 0, image.shape[1] - 1)]
+
+
+#: a patch whose ellipse covers more than this part of the searched area is the field itself
+FIELD_PARENT_FRACTION = 0.5
 
 
 def flag_line_only(cands: list[Candidate], objects, radius_pix: float = 4.0):
@@ -1989,7 +2011,8 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
                             class_ntop: int = 3, group_min_lines: int | None = None,
                             group_min_snr: float | None = 10.0, group_purity_scan=None,
                             group_min_n_trust: int = 3, extreme_snr_loudest_event=None,
-                            extreme_snr_safety_margin: float = 1.1, outline: bool = False):
+                            extreme_snr_safety_margin: float = 1.1, outline: bool = False,
+                            field_area_arcsec2: float | None = None):
     """Merge RELIABLE seg3d line-only candidates into an existing seg2d
     patch table as auxiliary type='T' targets, so they are processed by
     the same downstream classification/extraction as any 2D-detected
@@ -2211,6 +2234,19 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
     # "M" rows are masks; the "C" row is the whole-field target, which every source lies inside
     # .astype(str): a table read back from FITS holds bytes, which np.isin does not match against text
     real_rows = patch_table[~np.isin(np.asarray(patch_table["type"]).astype(str), ["M", "C"])]
+    if field_area_arcsec2 and len(real_rows) > 0:
+        # a galaxy that fills the field is one patch over everything: it does not absorb the candidates on it,
+        # they are only noted against it
+        area = np.pi / 4 * np.nan_to_num(np.asarray(real_rows["A_world"], float) * 3600
+                                         * np.asarray(real_rows["B_world"], float) * 3600)
+        whole = area > FIELD_PARENT_FRACTION * field_area_arcsec2
+        if whole.any():
+            everything = SkyCoord(ra=np.asarray(seg3d_table["RA_icrs"]) * u.degree,
+                                  dec=np.asarray(seg3d_table["DEC_icrs"]) * u.degree)
+            seg3d_table["on_field_parent"] = _on_a_patch(everything, real_rows[whole], 0.0)
+            print(f"merge_into_patch_table: {int(whole.sum())} patch(es) cover over "
+                  f"{FIELD_PARENT_FRACTION:.0%} of the field; candidates on them are noted, not dropped")
+            real_rows = real_rows[~whole]
     n_rejected = 0
     if len(real_rows) > 0:
         cand_coord = SkyCoord(ra=np.asarray(candidates["RA_icrs"]) * u.degree,
@@ -2317,6 +2353,7 @@ def run_seg3d(
     star_field=None,
     outline: bool = False,
     verify: aps_ifu_seg3d_verify.VerifyConfig | None = None,
+    field_filling: bool = False,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -2359,7 +2396,7 @@ def run_seg3d(
     wcs_use, effective_pixscale, shape = None, pixscale_arcsec, None
 
     # load one arm at a time and keep it binned
-    loaded, collapse = [], 0.0
+    loaded, collapse, collapse_var = [], 0.0, 0.0
     for arm, (fname, lo, hi) in enumerate(arms):
         cube = load_wavelength_range([fname], lo, hi, sens_corr=sens_corr, mask_gaps=mask_gaps,
                                       safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum,
@@ -2380,19 +2417,25 @@ def run_seg3d(
             cube.data, cube.ivar = bin_cube_spatial(cube.data, cube.ivar, spatial_bin)
             cube.collapse = bin_image_spatial(cube.collapse, spatial_bin)
         collapse = collapse + cube.collapse
+        if field_filling:
+            civ = np.asarray(cube.collapse_ivar, float)
+            var = np.divide(1.0, civ, out=np.zeros_like(civ), where=np.isfinite(civ) & (civ > 0))
+            collapse_var = collapse_var + (bin_image_spatial(var, spatial_bin) if spatial_bin > 1 else var)
         loaded.append((cube, good_wave))
 
     # continuum sources of the white-light image of all arms, and the mask around them
     sep_bin = max(1, spatial_bin)
     objects = sep_catalog(collapse, bw=max(4, 32 // sep_bin), bh=max(4, 32 // sep_bin),
-                           minarea=max(3, 20 // sep_bin ** 2))
+                           minarea=max(3, 20 // sep_bin ** 2), variance=collapse_var if field_filling else None)
     print(f"  {len(objects)} continuum sources from sep (binned grid)")
     bmask, source_mask = None, np.zeros(collapse.shape, dtype=bool)
     n_bright_masked = 0
     if len(objects) > 0:
         source_mask = bright_source_mask(collapse.shape, objects, radius_factor=bright_mask_radius_factor,
                                           min_radius=bright_mask_min_radius)
-    if not no_bright_mask and len(objects) > 0:
+    if not no_bright_mask and len(objects) > 0 and field_filling:
+        print(f"  field-filling: the bright-source mask only flags ({100 * source_mask.mean():.1f}% of the spaxels)")
+    elif not no_bright_mask and len(objects) > 0:
         bmask = source_mask
         n_bright_masked = int(bmask.sum())
         print(f"  bright-source mask: excluding {n_bright_masked}/{bmask.size} spaxels "
@@ -2539,6 +2582,8 @@ def run_seg3d(
         checked = dict(checked, ra=float(centre.ra.deg), dec=float(centre.dec.deg))
     table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px,
                                 exposure_test=min_exposure_snr > 0, verify=verify is not None)
+    if field_filling:                                           # the mask of the other way, as a flag
+        table["on_bright_source"] = _at_positions(source_mask, wcs_use, table)
     if star_field is not None:                                  # columns added only, no candidate removed
         table = star_field.label_candidates(table)
     if outline:                                                 # columns added only, no candidate removed
@@ -2565,6 +2610,7 @@ def run_seg3d(
         n_masked_wave=n_masked_wave, n_bright_masked=n_bright_masked,
         spatial_bin=spatial_bin, pixscale_arcsec=effective_pixscale, group_radius_px=group_radius_px,
         lmin=min(a[1] for a in arms), lmax=max(a[2] for a in arms), headname=headname,
+        footprint_arcsec2=float(np.count_nonzero(np.nan_to_num(collapse)) * effective_pixscale ** 2),
         verification=checked, flipped_table=flipped_table, uncertain_table=uncertain, uncertain_stamps=stamps,
     )
 
