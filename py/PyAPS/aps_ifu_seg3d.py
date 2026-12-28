@@ -1599,6 +1599,28 @@ def resolve_extreme_snr_min(loudest_neg_event, safety_margin: float = 1.1):
                         f"safety_margin={safety_margin} -> effective threshold={effective:.2f}")
 
 
+def _on_a_patch(coords, rows, radius_arcsec: float) -> np.ndarray:
+    """Which positions belong to an existing patch: inside its ellipse (A_world, B_world are full axis lengths,
+    read as the extraction reads them) or within radius_arcsec of its centre."""
+    from PyAPS.aps_utils import aperture_sky_region
+
+    on = np.zeros(len(coords), dtype=bool)
+    for row in rows:
+        ra, dec = float(row["RA_icrs"]), float(row["DEC_icrs"])
+        on |= coords.separation(SkyCoord(ra * u.degree, dec * u.degree)).arcsec <= radius_arcsec
+        a, b = float(row["A_world"]) * 3600.0, float(row["B_world"]) * 3600.0
+        if not (np.isfinite(a) and np.isfinite(b) and a > 0 and b > 0):
+            continue
+        local = WCS(naxis=2)
+        local.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        local.wcs.crval = [ra, dec]
+        local.wcs.crpix = [1.0, 1.0]
+        local.wcs.cdelt = [-0.5 / 3600.0, 0.5 / 3600.0]
+        region = aperture_sky_region(ra, dec, a, b, float(row["angle"]))
+        on |= np.atleast_1d(region.contains(coords, local))
+    return on
+
+
 def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: float = 10.0,
                             purity_scan=None, purity_target: float = 0.8, min_n_trust: int = 15,
                             dedup_radius_arcsec: float = 3.0, aperture_radius_arcsec: float = 2.0,
@@ -1616,8 +1638,10 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
     (weak/no continuum), not maximum recall.
 
     A candidate is merged if it has no_continuum_counterpart AND is not
-    already within dedup_radius_arcsec of an existing non-mask patch_table
-    row or of a brighter (higher S/N) candidate being merged, AND EITHER of
+    already on an existing patch (inside its ellipse, or within
+    dedup_radius_arcsec of its centre; mask rows and the whole-field "C" row
+    do not count) or within dedup_radius_arcsec of a brighter (higher S/N)
+    candidate being merged, AND EITHER of
     two independent paths qualifies it:
 
       (a) single-line path: snr >= the EFFECTIVE minimum SNR, which is
@@ -1817,20 +1841,16 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
     if len(candidates) == 0:
         return patch_table, 0, 0, empty_ids
 
-    real_rows = patch_table[patch_table["type"] != "M"]
+    # "M" rows are masks; the "C" row is the whole-field target, which every source lies inside
+    real_rows = patch_table[~np.isin(patch_table["type"], ["M", "C"])]
     n_rejected = 0
     if len(real_rows) > 0:
-        existing = SkyCoord(ra=np.asarray(real_rows["RA_icrs"]) * u.degree,
-                             dec=np.asarray(real_rows["DEC_icrs"]) * u.degree)
         cand_coord = SkyCoord(ra=np.asarray(candidates["RA_icrs"]) * u.degree,
-                               dec=np.asarray(candidates["DEC_icrs"]) * u.degree)
-        _, d2d, _ = cand_coord.match_to_catalog_sky(existing)
-        keep_mask = d2d.arcsec > dedup_radius_arcsec
+                             dec=np.asarray(candidates["DEC_icrs"]) * u.degree)
+        keep_mask = ~_on_a_patch(cand_coord, real_rows, dedup_radius_arcsec)
         n_rejected = int((~keep_mask).sum())
         candidates = candidates[keep_mask]
 
-    # One object, one target: of the candidates within dedup_radius_arcsec of each other (lines of one
-    # extended object falling in neighbouring detection pixels) only the one of highest S/N is merged.
     if len(candidates) > 1:
         coords = SkyCoord(ra=np.asarray(candidates["RA_icrs"]) * u.degree,
                           dec=np.asarray(candidates["DEC_icrs"]) * u.degree)

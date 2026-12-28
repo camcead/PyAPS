@@ -99,3 +99,29 @@ def test_one_object_is_merged_once():
 def test_neighbours_further_than_the_radius_are_all_kept():
     cands = _candidates([0.0, 3.5, 7.0], [20.0, 19.0, 18.0])
     assert sg.merge_into_patch_table(_patch_table(), cands, min_snr=15.0, class_ntop=3)[1] == 3
+
+
+def _row(table, i, ra, dec, a_arcsec, b_arcsec, angle, kind):
+    row = table[0]
+    table.add_row(row)
+    r = table[-1]
+    r["id"], r["RA_icrs"], r["DEC_icrs"] = i, ra, dec
+    r["A_world"], r["B_world"], r["angle"], r["type"] = a_arcsec / 3600.0, b_arcsec / 3600.0, angle, kind
+
+
+def test_the_whole_field_row_does_not_reject_a_source_at_the_centre():
+    patches = _patch_table()
+    _row(patches, 2, 150.0, 30.0, 100.0, 90.0, 0.0, "C")
+    merged, n_new, n_dup, _ = sg.merge_into_patch_table(patches, _candidates([0.0], [30.0]), min_snr=15.0,
+                                                        class_ntop=3)
+    assert n_new == 1 and n_dup == 0
+
+
+def test_a_detection_inside_a_patch_ellipse_is_the_same_object():
+    # a 30 x 6 arcsec ellipse, long axis along RA (angle 0): offsets in Dec of 2 (inside) and 8 arcsec (outside)
+    patches = _patch_table()
+    _row(patches, 2, 150.0, 30.0, 30.0, 6.0, 0.0, "T")
+    cands = _candidates([2.0, 8.0], [30.0, 25.0])
+    cands["RA_icrs"] = 150.0 + np.array([10.0, 0.0]) / 3600.0 / np.cos(np.radians(30.0))
+    merged, n_new, n_dup, ids = sg.merge_into_patch_table(patches, cands, min_snr=15.0, class_ntop=3)
+    assert ids.tolist() == [2] and n_dup == 1
