@@ -635,9 +635,8 @@ sorted by SNR descending:
 
 #### Merging RELIABLE candidates into the real patch table (seg3d_merge)
 
-**Off in every shipped survey setting (28 December 2026):** seg3d lists candidates and makes no patches. On repeat
-visits of low-resolution fields the line-only patches were found again only about half the time, and above S/N 15 the
-sign-flipped cube has as many peaks as the real one. What follows describes the merge for when it is turned on.
+**Off in every shipped survey setting (28 December 2026):** seg3d lists candidates and makes no patches. A cautious choice:
+how reliable the line-only patches at low resolution are is still being measured. What follows describes the merge for when it is turned on.
 
 `seg3d` alone only ever writes its own side files (above) — it never
 touches `_targets.fits`. Setting **`--seg3d_merge True`** (also opt-in,

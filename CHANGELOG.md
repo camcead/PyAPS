@@ -7,7 +7,7 @@ All notable changes to PyAPS are documented here. The format follows
 ## Unreleased
 
 ### Changed (IFU seg3d: low resolution lists candidates and makes no patches, 2026-12-28; doc/aps_ifu_prepare.md)
-- `seg3d_merge` is now "False" in the LIFU low-resolution settings (LR11, LR21, LR41), as it already was for high resolution and mIFU. On repeat visits the line-only patches at low resolution were found again only about half the time, and above S/N 15 the sign-flipped cube has as many peaks as the real one. The candidate table is unchanged. A real source seen only in lines gets no patch until this is solved; `seg3d_merge: "True"` turns it on.
+- `seg3d_merge` is now "False" in the LIFU low-resolution settings (LR11, LR21, LR41), as it already was for high resolution and mIFU. A cautious choice: how reliable the line-only patches at low resolution are is still being measured. The candidate table is unchanged. A real source seen only in lines gets no patch until this is solved; `seg3d_merge: "True"` turns it on.
 
 ### Fixed (IFU seg3d: merge into a patch table read from disk, 2026-12-28)
 
