@@ -448,3 +448,59 @@ def calibrated_threshold(null_maps, real_snr, outline, element, find, false=FALS
             break
         threshold += THRESHOLD_STEP
     return threshold
+
+
+# ---------------------------------------------------------------- large objects
+LARGE_RADIUS_PSF = 2.0      # radius of the median circle in PSF widths: a star vanishes from it
+MEDIAN_STEP = 2             # the median is taken on every second pixel, from every second pixel of the circle
+MEDIAN_ERROR = 1.2533       # error of a median against that of a mean, Gaussian noise
+
+
+def median_filtered(image, radius, step=MEDIAN_STEP):
+    """gap-aware running median in a circle of `radius` pixels: of the data under it, NaN where there is hardly any"""
+    ys, xs = np.nonzero(disc(radius))
+    half = int(np.ceil(radius))
+    padded = np.pad(np.asarray(image, float), half, constant_values=np.nan)
+    rows, columns = np.arange(0, image.shape[0], step), np.arange(0, image.shape[1], step)
+    stack = np.array([padded[np.ix_(rows + y, columns + x)] for y, x in zip(ys[::step], xs[::step])])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        value = np.nanmedian(stack, axis=0)
+    value[np.isfinite(stack).sum(axis=0) < MIN_COVER * len(stack)] = np.nan
+    return np.repeat(np.repeat(value, step, axis=0), step, axis=1)[:image.shape[0], :image.shape[1]]
+
+
+def large_pass(image, noise, radius, sigma_sky=0.0):
+    """Objects in the median of the image, not deblended, at least as large as the median circle.
+
+    noise : the NoiseMap of the field. The random noise of the median is its rms on the difference images; with one
+            exposure that of the mean over the circle, times 1.2533. The error of the sky level `sigma_sky` is added
+            in quadrature: it does not fall with the size of the circle.
+    Returns dict(model, snr, threshold, objects, segmap); model is the median image (0 where it has no data).
+    """
+    outline = noise.outline
+    value = median_filtered(image, radius)
+    nulls = [median_filtered(i, radius) for i in noise.images]
+    if nulls:
+        data = np.concatenate([n[outline & np.isfinite(n)] for n in nulls])
+        limit = CLIP_SIGMA * _spread(data)
+        random = float(np.sqrt(np.mean(np.minimum(np.abs(data), limit) ** 2)))
+    else:
+        circle = disc(radius).astype(float)
+        random = MEDIAN_ERROR * noise.of_filtered(circle / circle.sum())
+    total = np.hypot(random, sigma_sky)
+
+    def ratio(m):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out = m / total
+        return np.where(outline & np.isfinite(out), out, 0.0)
+
+    element = np.pi * radius ** 2
+
+    def find(snr, threshold):
+        return extract(snr, threshold, outline, element, cont=1.0)
+
+    snr = ratio(value)
+    threshold = calibrated_threshold([ratio(n) for n in nulls], snr, outline, element, find)
+    objects, segmap = find(snr, threshold)
+    return dict(model=np.nan_to_num(value), snr=snr, threshold=threshold, objects=objects, segmap=segmap)

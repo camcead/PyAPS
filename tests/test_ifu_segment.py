@@ -181,3 +181,28 @@ def test_the_threshold_keeps_the_false_detections_and_finds_a_source_on_gaps():
     assert sum(len(find(sign * n, k)[0]) for n in nulls for sign in (1, -1)) <= 3
     assert not segmap[~outline].any()
     assert seg.calibrated_threshold([], real, outline, element, find) == seg.gauss_threshold(outline, element)
+
+
+def scene(rng, shape, sources):
+    """white image on fibre footprints with unit noise, and three difference images"""
+    foot = lattice(shape)
+    yy, xx = np.indices(shape)
+    light = sum(peak * np.exp(-0.5 * ((xx - x) ** 2 + (yy - y) ** 2) / width ** 2) for x, y, width, peak in sources)
+    white = np.where(foot, light + rng.normal(0.0, 1.0, shape), np.nan)
+    images = [np.where(foot, rng.normal(0.0, 1.0, shape), np.nan) for _ in range(3)]
+    return white, images, seg.field_outline(foot)
+
+
+def test_the_large_pass_takes_the_galaxy_and_not_the_star():
+    rng = np.random.default_rng(5)
+    white, images, outline = scene(rng, (200, 200), [(70, 100, 20.0, 2.0), (160, 40, 2.2, 20.0)])
+    noise = seg.NoiseMap(outline, 10.4, images=images)
+    found = seg.large_pass(white, noise, 10.4)
+    assert len(found["objects"]) == 1 and found["segmap"][100, 70] == 1 and found["segmap"][40, 160] == 0
+    assert 2.0 < found["threshold"] < 4.5
+    # a sky error as large as the galaxy removes it
+    assert len(seg.large_pass(white, noise, 10.4, sigma_sky=1.5)["objects"]) == 0
+    one = seg.large_pass(white, seg.NoiseMap(outline, 10.4, variance=np.where(np.isfinite(white), 1.0, np.nan)), 10.4)
+    assert len(one["objects"]) == 1 and one["segmap"][100, 70] == 1
+    flat = seg.median_filtered(np.where(lattice((60, 60)), 3.0, np.nan), 8.0)
+    assert np.allclose(flat[np.isfinite(flat)], 3.0)

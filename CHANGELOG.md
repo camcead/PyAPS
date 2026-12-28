@@ -22,6 +22,9 @@ All notable changes to PyAPS are documented here. The format follows
 - Step 4, detection on the gap-aware S/N map: sep with no filter of its own, masked only outside the field outline.
   The threshold is the lowest, not below the Gaussian value, with at most 0.5 false detections per field on the
   exposure-difference images, counted where the real image shows no source.
+- Step 5, large objects first: the gap-aware median of the image in a circle of radius 2 PSF widths, its noise from
+  the same median of the difference images and the error of the sky level in quadrature; no deblending, at least the
+  area of the circle.
 
 ### Added (IFU seg2d: patch areas grown from the data, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 
