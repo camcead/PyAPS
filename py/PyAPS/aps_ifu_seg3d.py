@@ -1631,8 +1631,9 @@ def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
 # Merging "obvious" seg3d candidates into the real (seg2d) patch table
 # ----------------------------------------------------------------------
 
-# patch_table['flag'] is always 0.0 for every row written by
-# ifu_seg2d.create_aps_targets() and, as of this writing, is never read
+# patch_table['flag'] is 0.0 for every target row written by
+# ifu_seg2d.create_aps_targets() (sep's own flag bits are cleared there; star
+# mask rows of aps_ifu_gaia carry 4.0) and, as of this writing, is never read
 # back from the physical patch_table anywhere in the live pipeline --
 # checked every production consumer (aps_ifu_ExGal.py, aps_ifu_Gal.py,
 # IFUExGalPrepare.py, MOSExGalPrepare.py, aps_cubepreview.py); the only

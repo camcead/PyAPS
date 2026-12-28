@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU: flag 3 of a patch table did not mean "added by seg3d", 2026-12-28; doc/aps_ifu_prepare.md)
+- The extraction flags of `sep` went into the `flag` column, so a target that was merged and truncated also had 3. The column of a seg2d target is now 0; the preparation log lists sep's flags. 3 (seg3d) and 4 (star mask) are unchanged. Tests: `tests/test_ifu_patch_flag.py`.
+
 ### Added (IFU: a failed sky subtraction is marked on the products, 2026-12-28; doc/aps_ifu_prepare.md)
 - The sky check only logged a warning and wrote `<head>_skyqc.json`. Its flag is now in the header card `APSSKYQC` (`ok`, `suspect`, `failed`, `unknown`) of the patch tables, the seg3d candidate table and the IFU L2 primary header. No column changes and the stage does not stop. The JSON of an earlier run is removed before the check. Tests: `tests/test_ifu_sky_mark.py`.
 

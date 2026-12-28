@@ -687,11 +687,12 @@ existing target (avoids duplicating a source `seg2d` already found).
 **Provenance and safety:**
 - Merged rows use `type='T'` (indistinguishable from a normal target to
   every downstream consumer) but are marked with **`flag=3.0`** — the
-  `flag` column is otherwise always `0.0` and unused anywhere in the
-  current pipeline (confirmed by direct code inspection of every live
-  consumer before repurposing it), so a merged target can always be
-  identified later with `patch_table['flag'] == 3.0`, e.g. to bulk-remove
-  them if a field turns out to be too contaminated.
+  `flag` column holds provenance only: `3.0` a target added by seg3d,
+  `4.0` a star mask (`type='M'`, [aps_ifu_gaia.md](aps_ifu_gaia.md)), else
+  `0.0`. The extraction flags of `sep` (1 merged, 2 truncated, together 3)
+  are not written to the table; the preparation log lists them. So a merged
+  target can always be identified later with `patch_table['flag'] == 3.0`,
+  e.g. to bulk-remove them if a field turns out to be too contaminated.
 - Merged targets get a fixed 2″-radius circular aperture centred on the
   candidate position.
 - Even a purity-calibrated threshold is a *field-level* statistic, not a

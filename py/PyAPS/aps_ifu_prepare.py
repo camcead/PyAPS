@@ -1282,6 +1282,13 @@ class ifu_seg2d ():
             extc_table.add_column('T', name='type')
 
             patch_table_objects = extc_table['id', 'RA_icrs', 'DEC_icrs', 'A_world', 'B_world', 'angle', 'flag', 'type']
+            # "flag" of a patch table is provenance: 3 a target added by seg3d, 4 a star mask, else 0. sep has bits of
+            # its own in the same name (1 merged, 2 truncated, together 3), which do not go into the table.
+            bits = np.asarray(patch_table_objects['flag'])
+            if np.any(bits):
+                print("INFO: extraction flags of sep, not written to the patch table (id: flag): %s"
+                      % ", ".join("%d: %d" % (i, f) for i, f in zip(patch_table_objects['id'], bits) if f))
+            patch_table_objects.replace_column('flag', np.zeros(len(patch_table_objects)))
 
 
             ### STEP3: Vertically Join two tables (objects if available and original patch_table (full_field))
