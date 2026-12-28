@@ -1501,7 +1501,8 @@ detection, a star mask or a blank, and two sources are divided along the watersh
   from the sky fibres; with one exposure, the shared-fibre factor of the cube.
 
 The patch map (switched on with it) carries the regions (`GROWN`, `RULE`, `FIELD_END`, `LEVEL`, `EXCLUDED` = share of
-light inside the outline that belongs to another detection). The table row gets the ellipse with the same moments about
+light inside the outline that belongs to another detection, `PSF_FRAC` = share of a point source with the field PSF,
+at the detection's position, that falls inside a compact area; empty for a resolved one). The table row gets the ellipse with the same moments about
 its position. ExGal and Gal take the region and apply no size factor (neither ExGal's 3 nor Gal's 0.5) to it; rows
 without a region (the field row, seg3d rows, masks) are unchanged. Classification still extracts its own small circle.
 Not done: an atlas galaxy is not treated as resolved whatever its size; a detection inside a galaxy is left out of the

@@ -74,6 +74,7 @@ def test_a_galaxy_grows_as_far_as_it_shows_light_and_not_into_its_neighbour():
     assert 14 * np.sqrt(2 * np.log(8.0 / 0.6)) < reach < 14 * 3.5 and not large["field_end"]
     assert not (large["region"] & point["region"]).any()
     assert not (large["region"] & (masked | ~np.isfinite(image))).any()
+    assert 0.3 < point["psf_fraction"] <= 1.0 and np.isnan(large["psf_fraction"])
     element = np.pi * (0.5 * 2.6 / PIX) ** 2
     assert round(element) <= point["region"].sum() < np.pi * (1.2 * 2.6 / PIX) ** 2
 
@@ -117,7 +118,7 @@ def test_a_grown_row_takes_its_area_without_a_size_factor(tmp_path):
     table.write(path)
     spaxels = np.arange(100, 140)
     grown = [dict(aperture=pm.aperture_of(table[0]), spaxels=spaxels, rule="resolved", field_end=True,
-                  excluded_share=0.25, level=2.0)]
+                  excluded_share=0.25, level=2.0, psf_fraction=0.7)]
     pm.write_for_tables(cube, tmp_path, "x", path, grown=grown)
     patch_map = pm.PatchRegions(path)
     for factor in (3.0, 0.5, 1.0):
@@ -125,7 +126,7 @@ def test_a_grown_row_takes_its_area_without_a_size_factor(tmp_path):
         assert is_grown and aperture == pm.aperture_of(table[0]) and np.array_equal(aps_ids, spaxels + 1)
     assert len(patch_map.apertures) == 1
     rows = fits.getdata(tmp_path / "x_patchmap.fits", "REGIONS")
-    assert rows["GROWN"][0] and rows["FIELD_END"][0] and rows["EXCLUDED"][0] == 0.25
+    assert rows["GROWN"][0] and rows["FIELD_END"][0] and rows["EXCLUDED"][0] == 0.25 and rows["PSF_FRAC"][0] == 0.7
     pm.write_for_tables(cube, tmp_path, "x", path)
     aps_ids, aperture, is_grown = pm.PatchRegions(path).for_row(table[0], pm.aperture_of(table[0], 3.0))
     assert not is_grown and aperture == pm.aperture_of(table[0], 3.0)

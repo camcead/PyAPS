@@ -69,7 +69,7 @@ def build_regions(infile, rows, grown=()):
             area = grown[found]
             region.update(spaxels=np.asarray(area["spaxels"], dtype=np.int32), grown=True, rule=area["rule"],
                           field_end=bool(area["field_end"]), excluded=float(area["excluded_share"]),
-                          level=float(area["level"]))
+                          level=float(area["level"]), psf_fraction=float(area.get("psf_fraction", np.nan)))
         regions.append(region)
 
     owner = np.zeros(shape if shape is not None else (0, 0), dtype=np.int32)
@@ -112,6 +112,8 @@ def write_map(path, regions, owner, wcs2d=None):
                fits.Column(name="LEVEL", format="D", array=np.array([r.get("level", np.nan) for r in regions], float)),
                fits.Column(name="EXCLUDED", format="D",
                            array=np.array([r.get("excluded", 0.0) for r in regions], float)),
+               fits.Column(name="PSF_FRAC", format="D",
+                           array=np.array([r.get("psf_fraction", np.nan) for r in regions], float)),
                fits.Column(name="SPAXELS", format="PJ()", array=spaxels)]
     table = fits.BinTableHDU.from_columns(columns, name="REGIONS")
     fits.HDUList([primary, image, table]).writeto(str(path), overwrite=True, checksum=True)

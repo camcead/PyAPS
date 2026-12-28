@@ -224,6 +224,13 @@ def moments_ellipse(region, x0, y0, pixscale):
     return float(4 * np.sqrt(major) * pixscale), float(4 * np.sqrt(minor) * pixscale), float(angle)
 
 
+def psf_fraction(region, x0, y0, sigma_pix):
+    """share of a Gaussian PSF centred on (x0, y0) that falls on the pixels of `region`"""
+    ys, xs = np.nonzero(region)
+    r2 = (xs - x0) ** 2 + (ys - y0) ** 2
+    return float(np.sum(np.exp(-0.5 * r2 / sigma_pix ** 2)) / (2 * np.pi * sigma_pix ** 2))
+
+
 def grow_regions(image, segmap, objects, noise, pixscale, psf_arcsec, masked=None, stars_xy=(), only=None):
     """One region per object of `segmap` (label = index in `objects` + 1).
 
@@ -232,7 +239,8 @@ def grow_regions(image, segmap, objects, noise, pixscale, psf_arcsec, masked=Non
     masked   : pixels no patch may take (star masks)
     stars_xy : positions of catalogue stars; a detection holding one is compact
     only     : indices of the objects to grow (all when None); the others still bound them
-    Returns a list in the order of `objects`: dict(region, rule, field_end, level, rings, excluded_share).
+    Returns a list in the order of `objects`: dict(region, rule, field_end, level, rings, excluded_share,
+    psf_fraction); psf_fraction is that of a compact area (NaN for a resolved one).
     """
     footprint = np.isfinite(image)
     outline = field_outline(footprint)
@@ -267,6 +275,8 @@ def grow_regions(image, segmap, objects, noise, pixscale, psf_arcsec, masked=Non
         enclosed = ndimage.binary_fill_holes(region) & (segmap > 0) & (segmap != label)
         kept, lost = float(values[region].sum()), float(values[enclosed].sum())
         info["excluded_share"] = lost / (kept + lost) if kept + lost > 0 else 0.0
+        info["psf_fraction"] = psf_fraction(region, float(obj["x"]), float(obj["y"]),
+                                            psf_arcsec / pixscale / _FWHM) if info["rule"] == "compact" else np.nan
         info["region"] = region
         out.append(info)
     return out
