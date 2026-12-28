@@ -52,11 +52,17 @@ def ellipse_with_margin(region, ellipse, outline, pixscale, margin, refit):
     return (x, y, a * factor * (1 + 1e-9), b * factor * (1 + 1e-9), angle), grown
 
 
-def lit_pixels(image, error, outline, psf_pix, sigma=LIT_SIGMA):
-    """pixels whose light, filtered with the PSF, is above `sigma` times its error. `image`: white image with no sky
-    level taken off (NaN without data); `error`: the error of each pixel, shared fibres not counted."""
+def lit_pixels(image, error, outline, psf_pix, sigma=LIT_SIGMA, noise_images=()):
+    """pixels whose light, filtered with the PSF, is above `sigma` times its noise. `image`: white image with no sky
+    level taken off (NaN without data). The noise is measured from `noise_images`, the exposure-difference images on
+    the same grid (aps_ifu_segment.noise_images), when there are any; else it is `error`, the error of each pixel from
+    the variance, which can be several times too small."""
     kernel = seg.psf_kernel(psf_pix)
-    noise = seg.NoiseMap(outline, seg.NOISE_WINDOW_PSF * psf_pix, variance=np.asarray(error, float) ** 2)
+    window = seg.NOISE_WINDOW_PSF * psf_pix
+    if noise_images is not None and len(noise_images):
+        noise = seg.NoiseMap(outline, window, images=noise_images)
+    else:
+        noise = seg.NoiseMap(outline, window, variance=np.asarray(error, float) ** 2)
     return (seg.snr_map(image, noise, kernel) > sigma) & outline
 
 
@@ -80,13 +86,15 @@ def light_width(image, x, y, region, psf_pix):
     return float(2 * np.sqrt((labels == np.bincount(here).argmax()).sum() / np.pi))
 
 
-def exclude_map(patch_file, header, shape, image=None, error=None, psf_arcsec=None, cap=None):
+def exclude_map(patch_file, header, shape, image=None, error=None, psf_arcsec=None, cap=None, noise_images=None):
     """bool (ny, nx) on the cube grid, True = not searched.
 
     patch_file : the seg2d patch table (FITS)
     header, shape : celestial header and (ny, nx) of the cube
     image, error : the white image with no sky level taken off and its error, on the same grid; needed for the
                    whole-field row (type C) and to tell compact patches
+    noise_images : exposure-difference images on the same grid; used for the noise of the whole-field row in place of
+                   `error` when given
     psf_arcsec : PSF width of the image; None: one fibre diameter
     cap : radius, in PSF widths, beyond which a compact patch excludes nothing; None: no limit
     """
@@ -108,10 +116,10 @@ def exclude_map(patch_file, header, shape, image=None, error=None, psf_arcsec=No
         if kind == "M":
             out |= ellipse
         elif kind == "C":
-            if image is None or error is None:
+            if image is None or (error is None and not noise_images):
                 print("WARNING: exclusion map: no image and error given; the whole-field row excludes nothing")
                 continue
-            out |= grow(lit_pixels(image, error, outline, psf_pix) & ellipse, margin)
+            out |= grow(lit_pixels(image, error, outline, psf_pix, noise_images=noise_images) & ellipse, margin)
         elif kind == "T":
             taken = ellipse if held is not None else grow(ellipse, margin)
             if cap is not None and image is not None:

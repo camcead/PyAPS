@@ -71,6 +71,18 @@ def test_every_patch_and_star_mask_is_excluded_and_of_the_field_row_only_the_lig
     assert held[60, 30 + 5] and not held[60, 30 + 6 + 4]                        # margin already in the ellipse
 
 
+def test_the_lit_pixels_take_their_noise_from_the_exposure_differences_when_given(tmp_path):
+    rng = np.random.default_rng(2)
+    yy, xx = np.indices(SHAPE)
+    image = rng.normal(0.0, 0.6, SHAPE) + 12.0 * np.exp(-((xx - 100) ** 2 + (yy - 60) ** 2) / 72.0)
+    error = np.full(SHAPE, 0.1)                                     # six times too small
+    differences = [rng.normal(0.0, 0.6, SHAPE) for _ in range(3)]
+    path = patch_table(tmp_path / "p.fits", [("C", 70, 60, 80.0)])
+    wrong = ex.exclude_map(path, header(), SHAPE, image=image, error=error, psf_arcsec=2.6)
+    right = ex.exclude_map(path, header(), SHAPE, image=image, error=error, psf_arcsec=2.6, noise_images=differences)
+    assert wrong.mean() > 0.6 and right.mean() < 0.2 and right[60, 100] and not right[15, 20]
+
+
 def test_a_compact_patch_is_not_excluded_beyond_the_cap(tmp_path):
     yy, xx = np.indices(SHAPE)
     star = 100.0 * np.exp(-((xx - 70) ** 2 + (yy - 60) ** 2) / (2 * 2.2 ** 2))

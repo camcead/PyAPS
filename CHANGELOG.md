@@ -8,6 +8,7 @@ All notable changes to PyAPS are documented here. The format follows
 
 ### Added (IFU: margin round the seg2d patches, and what is left to the line search, off by default, 2026-12-28)
 
+- IFU: the exclusion map measures the noise of the whole-field row from the exposure differences when given.
 - `seg2d_margin` (`--seg2d_margin`, default off): every seg2d ellipse holds its detected pixels and a margin round them
   (one fibre diameter, or the PSF of the image when wider); an ellipse that does already stays, none gets smaller.
 - `aps_ifu_exclusion.exclude_map`: the pixels the line search leaves alone, by geometry only: every detection ellipse
