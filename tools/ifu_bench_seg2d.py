@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Run seg2d options of the IFU benchmark on one field (development tool; nothing of the pipeline is written).
 
-    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N]
+    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min]
 
 field_dir holds the stackcube_*.fit of one observation (the arms) and the single_*.fit they were made from. An option
 is I0D1 to I3D3 (aps_ifu_segment_options), or "all". With one option the products go to out_dir, with several to
@@ -12,7 +12,12 @@ out_dir/<option>:
                    rule, NPIX, SPAXELS (0-based y * nx + x on the cube grid; the area of the patch)
     segments.fits  the patches that are not inside another one (pixel = id), children.fits the others
     noise.fits     the S/N map of the detection
-    run.json       thresholds, PSF, sky correction, code version
+    run.json       thresholds, PSF, sky correction and level, code version
+
+--sky: the level taken off each image before the detection. today (default): the clipped median of the image, as
+the preparation does; on a field-filling galaxy that is the galaxy's own light. min: the lower of that and the
+median of the sky fibres (light can only raise the image's level; the image is right where the object fibres sit
+below the sky fibres).
 """
 import argparse
 import glob
@@ -32,7 +37,7 @@ from astropy.wcs import WCS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py"))
 
-from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_seg3d  # noqa: E402
+from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_noise, aps_ifu_seg3d  # noqa: E402
 from PyAPS import aps_ifu_segment as seg                                # noqa: E402
 from PyAPS import aps_ifu_segment_options as options                    # noqa: E402
 
@@ -51,7 +56,8 @@ def version():
 class Field:
     """what the options share: the grid, the cube's spectra, the arm images, the PSF"""
 
-    def __init__(self, directory, obid=None):
+    def __init__(self, directory, obid=None, sky="today"):
+        self.sky, self.levels = sky, []
         stacks = sorted(glob.glob(os.path.join(directory, "stackcube_*.fit")))
         if obid is not None:
             stacks = [f for f in stacks if str(fits.getheader(f).get("OBID")) == str(obid)]
@@ -79,19 +85,34 @@ class Field:
     def channels(self, views, nulls=True):
         """(images, difference images, variances, sky errors, slit info) of the views of the cube"""
         corrections, sigmas, slit = seg.slit_correction(self.stacks, self.header, self.shape, views=views, **FLAGS)
-        images, variances = [], []
-        for view, correction in zip(views, corrections):
+        ceilings = self.sky_fibres(views) if self.sky == "min" else [np.inf] * len(views)
+        images, variances, self.levels = [], [], []
+        for view, correction, ceiling in zip(views, corrections, ceilings):
             value = aps_ifu_collapse.collapse_view(self.arms, view)
             image = self.grid(value.image)
             have = np.isfinite(image)
             image = np.where(have, image + correction, np.nan)
             clean, _blank = aps_ifu_seg3d.prepare_white(image)
             sky, _rms, _info = aps_ifu_seg3d.robust_background(clean, ~have, bw=64, bh=64)
-            images.append(np.where(have, clean - sky.back(), np.nan))
+            level = np.minimum(sky.back(), ceiling)
+            self.levels.append(dict(image=float(np.median(sky.back())), used=float(np.median(level)),
+                                    sky_fibres=float(ceiling) if np.isfinite(ceiling) else None))
+            images.append(np.where(have, clean - level, np.nan))
             variances.append(np.where(have, self.grid(value.error) ** 2, np.nan))
         differences = seg.noise_images(self.stacks, images, self.header, None, self.pixscale, views=views,
                                        **FLAGS) if nulls else [[] for _ in views]
         return images, differences, variances, sigmas, slit
+
+    def sky_fibres(self, views):
+        """median of the sky fibres of all exposures in each view; inf where there is none"""
+        values = [[] for _ in views]
+        for files in aps_ifu_noise.exposure_groups(self.stacks):
+            arms, _ids, (_ra, _dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, **FLAGS)
+            for view, kept in zip(views, values):
+                value = aps_ifu_collapse.collapse_view(arms, view).image
+                kept.append(value[(targuse == "S") & np.isfinite(value)])
+        joined = [np.concatenate(v) if v else np.array([]) for v in values]
+        return [float(np.median(v)) if v.size else np.inf for v in joined]
 
     def eta(self):
         ys, xs = np.nonzero(self.footprint)
@@ -110,9 +131,10 @@ class Field:
         if not all(nulls):
             nulls = [[] for _ in views]
         eta = None if any(nulls) else self.eta()
+        levels = self.levels
         channels = options.Channels(self.outline, seg.NOISE_WINDOW_PSF * self.psf_pix, images, nulls, variances,
                                     how=how, plain=name == "I0", eta=eta, sigma_sky=float(np.mean(sigmas)))
-        return channels, slit
+        return channels, dict(slit=slit, levels=levels)
 
 
 def write(field, out, patches, snr, info):
@@ -160,6 +182,7 @@ def main():
     parser.add_argument("option")
     parser.add_argument("out_dir")
     parser.add_argument("--obid")
+    parser.add_argument("--sky", choices=("today", "min"), default="today")
     args = parser.parse_args()
     wanted = EVERY if args.option == "all" else args.option.split(",")
     unknown = [o for o in wanted if o not in EVERY]
@@ -167,7 +190,7 @@ def main():
         parser.error("unknown option %s; use %s or all" % (unknown, " ".join(EVERY)))
 
     start = time.time()
-    field = Field(args.field_dir, args.obid)
+    field = Field(args.field_dir, args.obid, args.sky)
     built, first = {}, {}
 
     def image(name):
@@ -183,7 +206,7 @@ def main():
     for option in wanted:
         began = time.time()
         name, how = option[:2], option[2:]
-        channels, slit = image(name)
+        channels, record = image(name)
         patches, snr, thresholds = detection(name, how)
         if name == "I3":
             reference, snr_first, _t = detection("I1", how)
@@ -193,7 +216,7 @@ def main():
                     thresholds={k: round(v, 2) for k, v in thresholds.items()},
                     psf_arcsec=field.psf_pix * field.pixscale, sigma_sky=channels.sigma_sky,
                     noise_images=len(channels.nulls[0]), arms=len(field.parts), code=version(),
-                    slit=[{k: v for k, v in i.items()} for i in slit],
+                    slit=record["slit"], sky=args.sky, sky_levels=record["levels"],
                     casuvers=str(fits.getheader(field.stacks[0]).get("CASUVERS", "")))
         out = Path(args.out_dir) if len(wanted) == 1 else Path(args.out_dir) / option
         write(field, out, [dict(p) for p in patches], snr, info)
