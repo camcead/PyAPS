@@ -2,7 +2,7 @@
 
 A saved, repeatable Gaia DR3 catalogue for one field, and the rules that say which sources are stars.
 
-**Not yet wired in.** `aps_ifu_prepare` still uses its own Gaia query; this module replaces it in a later change.
+Used by the IFU preparation with `seg2d_gaia_mode = catalog` (`aps_ifu_gaia.md`).
 
 ## 1. The catalogue
 
@@ -11,7 +11,8 @@ A saved, repeatable Gaia DR3 catalogue for one field, and the rules that say whi
 * One cone, all sources (up to 50 000; a full answer is an error, never a silent cut).
 * Services in turn: the ESA, Heidelberg and Potsdam TAP services, then VizieR (`I/355/gaiadr3`). Each has 30 s.
 * The rows are written to `path` (JSON) with the release, service, query, date and checksum. A later call for a
-  cone inside the saved one reads the file and needs no network.
+  cone inside the saved one reads the file and needs no network. A file of another release or selection (the saved
+  `request`), damaged, or without a date is not used.
 * If nothing answers: `(None, {"error": ...})`. The caller must flag the field; it must not treat it as a field
   without stars.
 
