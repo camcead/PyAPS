@@ -4,6 +4,11 @@ All notable changes to PyAPS are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR`, patch releases as `MAJOR.MINOR.PATCH`).
 
+## Added (IFU seg3d: measured outline for line sources, off by default, 2026-12-28)
+
+- `seg3d_merge_outline`: the patch of a seg3d source takes its size, centre and angle from the source's own
+  continuum-removed narrow-band image instead of the fixed circle. Off by default; not yet measured on data.
+
 ## Unreleased
 
 ### Added (IFU: one owner per spaxel between targets, off by default, 2026-12-28; doc/aps_ifu_gaia.md)

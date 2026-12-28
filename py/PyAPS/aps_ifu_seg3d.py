@@ -77,6 +77,7 @@ each spaxel's processed spectrum at its (y, x) position).
 """
 from __future__ import annotations
 
+import warnings
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
@@ -90,7 +91,7 @@ from astropy.wcs import WCS
 from astropy.table import Table, hstack, vstack
 from scipy import ndimage
 
-from PyAPS.aps_utils import APSOB, a2v
+from PyAPS.aps_utils import APSOB, a2v, aperture_sky_region
 from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
 from PyAPS import aps_cube_corrections
 
@@ -1631,6 +1632,154 @@ def candidates_to_table(flagged: list[tuple[Candidate, bool]], wcs: WCS,
 # Merging "obvious" seg3d candidates into the real (seg2d) patch table
 # ----------------------------------------------------------------------
 
+# ----------------------------------------------------------------------
+# The outline of a line source, measured on its own narrow-band image
+# ----------------------------------------------------------------------
+# The settings were fixed before the first run and are not tuned per field (doc/aps_ifu_prepare.md).
+OUTLINE_HALF_WIDTH_FWHM = 1.0          # half width of the line window, in template FWHM
+OUTLINE_MIN_HALF_WIDTH_A = 3.0
+OUTLINE_SIDE_BAND_A = (10.0, 30.0)     # continuum bands, from the edges of the window
+OUTLINE_SMOOTH_ARCSEC = 1.0            # sigma of the Gaussian smoothing
+OUTLINE_NOISE_ARCSEC = (6.0, 40.0)     # ring the noise is measured in
+OUTLINE_SIGMA = 2.0                    # edge of the outline: the higher of this many sigma
+OUTLINE_PEAK_FRACTION = 0.5            # and this fraction of the peak, so the size does not grow with brightness
+OUTLINE_PEAK_ARCSEC = 2.0              # the region must peak this close to the candidate
+OUTLINE_FLOOR_ARCSEC = 2.6             # one fibre
+OUTLINE_CAP_ARCSEC = 30.0
+
+
+def line_image(cube_file: str, lines: list[tuple[float, float]]):
+    """Continuum-removed mean flux of the lines of one source, and its inverse variance, at the cube's own spaxels.
+    ``lines`` = (wavelength, half width) in Angstrom, all covered by this cube. Returns (flux x weight, weight, wcs)."""
+    with fits.open(cube_file, memmap=True) as hdul:
+        arm = hdul[1].name.split("_")[0]
+        header = hdul[arm + "_DATA"].header
+        n = header["NAXIS3"]
+        wave = header["CRVAL3"] + (np.arange(n) + 1 - header.get("CRPIX3", 1)) * header.get("CD3_3",
+                                                                                            header.get("CDELT3"))
+        top = np.zeros((header["NAXIS2"], header["NAXIS1"]))
+        weight = np.zeros_like(top)
+        for centre, half in lines:
+            off = np.abs(wave - centre)
+            window = np.flatnonzero(off <= half)
+            side = np.flatnonzero((off > half + OUTLINE_SIDE_BAND_A[0]) & (off <= half + OUTLINE_SIDE_BAND_A[1]))
+            if not window.size or not side.size:
+                continue
+            used = np.concatenate([window, side])
+            lo, hi = used.min(), used.max() + 1
+            data = np.array(hdul[arm + "_DATA"].data[lo:hi], float)
+            ivar = np.array(hdul[arm + "_IVAR"].data[lo:hi], float)
+            good = np.isfinite(data) & np.isfinite(ivar) & (ivar > 0)
+            data = np.where(good, data, np.nan)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)          # spaxels without any continuum channel
+                level = np.nanmedian(data[side - lo], axis=0)
+            use = good[window - lo] & np.isfinite(level)
+            iv = np.where(use, ivar[window - lo], 0.0)
+            top += np.sum(iv * np.where(use, data[window - lo] - level, 0.0), axis=0)
+            weight += iv.sum(axis=0)
+        wcs = WCS(header).celestial
+    return top, weight, wcs
+
+
+def measure_outline(top: np.ndarray, weight: np.ndarray, x: float, y: float, pixscale_arcsec: float):
+    """Outline of the source at pixel (x, y) of a line image: the connected region of the smoothed signal above the
+    higher of OUTLINE_SIGMA (noise measured around it) and OUTLINE_PEAK_FRACTION of its peak. Returns (x, y, major, minor, pixel angle in radians) with full axis
+    lengths in pixels, or None where no region peaks near the candidate."""
+    sigma = OUTLINE_SMOOTH_ARCSEC / pixscale_arcsec
+    num = ndimage.gaussian_filter(top, sigma)
+    den = ndimage.gaussian_filter(weight, sigma)
+    covered = (weight > 0) & (den > 0)
+    value = np.where(covered, num / np.sqrt(np.where(covered, den, 1.0)), 0.0)
+    yy, xx = np.indices(top.shape)
+    radius = np.hypot(xx - x, yy - y) * pixscale_arcsec
+    ring = covered & (radius >= OUTLINE_NOISE_ARCSEC[0]) & (radius <= OUTLINE_NOISE_ARCSEC[1])
+    if ring.sum() < 100:
+        return None
+    sample = value[ring]
+    centre = np.median(sample)
+    scatter = 1.4826 * np.median(np.abs(sample - centre))
+    if not scatter > 0:
+        return None
+    snr = np.where(covered, (value - centre) / scatter, 0.0)
+    labels, _ = ndimage.label(snr > OUTLINE_SIGMA)
+    near = (radius <= OUTLINE_PEAK_ARCSEC) & (labels > 0)
+    if not near.any():
+        return None
+    best = np.argmax(np.where(near, snr, -np.inf))
+    edge = max(OUTLINE_SIGMA, OUTLINE_PEAK_FRACTION * float(snr.ravel()[best]))
+    labels, _ = ndimage.label(snr >= edge)
+    region = (labels == labels.ravel()[best]) & (radius <= OUTLINE_CAP_ARCSEC / 2.0)
+    py, px = np.nonzero(region)
+    cov = np.cov(np.vstack([px, py]), bias=True) if px.size > 1 else np.zeros((2, 2))
+    cov = cov + np.eye(2) / 12.0                                   # a pixel is not a point
+    values, vectors = np.linalg.eigh(cov)
+    minor, major = 4.0 * np.sqrt(values)                           # a uniform ellipse keeps its own size
+    angle = float(np.arctan2(vectors[1, 1], vectors[0, 1]))
+    return float(px.mean()), float(py.mean()), float(major), float(minor), angle
+
+
+def _sky_angle(ra: float, dec: float, wcs: WCS, pixel_angle: float) -> float:
+    """The patch-table angle (aperture_sky_region) whose ellipse has this angle in the pixel plane."""
+    at = [aperture_sky_region(ra, dec, 10.0, 5.0, a).to_pixel(wcs).angle.to_value("deg") for a in (0.0, 30.0)]
+    sense = 1.0 if (at[1] - at[0]) % 180.0 < 90.0 else -1.0
+    return float((sense * (np.degrees(pixel_angle) - at[0])) % 180.0)
+
+
+def add_outlines(table: Table, arms: list[tuple[str, float, float]]) -> Table:
+    """Columns outline_RA / outline_DEC / outline_A / outline_B / outline_angle (as a patch table writes them,
+    axes in arcsec) and outline_measured, for the candidates without continuum counterpart. The lines of one group
+    share one outline. Where nothing can be measured: a circle of one fibre at the candidate."""
+    n = len(table)
+    ra = np.array(table["RA_icrs"], float)
+    dec = np.array(table["DEC_icrs"], float)
+    out = dict(outline_RA=ra.copy(), outline_DEC=dec.copy(), outline_A=np.full(n, OUTLINE_FLOOR_ARCSEC),
+               outline_B=np.full(n, OUTLINE_FLOOR_ARCSEC), outline_angle=np.zeros(n),
+               outline_measured=np.zeros(n, bool))
+    line_only = np.asarray(table["no_continuum_counterpart"], bool)
+    steps = {}
+    for fname, _, _ in arms:
+        head = fits.getheader(fname, 1)
+        steps[fname] = abs(float(head.get("CD3_3", head.get("CDELT3"))))
+    for group in np.unique(np.asarray(table["group_id"])[line_only]) if n else []:
+        rows = np.flatnonzero(line_only & (np.asarray(table["group_id"]) == group))
+        per_file: dict[str, list[tuple[float, float]]] = {}
+        for i in rows:
+            wave = float(table["wave_A"][i])
+            for fname, lo, hi in arms:
+                if lo - 1 <= wave <= hi + 1:
+                    half = max(OUTLINE_HALF_WIDTH_FWHM * float(table["fwhm_template_pix"][i]) * steps[fname],
+                               OUTLINE_MIN_HALF_WIDTH_A)
+                    per_file.setdefault(fname, []).append((wave, half))
+                    break
+        top = weight = wcs = None
+        for fname, lines in per_file.items():
+            t, w, this = line_image(fname, lines)
+            if top is None:
+                top, weight, wcs = t, w, this
+            elif t.shape == top.shape:
+                top, weight = top + t, weight + w
+        if top is None:
+            continue
+        lead = rows[np.argmax(np.asarray(table["snr"], float)[rows])]
+        x, y = wcs.world_to_pixel(SkyCoord(ra[lead] * u.deg, dec[lead] * u.deg))
+        pixscale = float(np.sqrt(np.abs(np.linalg.det(wcs.pixel_scale_matrix))) * 3600.0)
+        found = measure_outline(top, weight, float(x), float(y), pixscale)
+        if found is None:
+            continue
+        cx, cy, major, minor, angle = found
+        sky = wcs.pixel_to_world(cx, cy)
+        a, b = np.clip([major * pixscale, minor * pixscale], OUTLINE_FLOOR_ARCSEC, OUTLINE_CAP_ARCSEC)
+        for i in rows:
+            out["outline_RA"][i], out["outline_DEC"][i] = sky.ra.deg, sky.dec.deg
+            out["outline_A"][i], out["outline_B"][i] = a, b
+            out["outline_angle"][i] = _sky_angle(float(sky.ra.deg), float(sky.dec.deg), wcs, angle)
+            out["outline_measured"][i] = True
+    for name, column in out.items():
+        table[name] = column
+    return table
+
+
 # patch_table['flag'] is always 0.0 for every row written by
 # ifu_seg2d.create_aps_targets() and, as of this writing, is never read
 # back from the physical patch_table anywhere in the live pipeline --
@@ -1773,7 +1922,7 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
                             class_ntop: int = 3, group_min_lines: int | None = None,
                             group_min_snr: float | None = 10.0, group_purity_scan=None,
                             group_min_n_trust: int = 3, extreme_snr_loudest_event=None,
-                            extreme_snr_safety_margin: float = 1.1):
+                            extreme_snr_safety_margin: float = 1.1, outline: bool = False):
     """Merge RELIABLE seg3d line-only candidates into an existing seg2d
     patch table as auxiliary type='T' targets, so they are processed by
     the same downstream classification/extraction as any 2D-detected
@@ -2031,6 +2180,12 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
     fixed["angle"] = np.zeros(n_new) * u.degree
     fixed["flag"] = np.full(n_new, SEG3D_PROVENANCE_FLAG)
     fixed["type"] = ["T"] * n_new
+    if outline:                                   # the measured outline of the same candidates (add_outlines)
+        for name, column in (("RA_icrs", "outline_RA"), ("DEC_icrs", "outline_DEC")):
+            fixed[name] = np.asarray(candidates[column], dtype=float) * u.degree
+        fixed["A_world"] = np.asarray(candidates["outline_A"], dtype=float) / 3600.0 * u.degree
+        fixed["B_world"] = np.asarray(candidates["outline_B"], dtype=float) / 3600.0 * u.degree
+        fixed["angle"] = np.asarray(candidates["outline_angle"], dtype=float) * u.degree
 
     # Same construction pattern as ifu_seg2d.create_aps_targets's own STEP5
     # (method 2): a separate Table with explicit dtype for the
@@ -2091,6 +2246,7 @@ def run_seg3d(
     group_min_lines: int | None = 2,
     min_exposure_snr: float = MIN_EXPOSURE_SNR,
     star_field=None,
+    outline: bool = False,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -2281,6 +2437,8 @@ def run_seg3d(
                                 exposure_test=min_exposure_snr > 0)
     if star_field is not None:                                  # columns added only, no candidate removed
         table = star_field.label_candidates(table)
+    if outline:                                                 # columns added only, no candidate removed
+        table = add_outlines(table, arms)
     if len(table) > 0:
         line_only = table[table["no_continuum_counterpart"]]
         multi = np.unique(line_only["group_id"][line_only["n_group_lines"] > 1])

@@ -791,6 +791,23 @@ The group purity scan counts groups with the same minimum number of lines as the
 Set `--seg3d_merge_group_min_lines None` to disable the multi-line path
 entirely and fall back to single-line-only merge behaviour.
 
+#### Outline of a line source (`seg3d_merge_outline`, off by default)
+
+Off: every seg3d patch is the circle of `seg3d_merge_aperture_arcsec`. On: the outline is measured on the
+candidate's own narrow-band image (`aps_ifu_seg3d.add_outlines`); no redshift, velocity or class enters.
+
+- Channels within one line-template FWHM of the line (at least +-3 A), continuum per spaxel from 10 to 30 A on
+  either side removed; the lines of one group are summed with inverse-variance weights.
+- Gaussian smoothing with sigma 1"; noise measured in the ring 6" to 40" from the candidate.
+- The connected region that peaks within 2" of the candidate, above the higher of 2 sigma and half its peak (so a
+  brighter source does not come out larger). The ellipse comes from its second
+  moments with full axes 4 x rms, so a uniform region keeps its own size (no `radii_factor`).
+- Axes between 2.6" (one fibre) and 30". Where nothing can be measured: a 2.6" circle at the candidate
+  (`outline_measured` False).
+
+The candidate table then has `outline_RA`, `outline_DEC`, `outline_A`, `outline_B` (arcsec), `outline_angle` and
+`outline_measured`. The patch table keeps its columns.
+
 #### Extreme-S/N path (`seg3d_merge_extreme_safety_margin`)
 
 A THIRD, independent path into `seg3d_merge`, for a candidate that clears
