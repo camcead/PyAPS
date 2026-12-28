@@ -225,6 +225,63 @@ def test_without_single_exposures_candidates_stay_listed_but_are_not_promoted(tm
 
 
 def test_the_strongest_exposure_is_left_out():
-    assert seg3d.snr_without_strongest([(10.0, 1.0), (0.1, 1.0), (-0.1, 1.0)]) == pytest.approx(0.0)
-    assert seg3d.snr_without_strongest([(4.0, 1.0), (4.0, 1.0), (4.0, 1.0)]) == pytest.approx(4.0 * np.sqrt(2))
-    assert np.isnan(seg3d.snr_without_strongest([(10.0, 1.0)]))
+    term = lambda snr: (np.array([[snr]]), np.array([[1.0]]))       # one position, one width, unit norm
+    assert seg3d.snr_without_strongest([term(10.0), term(0.1), term(-0.1)]) == pytest.approx(0.0)
+    assert seg3d.snr_without_strongest([term(4.0), term(4.0), term(4.0)]) == pytest.approx(4.0 * np.sqrt(2))
+    assert np.isnan(seg3d.snr_without_strongest([term(10.0)]))
+
+
+def test_the_width_of_a_broad_line_is_found_in_the_exposures(tmp_path, monkeypatch):
+    """a line much broader than the narrowest window keeps its signal without the strongest exposure"""
+    exposure = fake_exposures([])("a")[0]
+    wave, dec = exposure["wave"], exposure["dec"][12 * NX + 14]
+    ra = exposure["ra"][12 * NX + 14]
+    broad = 3.0 * np.exp(-0.5 * ((wave - 4900.0) / 4.0) ** 2)
+    exposure["data"] = exposure["data"] * 0 + broad
+    terms = [seg3d._exposure_terms(exposure, ra, dec, 4900.0, [n * 1.0 for n in seg3d.TRIAL_HALF_WIDTHS],
+                                   2.5, 1.1, seg3d.TRIAL_OFFSETS_ARCSEC)] * 3
+    narrow = [seg3d._exposure_terms(exposure, ra, dec, 4900.0, [1.5], 2.5, 1.1, seg3d.TRIAL_OFFSETS_ARCSEC)] * 3
+    assert seg3d.snr_without_strongest(terms) > 1.3 * seg3d.snr_without_strongest(narrow)
+
+
+def test_the_templates_follow_the_instrument_and_the_line_velocity():
+    wave = np.arange(5800.0, 6800.0, 0.25)
+    widths = seg3d.line_template_widths("no_such_file.fit", wave)          # low resolution when not said
+    assert len(widths) == 3 and widths[0] < widths[1] < widths[2]
+    assert widths[0] == pytest.approx(6299.9 / 2500 / 0.25, rel=0.01)
+    assert widths[2] == pytest.approx(np.hypot(6299.9 / 2500, 6299.9 * 500 / 299792.458) / 0.25, rel=0.01)
+
+
+def test_a_broad_line_is_found(tmp_path, monkeypatch):
+    loads = []
+    plain = fake_loader([], loads)
+
+    def load(infiles, lmin, lmax, **kwargs):
+        cube = plain(infiles, lmin, lmax, **kwargs)
+        yy, xx = np.mgrid[:NY, :NX]
+        spatial = np.exp(-0.5 * ((yy - 20) ** 2 + (xx - 22) ** 2) / 2.0 ** 2)
+        cube.data += 1.0 * np.exp(-0.5 * ((cube.wave - 5000.0) / 7.0) ** 2)[:, None, None] * spatial
+        return cube
+    monkeypatch.setattr(seg3d, "load_wavelength_range", load)
+    monkeypatch.setattr(seg3d, "_native_wave_range", {"a": (4800.0, 5200.0)}.get)
+    table = seg3d.run_seg3d(["a"], "x", str(tmp_path), spatial_bin=1, pixscale_arcsec=1.0, spatial_fwhm_arcsec=4.0,
+                            continuum_method="median", no_bright_mask=True, min_exposure_snr=0)["table"]
+    found = table[(np.abs(table["wave_A"] - 5000.0) <= 8) & (np.abs(table["ix"] - 22) <= 2)
+                  & (np.abs(table["iy"] - 20) <= 2)]
+    assert len(found) == 1
+
+
+def test_the_window_of_a_wide_template_is_tried(monkeypatch):
+    seen = []
+    real = seg3d._exposure_terms
+
+    def terms(exposure, ra, dec, wave, half_widths_A, *args, **kwargs):
+        seen.append(max(half_widths_A))
+        return real(exposure, ra, dec, wave, half_widths_A, *args, **kwargs)
+    monkeypatch.setattr(seg3d, "_exposure_terms", terms)
+    monkeypatch.setattr(seg3d, "read_exposures", fake_exposures([]))
+    monkeypatch.setattr(seg3d.fits, "getheader", lambda *args: fits.Header())
+    cand = seg3d.Candidate(ix=14, iy=12, iwave=100, wave=4900.0, snr=10.0, npix=5, template_fwhm_pix=60.0, arm=0)
+    seg3d.check_exposures([cand], seg3d.WCS(header()), ["a"], [0.5], vacuum=False, pixscale_arcsec=1.0)
+    assert seen and seen[0] == pytest.approx(15.0)
+

@@ -726,11 +726,28 @@ def dedupe_candidates(cands: list[Candidate], dxy: int = 3, dw: int = 4) -> list
     cands = sorted(cands, key=lambda c: -c.snr)
     kept: list[Candidate] = []
     for c in cands:
-        if any(abs(c.ix - k.ix) <= dxy and abs(c.iy - k.iy) <= dxy and abs(c.iwave - k.iwave) <= dw
+        if any(abs(c.ix - k.ix) <= dxy and abs(c.iy - k.iy) <= dxy
+               and abs(c.iwave - k.iwave) <= max(dw, 0.5 * max(c.template_fwhm_pix, k.template_fwhm_pix))
                for k in kept):
             continue
         kept.append(c)
     return kept
+
+
+# line widths of the search: the instrumental width combined with these velocity widths (FWHM, km/s)
+LINE_VELOCITIES_KMS = (0.0, 200.0, 500.0)
+RESOLVEDNESS_MAX_FWHM_PIX = 8.0      # a broader template cannot be triggered by a single channel
+
+
+def line_template_widths(cube_file: str, wave: np.ndarray) -> tuple[float, ...]:
+    """FWHM in channels of the line templates of one arm: instrumental (R 2500 or 20000) and broadened."""
+    try:
+        mode = str(fits.getheader(cube_file, 0).get("MODE", "")).upper()
+    except OSError:
+        mode = ""
+    centre, step = float(np.median(wave)), abs(float(wave[1] - wave[0]))
+    instrumental = centre / (20000.0 if "HIGH" in mode else 2500.0)
+    return tuple(max(2.0, float(np.hypot(instrumental, centre * v / 299792.458)) / step) for v in LINE_VELOCITIES_KMS)
 
 
 def bank_candidates_from_cubes(snr_cubes, fwhms_pix, wave, threshold) -> list[Candidate]:
@@ -766,6 +783,9 @@ def resolvedness_filter(cands: list[Candidate], residual: np.ndarray,
     nwave = residual.shape[0]
     kept = []
     for c in cands:
+        if c.template_fwhm_pix > RESOLVEDNESS_MAX_FWHM_PIX:
+            kept.append(c)
+            continue
         sigma = c.template_fwhm_pix / FWHM_SIGMA if c.template_fwhm_pix > 0 else 1.0
         expected_ratio = np.exp(-0.5 * (1.0 / sigma) ** 2)
         peak = residual[c.iwave, c.iy, c.ix]
@@ -873,37 +893,63 @@ def read_exposures(cube_file: str) -> list[dict]:
     return exposures
 
 
-def _line_in_exposure(exposure, ra, dec, wave, half_A, radius, sigma, continuum_A=20.0):
-    """(line signal, error) of one exposure from the fibres within radius arcsec, or None without data."""
+# the single exposures are asked about a few positions and line widths around the candidate: the cube position is
+# known to a detection bin and the search has only a few widths
+TRIAL_OFFSETS_ARCSEC = (-1.0, 0.0, 1.0)
+TRIAL_HALF_WIDTHS = (1.5, 4.0, 8.0, 16.0)          # cube channels on each side of the line centre
+
+
+def _exposure_terms(exposure, ra, dec, wave, half_widths_A, radius, sigma, offsets, continuum_A=20.0):
+    """signal and norm (each npositions x nwidths) of a matched filter on the fibres of one exposure, or None
+    without data. signal / sqrt(norm) is the S/N; the terms of several exposures add."""
+    reach = radius + max(offsets) * np.sqrt(2)
     dist = np.hypot((exposure["ra"] - ra) * np.cos(np.radians(dec)), exposure["dec"] - dec) * 3600.0
-    rows = np.flatnonzero(dist < radius)
+    rows = np.flatnonzero(dist < reach)
     chan = np.flatnonzero(np.abs(exposure["wave"] - wave) <= continuum_A)
     if not rows.size or not chan.size:
         return None
-    window = np.abs(exposure["wave"][chan] - wave) <= half_A
+    offset_A = np.abs(exposure["wave"][chan] - wave)
     spec = exposure["data"][np.ix_(rows, chan)].astype(float)
     ivar = exposure["ivar"][np.ix_(rows, chan)].astype(float)
-    around = np.ma.array(spec, mask=(ivar <= 0) | window[None, :])
-    continuum = np.ma.median(around, axis=1).filled(0.0)
-    used = window[None, :] & (ivar > 0)
-    flux = np.where(used, spec - continuum[:, None], 0.0).sum(axis=1)
-    var = np.where(used, 1.0 / np.where(used, ivar, 1.0), 0.0).sum(axis=1)
-    good = var > 0
-    if not good.any():
+    around = np.ma.array(spec, mask=(ivar <= 0) | (offset_A <= max(half_widths_A))[None, :])
+    spec = spec - np.ma.median(around, axis=1).filled(0.0)[:, None]
+    inside = np.array([offset_A <= half for half in half_widths_A])                 # nwidth x nchan
+    used = ivar > 0
+    flux = np.where(used, spec, 0.0) @ inside.T.astype(float)                       # nrow x nwidth
+    var = np.where(used, 1.0 / np.where(used, ivar, 1.0), 0.0) @ inside.T.astype(float)
+    inverse = np.where(var > 0, 1.0 / np.where(var > 0, var, 1.0), 0.0)
+    east = (exposure["ra"][rows] - ra) * np.cos(np.radians(dec)) * 3600.0
+    north = (exposure["dec"][rows] - dec) * 3600.0
+    weights = []
+    for dy in offsets:
+        for dx in offsets:
+            away = np.hypot(east - dx, north - dy)
+            weights.append(np.where(away < radius, np.exp(-0.5 * (away / sigma) ** 2), 0.0))
+    weights = np.array(weights)                                                     # npos x nrow
+    norm = weights ** 2 @ inverse
+    if not norm.any():
         return None
-    weight = np.exp(-0.5 * (dist[rows] / sigma) ** 2)[good]
-    norm = np.sum(weight ** 2 / var[good])
-    return float(np.sum(weight * flux[good] / var[good]) / norm), float(1.0 / np.sqrt(norm))
+    return weights @ (flux * inverse), norm
 
 
-def snr_without_strongest(values) -> float:
-    """S/N of the (signal, error) pairs combined after leaving out the one with the highest S/N; nan below two."""
-    if len(values) < 2:
+def snr_without_strongest(terms) -> float:
+    """From the (signal, norm) terms of the exposures: take the position and width where all exposures together
+    give the highest S/N, and return the S/N there without the exposure that contributes most. nan below two."""
+    if len(terms) < 2:
         return float("nan")
-    strongest = int(np.argmax([f / e for f, e in values]))
-    flux = np.array([f for i, (f, _) in enumerate(values) if i != strongest])
-    weight = np.array([1.0 / e ** 2 for i, (_, e) in enumerate(values) if i != strongest])
-    return float(np.sum(flux * weight) / np.sqrt(np.sum(weight)))
+    signal = np.array([t[0] for t in terms], float)
+    norm = np.array([t[1] for t in terms], float)
+    total_norm = norm.sum(axis=0)
+    together = np.where(total_norm > 0, signal.sum(axis=0) / np.sqrt(np.where(total_norm > 0, total_norm, 1.0)),
+                        -np.inf)
+    best = np.unravel_index(np.argmax(together), together.shape)
+    signal, norm = signal[(slice(None),) + best], norm[(slice(None),) + best]
+    seen = norm > 0
+    if seen.sum() < 2:
+        return float("nan")
+    signal, norm = signal[seen], norm[seen]
+    strongest = int(np.argmax(signal / np.sqrt(norm)))
+    return float((signal.sum() - signal[strongest]) / np.sqrt(norm.sum() - norm[strongest]))
 
 
 def check_exposures(cands: list[Candidate], wcs: WCS, cube_files: list[str], dwave_A: list[float], *,
@@ -929,9 +975,11 @@ def check_exposures(cands: list[Candidate], wcs: WCS, cube_files: list[str], dwa
             wave = c.wave
             if vacuum:                                        # the single exposures are in air wavelengths
                 wave = wave - float(a2v(np.array([wave]))[0] - wave)
-            half_A = max(0.5 * c.template_fwhm_pix, 1.0) * dwave_A[arm]
-            values = [_line_in_exposure(e, ra, dec, wave, half_A, radius, sigma) for e in exposures]
-            c.exposure_snr = snr_without_strongest([v for v in values if v is not None])
+            # a line wider than the fixed windows needs the window of the template that found it
+            half_A = [n * dwave_A[arm] for n in (*TRIAL_HALF_WIDTHS, max(0.5 * c.template_fwhm_pix, 1.5))]
+            terms = [_exposure_terms(e, ra, dec, wave, half_A, radius, sigma, TRIAL_OFFSETS_ARCSEC)
+                     for e in exposures]
+            c.exposure_snr = snr_without_strongest([t for t in terms if t is not None])
             unchecked += not np.isfinite(c.exposure_snr)
     return unchecked
 
@@ -2020,7 +2068,7 @@ def run_seg3d(
     ivar_calib_smooth_A: float = 100.0,
     ivar_cap_factor: float = 3.0,
     spatial_fwhm_arcsec: float = 2.0,
-    spectral_fwhm_pix: tuple[float, ...] = (3.0, 8.0),
+    spectral_fwhm_pix: tuple[float, ...] | None = None,
     pixscale_arcsec: float = 0.5,
     resolvedness_min_frac: float = 0.3,
     max_npix: int = 5000,
@@ -2060,8 +2108,6 @@ def run_seg3d(
     ratios = None if arms_ratio is None else {f: r for f, r in zip(infiles, arms_ratio)}
     print("  arms searched: " + ", ".join(f"{lo:.0f}-{hi:.0f}A" for _, lo, hi in arms))
 
-    spectral_sigmas_pix = [f / FWHM_SIGMA for f in spectral_fwhm_pix]
-    fwhms = [s * FWHM_SIGMA for s in spectral_sigmas_pix]
     scan_thresholds = sorted(set(purity_scan_thresholds or (threshold,) + SCAN_THRESHOLDS))
 
     cands: list[Candidate] = []
@@ -2141,7 +2187,10 @@ def run_seg3d(
         if bmask is not None:
             ivar_use = ivar_use * (~bmask)[None, :, :]
 
-        print("  running matched-filter width bank ...")
+        widths = spectral_fwhm_pix or line_template_widths(arms[arm][0], cube.wave)
+        spectral_sigmas_pix = [f / FWHM_SIGMA for f in widths]
+        fwhms = [s * FWHM_SIGMA for s in spectral_sigmas_pix]
+        print("  running matched-filter width bank: FWHM " + ", ".join(f"{w:.1f}" for w in widths) + " channels")
         vetoes = dict(resolvedness_min_frac=resolvedness_min_frac, max_npix=max_npix,
                       coincidence_min_count=coincidence_min_count, min_npix=min_npix)
         snr_pos = [matched_filter_snr(residual, ivar_use, spatial_sigma_pix, s) for s in spectral_sigmas_pix]

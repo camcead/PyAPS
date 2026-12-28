@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU seg3d: broad and off-centre lines lost, 2026-12-28)
+- The line templates were 3 and 8 channels wide at any resolution. They are now the instrumental width of each arm, alone and combined with 200 and 500 km/s.
+- The check of the single exposures looked at one position and one width. It now takes the best of positions within 1 arcsec and several widths (up to the template that found the line), chosen from all exposures together, before leaving the strongest out. Tests: `tests/test_ifu_seg3d_arms.py`.
+
 ### Changed (IFU seg3d: high resolution stays a candidate list, 2026-12-28)
 - `seg3d_merge` is `False` in the LIFU high-resolution configurations: candidates are listed and none is made into a patch until the search passes its tests at high resolution. Low resolution is unchanged.
 
