@@ -180,7 +180,8 @@ seg2d_radii_factor: '8.0'
 # default/only detection method unless explicitly enabled here.
 seg3d: 'False'
 # seg3d_lmin/lmax: 'None' searches the whole range of every arm, each arm on its own wavelength grid
-# (ranges read from the data). A number clips the search, see doc/aps_ifu_prepare.md.
+# (ranges read from the data). A number clips the search, see doc/aps_ifu_prepare.md. An explicit "None" in the
+# IFU_params JSON wins over a number here.
 seg3d_lmin: 'None'
 seg3d_lmax: 'None'
 seg3d_threshold: '6.0'

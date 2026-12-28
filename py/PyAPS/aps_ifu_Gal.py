@@ -917,15 +917,19 @@ def _run_gal_patch(task, inner, ctx):
         _fe = configs_gal.get("FERRE_EXE")
         _ft = configs_gal.get("FERRE_TEMPLATES")
         if _fe and _ft:
-            from PyAPS.aps_ifu_ferre import run_ferre_for_ifu_gal
-            fe_ok = run_ferre_for_ifu_gal(
-                headname=patch_headname, outpath=outpath,
-                ferre_exe=_fe, ferre_templates=_ft,
-                ferre_grid_ids=_ferre_ids,
-                ferre_grid_prefix=configs_gal["FERRE_GRID_PREFIX"],
-                configs_gal=configs_gal, nthreads=inner,
-                overwrite=ctx["overwrite"], outspec=True, lsf=lsf_values,
-                bin_to_bucket=bin_to_bucket, lsf_by_bucket=lsf_by_bucket)
+            from PyAPS.aps_ifu_ferre import FerreTimeout, run_ferre_for_ifu_gal
+            try:
+                fe_ok = run_ferre_for_ifu_gal(
+                    headname=patch_headname, outpath=outpath,
+                    ferre_exe=_fe, ferre_templates=_ft,
+                    ferre_grid_ids=_ferre_ids,
+                    ferre_grid_prefix=configs_gal["FERRE_GRID_PREFIX"],
+                    configs_gal=configs_gal, nthreads=inner,
+                    overwrite=ctx["overwrite"], outspec=True, lsf=lsf_values,
+                    bin_to_bucket=bin_to_bucket, lsf_by_bucket=lsf_by_bucket)
+            except FerreTimeout as _exc:
+                print("** GAL: FERRE did not finish for id=%d: %s" % (patch_id, _exc))
+                fe_ok, answer["ferre_timeout"] = False, True
             answer["ferre_ok"] = bool(fe_ok)
             if not fe_ok:
                 print("WARNING: FERRE failed for id=%d" % patch_id)
@@ -939,6 +943,8 @@ def _run_gal_patch(task, inner, ctx):
             UAPSID=ctx["UAPSID"], no_spec_ext=ctx["no_spec_ext"])
         if merged == -1:                       # no table or no binned spectra: no file was written
             print("** GAL FAILED  id=%d: the merge wrote no product" % patch_id)
+            answer["fault"] = True
+        elif answer.get("ferre_timeout"):     # the product has RVS but no FERRE: the patch has failed
             answer["fault"] = True
         else:
             answer["outcome"] = "written"

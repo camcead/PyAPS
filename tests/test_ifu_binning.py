@@ -101,6 +101,16 @@ def test_bins_reach_the_target_in_real_signal_to_noise(tmp_path):
         assert table["SNRBIN"][member][0] == pytest.approx(np.sqrt(member.sum()), rel=1e-6)
 
 
+def test_a_patch_below_the_target_is_one_bin(tmp_path):
+    pytest.importorskip("powerbin")
+    bins, table = make_bins(tmp_path, "faint", 100.0)              # all 1600 spaxels give S/N 40
+    assert list(bins) == [1600]
+    assert table["SNRBIN"][0] == pytest.approx(40.0, rel=1e-6)
+    shared, _ = make_bins(tmp_path, "faint2", 30.0, eta_of_n=lambda n: np.full(np.shape(n), 2.0),
+                          n_raw=np.ones(1600, int))                # with shared fibres: S/N 20
+    assert list(shared) == [1600]
+
+
 def test_a_failed_regularisation_keeps_the_accretion_bins():
     calls = []
 

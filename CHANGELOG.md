@@ -9,7 +9,29 @@ All notable changes to PyAPS are documented here. The format follows
 ### Added (IFU seg3d: measured outline for line sources, off by default, 2026-12-28)
 
 - `seg3d_merge_outline`: the patch of a seg3d source takes its size, centre and angle from the source's own
-  continuum-removed narrow-band image instead of the fixed circle. Off by default; not yet measured on data.
+  continuum-removed narrow-band image instead of the fixed circle. Off by default. On development data its sizes and two-visit agreement meet the values set in advance, but the line S/N of
+  point sources in the outline is 3% below that in the circle, against a requirement of no loss: not to be enabled.
+
+### Fixed (IFU seg3d: the whole-arm range of the field settings did not apply, 2026-12-28)
+- The runner read `"seg3d_lmin": "None"` / `"seg3d_lmax": "None"` of the `IFU_params` JSON as not set and took the numbers of the site `script_params.yaml` (3700 and 9390 A on some). An explicit `"None"` now searches the whole arm; a number or a missing key is read as before. Where the YAML clipped, low-resolution candidate lists can change. Tests: `tests/test_ifu_seg3d_range.py`.
+
+### Fixed (IFU: flag 3 of a patch table did not mean "added by seg3d", 2026-12-28; doc/aps_ifu_prepare.md)
+- The extraction flags of `sep` went into the `flag` column, so a target that was merged and truncated also had 3. The column of a seg2d target is now 0; the preparation log lists sep's flags. 3 (seg3d) and 4 (star mask) are unchanged. Tests: `tests/test_ifu_patch_flag.py`.
+
+### Added (IFU: a failed sky subtraction is marked on the products, 2026-12-28; doc/aps_ifu_prepare.md)
+- The sky check only logged a warning and wrote `<head>_skyqc.json`. Its flag is now in the header card `APSSKYQC` (`ok`, `suspect`, `failed`, `unknown`) of the patch tables, the seg3d candidate table and the IFU L2 primary header. No column changes and the stage does not stop. The JSON of an earlier run is removed before the check. Tests: `tests/test_ifu_sky_mark.py`.
+
+### Fixed (IFU: a patch below the target S/N was left unbinned, 2026-12-28)
+- IFU binning: a patch that cannot reach the target S/N as a whole is one bin. PowerBin raised IndexError there, the retries at lower targets did not help, and the stage went on with no binning (every spaxel its own bin).
+
+### Fixed (IFU ExGal: a patch failed at a redshift where pPXF has no window, 2026-12-28; doc/aps_ifu_ExGal.md)
+- When the rest-frame window is too narrow the preparation sets `LMIN_PPXF` / `LMAX_PPXF` (or `LMIN_EMI` / `LMAX_EMI`) to `None` and says the fit is skipped, but the fit was still called and the patch failed with `TypeError: '>' not supported between instances of 'float' and 'NoneType'`. The skip is now applied to pPXF, the emission lines and the line strengths. The patch gets its product with what can be fitted: the lines without stellar kinematics, or only the table and binned spectra. Files of an earlier run for a skipped fit are removed. High resolution reaches this at a lower redshift than low resolution, as it covers less wavelength. The IFU viewer opens a product with an empty `GALAXY_TABLE` / `GALAXY_SPEC`. Patches with a window are unchanged. Tests: `tests/test_ifu_highz_window.py`.
+
+### Fixed (LSF / FWHM cache read while another patch wrote it, 2026-12-28)
+- Patches running side by side built and saved the same cache file in place, so one could read a part of it (`invalid load key, '\x00'`). `aps_lsf.atomic_pickle_dump` writes a temporary file in the same folder and moves it over the cache with `os.replace`; both cache writers use it. A damaged cache is built again, as before. Tests: `tests/test_lsf_cache_atomic.py`.
+
+### Fixed (FERRE: a stage could hang for ever in ferre.x, 2026-12-28)
+- FERRE: a ferre.x run has a time limit (600 s + 60 s per spectrum, or `PYAPS_FERRE_TIMEOUT` seconds) and is stopped there; its outputs are removed. In IFU Gal the patch is then reported failed (its product keeps the RVS results). IFU Gal also leaves out pixels outside the wavelength range of the grids: ferre.x does not finish on such a spectrum (HR with the full arm range instead of the `mod_wlranges` one).
 
 ### Added (IFU: one owner per spaxel between targets, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
 - `--exclusive_spaxels` of `aps_ifu_ExGal` / `aps_ifu_Gal` (runner key `seg2d_exclusive_spaxels`): a spaxel inside the patch-table aperture of another target, and at a smaller normalised elliptical radius there, is left to that target. The whole-field target may share. Tests: `tests/test_ifu_exclusive.py`.

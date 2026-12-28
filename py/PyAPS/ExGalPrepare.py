@@ -1928,39 +1928,56 @@ def define_voronoi_bins(
                 # "'list' object has no attribute 'size'"), so normalize
                 # here rather than assume sn_func's own input type.
                 capacity_spec = lambda idx: sn_func_data(np.asarray(idx)) ** 2
-                pb = _powerbin(powerbin, np.column_stack([x[idx_inside], y[idx_inside]]), capacity_spec,
-                               float(target_snr) ** 2, pixelsize)
-                # without the regularisation a bin number can be left without members: number the used ones 0..n-1
-                used, binNum = np.unique(pb.bin_num, return_inverse=True)
-                # PowerBin's own bin centers are always literal centroids of
-                # their member pixels (see `update_bins` in powerbin.py) --
-                # there's no separate "propagating generator" vs "mass-
-                # weighted centroid" distinction the way classic Voronoi/CVT
-                # has, so the same coordinates fill both roles downstream.
-                xNode, yNode = pb.xybin[used, 0], pb.xybin[used, 1]
-                xBar,  yBar  = xNode, yNode
-                sn, nPixels  = np.sqrt(pb.bin_capacity[used]), pb.npix[used]
-                if eta_of_n is not None:
-                    binNum, merged, limit = merge_small_bins_to_target(
-                        binNum, x[idx_inside], y[idx_inside], lambda i: sn_func_data(np.asarray(i)), float(target_snr))
-                    fraction = limit / float(target_snr)
-                    if merged < 0:
-                        print(f"             Bins below S/N {limit:g} ({fraction:g} x target) kept: merging them would "
-                              f"leave fewer than {SMALL_BIN_MIN_BINS} bins ({-merged} merges not made)")
-                        logging.warning("small bins not merged: %d merges would leave too few bins", -merged)
-                    else:
-                        print(f"             {merged} bin(s) below S/N {limit:g} ({fraction:g} x target) merged into "
-                              f"a neighbouring bin")
-                        logging.info("%d bins below S/N %g merged into a neighbouring bin", merged, limit)
-                    if merged > 0:
-                        used = np.arange(binNum.max() + 1)
-                        nPixels = np.bincount(binNum)
-                        xNode = np.bincount(binNum, weights=x[idx_inside]) / nPixels
-                        yNode = np.bincount(binNum, weights=y[idx_inside]) / nPixels
-                        xBar, yBar, sn = xNode, yNode, nPixels
-                    # the table holds the quadrature-sum S/N; bin_error_correction corrects it per bin
-                    sn = np.array([sn_func(np.flatnonzero(binNum == b), signal=signal[idx_inside],
-                                           noise=noise[idx_inside]) for b in range(len(sn))])
+                try:
+                    pb = _powerbin(powerbin, np.column_stack([x[idx_inside], y[idx_inside]]), capacity_spec,
+                                   float(target_snr) ** 2, pixelsize)
+                except IndexError:
+                    # PowerBin stops like this when all elements together stay below the target: one bin then
+                    whole = float(sn_func_data(np.arange(len(x[idx_inside]))))
+                    if not whole < float(target_snr):
+                        raise
+                    pb = None
+                if pb is None:
+                    print(f"             The whole patch reaches S/N {whole:.1f} of {float(target_snr):g}: one bin")
+                    logging.warning("patch below the target S/N (%.1f): one bin", whole)
+                    nPixels = np.array([len(x[idx_inside])])
+                    binNum = np.zeros(nPixels[0], int)
+                    xNode, yNode = np.array([x[idx_inside].mean()]), np.array([y[idx_inside].mean()])
+                    xBar, yBar = xNode, yNode
+                    # the table holds the quadrature-sum S/N, as below
+                    sn = np.array([sn_func(np.arange(nPixels[0]), signal=signal[idx_inside], noise=noise[idx_inside])])
+                else:
+                    # without the regularisation a bin number can be left without members: number the used ones 0..n-1
+                    used, binNum = np.unique(pb.bin_num, return_inverse=True)
+                    # PowerBin's own bin centers are always literal centroids of
+                    # their member pixels (see `update_bins` in powerbin.py) --
+                    # there's no separate "propagating generator" vs "mass-
+                    # weighted centroid" distinction the way classic Voronoi/CVT
+                    # has, so the same coordinates fill both roles downstream.
+                    xNode, yNode = pb.xybin[used, 0], pb.xybin[used, 1]
+                    xBar,  yBar  = xNode, yNode
+                    sn, nPixels  = np.sqrt(pb.bin_capacity[used]), pb.npix[used]
+                    if eta_of_n is not None:
+                        binNum, merged, limit = merge_small_bins_to_target(
+                            binNum, x[idx_inside], y[idx_inside], lambda i: sn_func_data(np.asarray(i)), float(target_snr))
+                        fraction = limit / float(target_snr)
+                        if merged < 0:
+                            print(f"             Bins below S/N {limit:g} ({fraction:g} x target) kept: merging them would "
+                                  f"leave fewer than {SMALL_BIN_MIN_BINS} bins ({-merged} merges not made)")
+                            logging.warning("small bins not merged: %d merges would leave too few bins", -merged)
+                        else:
+                            print(f"             {merged} bin(s) below S/N {limit:g} ({fraction:g} x target) merged into "
+                                  f"a neighbouring bin")
+                            logging.info("%d bins below S/N %g merged into a neighbouring bin", merged, limit)
+                        if merged > 0:
+                            used = np.arange(binNum.max() + 1)
+                            nPixels = np.bincount(binNum)
+                            xNode = np.bincount(binNum, weights=x[idx_inside]) / nPixels
+                            yNode = np.bincount(binNum, weights=y[idx_inside]) / nPixels
+                            xBar, yBar, sn = xNode, yNode, nPixels
+                        # the table holds the quadrature-sum S/N; bin_error_correction corrects it per bin
+                        sn = np.array([sn_func(np.flatnonzero(binNum == b), signal=signal[idx_inside],
+                                               noise=noise[idx_inside]) for b in range(len(sn))])
 
                 ExGalutil.prettyOutput_Done(
                     f"Defining the Voronoi bins with target_snr = {target_snr}"

@@ -701,7 +701,7 @@ This is the redshift at which the red end of your preferred window shifts beyond
 
 ### Behaviour on window failure
 
-If `ppxf_limits()` returns `(None, None)`, `ifu_ExGal_prepare` sets `configs["SKIP_PPXF"] = True` and prints a warning. The preparation stage still completes successfully — the cube, Voronoi bins, and BINSpectra.fits are all written. The fitting modules check `SKIP_PPXF` / `SKIP_EMI` and skip themselves gracefully.
+If `ppxf_limits()` returns `(None, None)`, `ifu_ExGal_prepare` sets `configs["SKIP_PPXF"] = True` and prints a warning. The preparation stage still completes successfully — the cube, Voronoi bins, and BINSpectra.fits are all written. `ifu_ExGal` then does not call a fit whose flag is set (`SKIP_PPXF`, `SKIP_EMI`, `SKIP_LS`; the line strengths also need the emission line fit) and removes what an earlier run wrote for it. The patch still gets its product: the emission lines are fitted without stellar kinematics when only pPXF is skipped, and with both skipped the product has the patch table and the binned spectra but an empty `GALAXY_TABLE` (`APSQFLAG` says so). The redshift at which this happens depends on the wavelength range: at high resolution it is much lower than at low resolution.
 
 ---
 

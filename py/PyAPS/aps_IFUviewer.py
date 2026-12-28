@@ -57,6 +57,10 @@ _GRAPH_CONFIG = style.GRAPH_CONFIG
 # on a QMainWindow. FITS reading/array logic is otherwise unchanged.
 # --------------------------------------------------------------------------- #
 
+def _column_names(hdu):
+    return list(getattr(getattr(hdu, "columns", None), "names", None) or [])
+
+
 def _load_aps_fits(dirprefix):
     """`_APS.fits` files come in two mutually-exclusive flavours, chosen
     upstream by `aps_L2merge.py`'s dispatcher based on which IFU worker
@@ -86,9 +90,10 @@ def _load_aps_fits(dirprefix):
 
     hdul = fits.open(aps_file)
     extnames = [h.name for h in hdul]
-    have_galaxy_table = "GALAXY_TABLE" in extnames
+    # a patch on which no fit could run (redshift without a window) has these extensions, but without columns
+    have_galaxy_table = "GALAXY_TABLE" in extnames and "BIN_ID" in _column_names(hdul["GALAXY_TABLE"])
     have_binspec = "PATCH_BINSPEC" in extnames
-    have_spec = "GALAXY_SPEC" in extnames
+    have_spec = "GALAXY_SPEC" in extnames and "BIN_ID" in _column_names(hdul["GALAXY_SPEC"])
     have_star_table = "STAR_TABLE" in extnames
     have_star_spec = "STAR_SPEC" in extnames
     aps_gal_spec = hdul["GALAXY_SPEC"].data if have_spec else None

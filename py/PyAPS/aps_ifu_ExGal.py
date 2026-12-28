@@ -1087,6 +1087,36 @@ def ifu_ExGal_prepare(
 #  STAGE 2 — main ExGal function (owns the loop)                              #
 # =========================================================================== #
 
+# What each fit of a patch writes and the merge (or a later fit) reads, and the flag of ifu_ExGal_prepare that says the
+# rest-frame window at this redshift is too narrow for it
+_FITS_OF_A_PATCH = {
+    "PPXF":    ("SKIP_PPXF", ("_ppxf.fits", "_ppxf_spec.fits")),
+    "EMIPPXF": ("SKIP_EMI",  ("_emippxf_BIN.fits", "_emippxf_spec_BIN.fits")),
+    "LS":      ("SKIP_LS",   ("_ls_ADAPTED.fits",)),
+}
+
+
+def _fits_of_patch(configs, requested, outpath, patch_headname):
+    """Which of the requested fits (``{"PPXF": bool, "EMIPPXF": bool, "LS": bool}``) can run on this patch.
+
+    ``ifu_ExGal_prepare`` sets LMIN / LMAX to None and a SKIP flag when the redshift leaves too little rest-frame range;
+    such a fit must not be called. The line strengths also read the output of the emission line fit. Files that an earlier
+    run left for a fit the window rules out are removed, so that neither the merge nor another fit takes them."""
+    skip = {name: bool(configs.get(flag)) for name, (flag, _) in _FITS_OF_A_PATCH.items()}
+    skip["LS"] = skip["LS"] or skip["EMIPPXF"]
+    for name, (_, tails) in _FITS_OF_A_PATCH.items():
+        if not skip[name]:
+            continue
+        if requested[name]:
+            print("INFO: %s: %s is not run, the rest-frame window at this redshift is too narrow" % (patch_headname, name))
+        for tail in tails:
+            path = Path(outpath) / (patch_headname + tail)
+            if path.exists():
+                path.unlink()
+                print("INFO: removed %s of an earlier run" % path.name)
+    return {name: bool(requested[name]) and not skip[name] for name in _FITS_OF_A_PATCH}
+
+
 def ifu_ExGal(
     infiles,
     headname,
@@ -1386,7 +1416,9 @@ def _run_exgal_patch(task, inner, ctx):
         bin_to_bucket      = prep["bin_to_bucket"]
         LSF_Data_by_bucket = prep["LSF_Data_by_bucket"]
 
-        if ctx["PPXF"]:
+        run = _fits_of_patch(configs, {name: ctx[name] for name in _FITS_OF_A_PATCH}, outpath, patch_headname)
+
+        if run["PPXF"]:
             IFUExGalPPXF.runModule_PPXF(
                 inner, configs, cube["velscale"],
                 LSF_Data, LSF_Templates,
@@ -1395,7 +1427,7 @@ def _run_exgal_patch(task, inner, ctx):
                 z, zerr, large_error, debug=False,
                 bin_to_bucket=bin_to_bucket, LSF_Data_by_bucket=LSF_Data_by_bucket)
 
-        if ctx["EMIPPXF"]:
+        if run["EMIPPXF"]:
             IFUExGalEMIPPXF.runModule_EMIPPXF(
                 inner, configs, cube["velscale"],
                 LSF_Data, LSF_Templates,
@@ -1406,7 +1438,7 @@ def _run_exgal_patch(task, inner, ctx):
                 tie_mode=configs.get("EMI_TIE_MODE", "optimised"), save_all_plots=True,
                 bin_to_bucket=bin_to_bucket, LSF_Data_by_bucket=LSF_Data_by_bucket)
 
-        if ctx["LS"]:
+        if run["LS"]:
             IFUExGalLS.runModule_LINESTRENGTH(
                 configs["LS_MODE"], configs["LS_RES"],
                 inner, configs, cube["velscale"],

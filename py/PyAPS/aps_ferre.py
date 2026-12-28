@@ -10,6 +10,7 @@ import sys
 import glob
 import re
 import subprocess
+import threading
 import time
 from astropy.io import fits
 from astropy.table import Table, Column
@@ -1042,6 +1043,28 @@ def ferrerun(path=None, ferre=None):
 
 #################################################################################################
 
+FERRE_TIMEOUT_CODE = -9999        # return code of a ferre.x that was stopped at its time limit
+FERRE_TIME_BASE = 600.0           # seconds for one ferre.x run ...
+FERRE_TIME_PER_SPECTRUM = 60.0    # ... and for each spectrum in it (a normal one takes 10-30 s)
+
+
+def ferre_time_limit(nmlfile):
+    """seconds one ferre.x run may take: PYAPS_FERRE_TIMEOUT, or from the number of spectra in its input"""
+    fixed = os.environ.get('PYAPS_FERRE_TIMEOUT')
+    if fixed:
+        return float(fixed)
+    spectra = 1
+    try:
+        with open(nmlfile) as control:
+            found = re.search(r"^\s*PFILE\s*=\s*'([^']+)'", control.read(), re.M)
+        path = found.group(1)
+        with open(os.path.join(os.path.dirname(nmlfile), path)) as inputs:
+            spectra = max(1, sum(1 for line in inputs if line.strip()))
+    except (OSError, AttributeError):
+        pass
+    return FERRE_TIME_BASE + FERRE_TIME_PER_SPECTRUM * spectra
+
+
 def ferre_exe_worker(cmdstr):
     """
     Execute FERRE with proper error handling and output capture.
@@ -1101,14 +1124,34 @@ def ferre_exe_worker(cmdstr):
             cwd=work_dir
         )
 
-        # Capture stdout in real-time
-        for stdout_line in iter(popen.stdout.readline, ""):
-            print(stdout_line, end='')
-            stdout_lines.append(stdout_line)
+        # ferre.x can loop for ever on an input it cannot handle: stop it at a time limit
+        limit, stopped = ferre_time_limit(nmlfile), []
+        watchdog = threading.Timer(limit, lambda: (stopped.append(True), popen.kill()))
+        watchdog.start()
+        try:
+            # Capture stdout in real-time
+            for stdout_line in iter(popen.stdout.readline, ""):
+                print(stdout_line, end='')
+                stdout_lines.append(stdout_line)
 
-        # Wait for process to complete
-        popen.stdout.close()
-        return_code = popen.wait()
+            # Wait for process to complete
+            popen.stdout.close()
+            return_code = popen.wait()
+        finally:
+            watchdog.cancel()
+
+        if stopped:
+            # its output files are empty or incomplete: they must not pass for a result
+            m = re.match(r'^(?P<pixel>.+)\.nml(?P<grid>\d+)$', nml_filename) or \
+                re.match(r'^(?P<pixel>.+)\.nml_(?P<grid>.+)$', nml_filename)
+            if m:
+                for kind in ('opf', 'mdl', 'nrd'):
+                    for name in (f"{m.group('pixel')}.{kind}{m.group('grid')}", f"{m.group('pixel')}.{kind}_{m.group('grid')}"):
+                        if os.path.exists(os.path.join(work_dir, name)):
+                            os.remove(os.path.join(work_dir, name))
+            error_msg = f"FERRE stopped after {limit:.0f} s for {nml_filename}"
+            print(f"\nERROR: {error_msg}")
+            return (False, FERRE_TIMEOUT_CODE, error_msg)
 
         # Capture any stderr
         stderr = popen.stderr.read()

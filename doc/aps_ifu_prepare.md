@@ -435,7 +435,12 @@ The limits come from the sky fibres of 2026 observations: low-resolution exposur
 1 in most cases and above 3 when something is wrong; a blank field has many negative object fibres with a small
 spread, so that fraction is not used alone. Over 2026: of 266 low-resolution observations 13 have a failed
 exposure and 5 are suspect; of 59 high-resolution ones none fails and 19 are suspect. The result is a flag only: a `SKYQC` line, a warning, and
-`<head>_skyqc.json`. Nothing is removed or changed.
+`<head>_skyqc.json`. Nothing is removed or changed, and the stage does not stop.
+
+The flag travels with the products in the header card `APSSKYQC` (`ok`, `suspect`, `failed`, `unknown`): in the
+table header of `<head>_targets.fits`, `<head>_targets_mod.fits` and `<head>_seg3d_candidates.fits`, and in the
+primary header of the IFU L2 files (`aps_L2merge`, which reads `<head>_skyqc.json` in the output folder). No card
+means the check did not run.
 
 ### Optional: 3D Matched-Filter Emission-Line Detection (seg3d)
 
@@ -515,7 +520,7 @@ python aps_ifu_prepare.py \
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `--seg3d` | bool | `False` | Enable the 3D matched-filter detection pass. |
-| `--seg3d_lmin`, `--seg3d_lmax` | float or `None` | `None`, `None` | Clip of the searched range in Angstrom. `None`: the whole range of every arm. Each arm is loaded and searched on its own wavelength grid, so the gap between the arms of a high-resolution setting is never filled, and every arm is searched (for example 3985-4680 A with its red arm). A line seen by both low-resolution arms in their overlap is one candidate. High-resolution results are a candidate list only: the purity of the automatic merge is not established there. |
+| `--seg3d_lmin`, `--seg3d_lmax` | float or `None` | `None`, `None` | Clip of the searched range in Angstrom. `None`: the whole range of every arm. Each arm is loaded and searched on its own wavelength grid, so the gap between the arms of a high-resolution setting is never filled, and every arm is searched (for example 3985-4680 A with its red arm). A line seen by both low-resolution arms in their overlap is one candidate. High-resolution results are a candidate list only: the purity of the automatic merge is not established there. In the runner an explicit `"None"` in the `IFU_params` JSON (as in the shipped LIFU and mIFU files) means this too: a number in `script_params.yaml` then does not apply. The YAML value is used when the JSON has no such key. |
 | `--seg3d_threshold` | float | `6.0` | Matched-filter SNR threshold for the primary candidate list. |
 | `--seg3d_spatial_bin` | int | `4` | Spatial rebinning factor before detection (`4` with native 0.5" pixels ≈ 2" bins). A bin with at least a quarter of its spaxels valid is scaled to the full area. A position is searched when at least half of the search template has data (there is no separate veto at the field edge); a cube with no such position fails the step. The filtered values are divided by their scatter measured on spaxels without sources. Mainly a speed lever (~16x fewer spaxels at the default, ~10x faster end to end) but also reduces the effect of correlated noise on an oversampled/drizzled cube. |
 | `--seg3d_sky_mask_min_A` | float | `None` | Mask everything redward of this wavelength (OH airglow forest) — relevant whenever `seg3d_lmax` reaches into the red arm, which the LOWRES **default now does** (unlike the previous BLUE-only default). **Not yet wired into any `IFU_params` JSON or `script_params_*.yaml`** (unlike every other `seg3d_*` parameter — see [Per-survey configuration via JSON](#per-survey-configuration-via-json)), and no empirical OH-forest cutoff has been measured for this pipeline the way `k_global`/`k_wave` are for the ivar calibration; `None` (no masking) is applied by default even though the default window now spans well into the red arm's airglow-affected region. Treat this as an open follow-up, not a validated default — pass an explicit value (e.g. `7500`) for any LOWRES field where red-arm OH residuals are a concern until it is measured and wired through like the other parameters. |
@@ -682,11 +687,12 @@ existing target (avoids duplicating a source `seg2d` already found).
 **Provenance and safety:**
 - Merged rows use `type='T'` (indistinguishable from a normal target to
   every downstream consumer) but are marked with **`flag=3.0`** — the
-  `flag` column is otherwise always `0.0` and unused anywhere in the
-  current pipeline (confirmed by direct code inspection of every live
-  consumer before repurposing it), so a merged target can always be
-  identified later with `patch_table['flag'] == 3.0`, e.g. to bulk-remove
-  them if a field turns out to be too contaminated.
+  `flag` column holds provenance only: `3.0` a target added by seg3d,
+  `4.0` a star mask (`type='M'`, [aps_ifu_gaia.md](aps_ifu_gaia.md)), else
+  `0.0`. The extraction flags of `sep` (1 merged, 2 truncated, together 3)
+  are not written to the table; the preparation log lists them. So a merged
+  target can always be identified later with `patch_table['flag'] == 3.0`,
+  e.g. to bulk-remove them if a field turns out to be too contaminated.
 - Merged targets get a fixed 2″-radius circular aperture centred on the
   candidate position.
 - Even a purity-calibrated threshold is a *field-level* statistic, not a
@@ -807,6 +813,10 @@ candidate's own narrow-band image (`aps_ifu_seg3d.add_outlines`); no redshift, v
 
 The candidate table then has `outline_RA`, `outline_DEC`, `outline_A`, `outline_B` (arcsec), `outline_angle` and
 `outline_measured`. The patch table keeps its columns.
+
+Keep it off. On development data (low resolution) sizes of injected sources and the agreement between two visits meet
+the values set in advance, but the line S/N of a point source in the outline is 3% below that in the circle, against a
+requirement of no loss.
 
 #### Extreme-S/N path (`seg3d_merge_extreme_safety_margin`)
 

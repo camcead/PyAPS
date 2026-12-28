@@ -13,7 +13,7 @@ from astropy.io import fits
 from astropy.table import Table, hstack,join
 import PyAPS
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class, l1_fileinfo, stack_level
-from PyAPS import aps_constants
+from PyAPS import aps_constants, aps_ifu_skyqc
 from functools import reduce
 from datetime import datetime
 import math
@@ -614,7 +614,8 @@ def ifuExGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix=
     super_product = True if stacking_level ==4 else False
 
     hdulist = fits.HDUList()
-    hdu0= generate_PrimaryHDU(infiles, IFU_MODE=True,wlranges = wlranges, patch_id=patch_id, patch_area=patch_area, UAPSID=UAPSID, patch_zwarn=zwarn)
+    hdu0= generate_PrimaryHDU(infiles, IFU_MODE=True,wlranges = wlranges, patch_id=patch_id, patch_area=patch_area, UAPSID=UAPSID, patch_zwarn=zwarn,
+                              sky_flag=aps_ifu_skyqc.read_flag(outpath, headname))
 
     hdulist.append(hdu0)
 
@@ -693,7 +694,8 @@ def ifuGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '
 
 
     hdulist = fits.HDUList()
-    hdu0= generate_PrimaryHDU(infiles, IFU_MODE=True, wlranges = wlranges, patch_id=patch_id, patch_area=patch_area, UAPSID=UAPSID, patch_zwarn=zwarn)
+    hdu0= generate_PrimaryHDU(infiles, IFU_MODE=True, wlranges = wlranges, patch_id=patch_id, patch_area=patch_area, UAPSID=UAPSID, patch_zwarn=zwarn,
+                              sky_flag=aps_ifu_skyqc.read_flag(outpath, headname))
 
     hdulist.append(hdu0)
 
@@ -753,7 +755,7 @@ def get_header_value(header, keyword):
 
 
 def generate_PrimaryHDU(infiles, IFU_MODE=False, wlranges=None, patch_id=None, patch_area=None, UAPSID=None,
-                        patch_zwarn=None):
+                        patch_zwarn=None, sky_flag=None):
     '''
     Generate primary header for the final APS product, contains CPS and APS params
     '''
@@ -873,6 +875,10 @@ def generate_PrimaryHDU(infiles, IFU_MODE=False, wlranges=None, patch_id=None, p
     if patch_zwarn is not None:
         flag = int(patch_zwarn) if np.isfinite(patch_zwarn) else -1
         prmHDR['APSZWARN'] = (flag, 'ZWARN of the patch redshift (-1 unknown)')
+
+    # sky subtraction flag of the field (IFU), see aps_ifu_skyqc
+    if sky_flag is not None:
+        prmHDR[aps_ifu_skyqc.CARD] = (sky_flag, aps_ifu_skyqc.CARD_COMMENT)
 
     # also add APS related header keywords
 
