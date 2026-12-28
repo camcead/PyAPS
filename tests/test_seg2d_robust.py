@@ -142,3 +142,16 @@ def test_pipeline_wiring_is_in_place():
         assert "PatchTally" in src and "tally.finish()" in src and "tally.written()" in src
     seg = (ROOT / "py/PyAPS/aps_ifu_seg3d.py").read_text()
     assert seg.count("sep.Background(") <= 3, "sep.Background only inside robust_background"
+
+
+def test_the_minimum_area_is_never_below_the_floor_given():
+    """On a smooth noise image the measured 'PSF' is a noise peak of a few pixels (issues.md 46)."""
+    from scipy import ndimage
+    image = ndimage.gaussian_filter(np.random.default_rng(5).normal(size=(180, 160)), 1.2) + 10.0
+    free = sg.estimate_seg2d_params(image, verbose=False)
+    floored = sg.estimate_seg2d_params(image, verbose=False, min_area_px=21.2)
+    assert free["minarea"] < 21 and floored["minarea"] == 21
+    d, mask = sg.prepare_white(image)
+    bkg, rms, _ = sg.robust_background(d, mask)
+    found = [len(sep.extract(d - bkg, 2.5, minarea=e["minarea"], err=rms, mask=mask)) for e in (free, floored)]
+    assert found[1] < found[0] and found[1] <= 1
