@@ -6,6 +6,11 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (Redrock: warning on swapped answers, off by default, 2026-12-28; doc/aps_rr.md)
+
+- `--rr_swap_warning` (`APS_RR_SWAP_WARNING=1`; IFU patch redshifts: `--class_swap_warning`): an answer replaced by the
+  archetype fallback (ZWARN bit 19) also gets bit 12, so that it counts as doubtful. Redshift and class do not change.
+
 ### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 
 - `--patch_map` (IFU setting `patch_map`): the preparation step writes `<head>_patchmap.fits` with the spaxels of

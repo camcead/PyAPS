@@ -261,6 +261,12 @@ _original_calc_zchi2_batch = _rr_zscan.calc_zchi2_batch
 import os as _os
 _RR_SOLVER = _os.environ.get('APS_RR_SOLVER', 'perarm').lower()
 
+# Warning on swapped answers: when the archetype fallback replaces rank 0 (bit 19),
+# also set bit 12, which lies in the doubtful mask (bits 0-15 and 20). z is not
+# changed. Set by rrweave_worker(rr_swap_warning=...) / --rr_swap_warning /
+# APS_RR_SWAP_WARNING. Off by default.
+_RR_SWAP_WARNING = _os.environ.get('APS_RR_SWAP_WARNING', '').lower() in ('1', 'true', 'yes')
+
 # Optional diagnostics sink for tests / audits (single process only).
 # When set to a list, each multi-arm call appends a dict with the reported
 # chi2 array, the chi2 re-evaluated from the RETURNED (mean) coefficients, and
@@ -1318,6 +1324,7 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
     APS_ZWARN_TARGETING_OVERRIDE = 16777216   # bit 24
     APS_ZWARN_ARCHETYPE_Z_IMPROVED = 33554432 # bit 25
     APS_ZWARN_MINFIT_RELAXED = 67108864       # bit 26
+    APS_ZWARN_SWAPPED_DOUBTFUL = 4096          # bit 12, only with _RR_SWAP_WARNING
 
     aps_ids = np.unique(zfitall['APS_ID'])
 
@@ -1668,6 +1675,7 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
                 # re-add APS bits that were set before the swap
                 aps_bits_to_restore = (
                     APS_ZWARN_SWAP_APPLIED |
+                    (APS_ZWARN_SWAPPED_DOUBTFUL if _RR_SWAP_WARNING else 0) |
                     (APS_ZWARN_CLASS_MISMATCH if class_mismatch else 0) |
                     (APS_ZWARN_RATIO          if ratio_trigger   else 0) |
                     (APS_ZWARN_Z_SHIFT        if z_shift_trigger else 0) |
@@ -2541,14 +2549,17 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     comm_rank=0, comm_size=1, nminima=3, archetypes=None, cache_Rcsr= False, priors=None, chi2_scan=None, figdir=None,
     debug=False, return_outputs=False, collapse = False, collapse_fname=None, match_table=None, gpu=False, max_gpuprocs = None, catdir=None, caldir=None, configdir=None, prior_sigma=0.01, n_nearest=3,skysub_mask_residuals=True,
     spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
-    star_z_prior_sigma=None, rr_solver=None, raise_errors=False):
+    star_z_prior_sigma=None, rr_solver=None, raise_errors=False,
+    rr_swap_warning=None):
 
     """
     Function description:
 
     """
 
-    global _RR_SOLVER
+    global _RR_SOLVER, _RR_SWAP_WARNING
+    if rr_swap_warning is not None:
+        _RR_SWAP_WARNING = bool(rr_swap_warning)
     if rr_solver is not None:
         _RR_SOLVER = str(rr_solver).lower()
     print("  [APS] multi-arm Redrock chi2 solver: %s" % _RR_SOLVER)
@@ -3338,6 +3349,9 @@ def rrweave(options=None, comm=None):
                                           "independent coefficients, chi2 summed (default); "
                                           "'joint' = upstream Redrock shared-coefficient solve. "
                                           "Default: $APS_RR_SOLVER or 'perarm'.")),
+            (("--rr_swap_warning",), dict(type=str2bool, default=None, required=False,
+                                     help="mark answers swapped by the archetype fallback with ZWARN bit 12 "
+                                          "(doubtful). No redshift changes. Default: $APS_RR_SWAP_WARNING or off.")),
         ],
     )
 
@@ -3476,7 +3490,7 @@ def rrweave(options=None, comm=None):
         priors=args.priors, chi2_scan=args.chi2_scan, figdir=figdir, debug=args.debug, return_outputs=False, collapse=False,
         collapse_fname=None, match_table=None,gpu=args.gpu, max_gpuprocs = args.max_gpuprocs, catdir=args.catdir, caldir=args.caldir, configdir=args.configdir, skysub_mask_residuals=args.skysub_mask_residuals,
         extinction_corr=args.extinction_corr, extinction_ebv_scale=args.extinction_ebv_scale, extinction_mapdir=args.extinction_mapdir,
-        star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver)
+        star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_swap_warning=args.rr_swap_warning)
 
     ## Please note, if you set return_outputs=True, then the rrweave_worker function will return
     ## scandata, zbest, zspec, zfitall

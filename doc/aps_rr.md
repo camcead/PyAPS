@@ -481,6 +481,11 @@ tier-2 BAD_MINFIT relaxation, `APS_MINFIT_RELAXED` bit 26 below, tests
 `redrock_zwarn & ~1024`, i.e. bit 10.) Bits 12-15 are reserved for future
 Redrock use and are never set by APS.
 
+**Exception, off by default:** with `--rr_swap_warning` (`APS_RR_SWAP_WARNING=1`, IFU patch redshifts:
+`--class_swap_warning`) APS sets bit 12 on an answer that the archetype fallback swapped (bit 19), so that it counts
+as doubtful with the other bits 0-15. Redshift and class do not change. Redrock 0.22 does not define bit 12; check
+this on a Redrock upgrade.
+
 ### APS extended bits (16-23)
 
 | Bit | Value | Name | Description |

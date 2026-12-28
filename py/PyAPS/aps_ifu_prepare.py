@@ -1490,7 +1490,7 @@ def _patch_redshift(*args, **kwargs):
 
 def ifu_class(infiles, headname, patch_file, class_templates, class_templates_ARC=None,\
     aps_ids=None, mask_aps_ids=None ,z_rad=1.5, wlranges= None,figdir= None, ncpus=2, arms_ratio=None,join_arms=False, class_ntop=1, catdir=None, caldir=None, IFU_config_dir=None,targclass=None,targsrvy=None,
-    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None ):
+    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None, swap_warning=False ):
     """
     patch_errors : list, optional
         Gets one entry per patch without a redshift (see aps_ifu_patch_status).
@@ -1618,7 +1618,7 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
                 area=area, mask_areas=None, wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
                 arms_ratio=arms_ratio, join_arms=join_arms, figdir=figdir, return_outputs=True, collapse=True, collapse_fname = collapse_fname, ncpus=ncpus ,nminima=3,
                 gpu=False, max_gpuprocs = None, catdir=catdir, caldir=caldir, configdir=IFU_config_dir, archetypes=class_templates_ARC,targclass=targclass,targsrvy=targsrvy,
-                spaxel_weighted_lsf=spaxel_weighted_lsf)
+                spaxel_weighted_lsf=spaxel_weighted_lsf, rr_swap_warning=swap_warning or None)
 
             if status is not None:
                 aps_ifu_patch_status.mark_failed(trgs, status, error, patch_errors)
@@ -1850,6 +1850,8 @@ def ifu_worker_prepare(
     class_templates_ARC=None,
     class_ntop=3,
     class_z_rad=1.5,
+    # on: patch redshifts swapped by the APS fallback also carry ZWARN bit 12 (doubtful); no z change
+    class_swap_warning=False,
     # --- spectral flags (needed for classification) ---
     wlranges=None,
     aps_ids=None,
@@ -2203,7 +2205,7 @@ def ifu_worker_prepare(
             catdir=catdir, caldir=caldir,
             IFU_config_dir=IFU_config_dir,targclass=targclass,targsrvy=targsrvy,
             patch_errors=patch_errors,
-            field_rules=field_rules
+            field_rules=field_rules, swap_warning=class_swap_warning
         )
 
     # ------------------------------------------------------------------
@@ -2456,6 +2458,7 @@ def ifu_runner(options=None):
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
             (("--class_ntop",), dict(type=int, default=1)),
             (("--class_z_rad",), dict(type=float, default=1.5)),
+            (("--class_swap_warning",), dict(type=str2bool, default=False)),
             (("--IFU_config_dir",), dict(type=none_or_str, default=None)),
             (("--mp_prep",), dict(type=int, default=1)),
             (("--user_patch",), dict(type=str2bool, default=False)),
@@ -2574,6 +2577,7 @@ def ifu_runner(options=None):
         class_templates_ARC=args.class_templates_ARC,
         class_ntop=args.class_ntop,
         class_z_rad=args.class_z_rad,
+        class_swap_warning=args.class_swap_warning,
         wlranges=wlranges,
         aps_ids=aps_ids,
         mask_aps_ids=mask_aps_ids,
