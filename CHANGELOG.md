@@ -15,6 +15,14 @@ All notable changes to PyAPS are documented here. The format follows
 ### Added (IFU seg3d: exposure score of every line candidate, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `--seg3d_verify` (runner key `seg3d_verify`): every candidate and every sign-flipped detection is fitted on the fibre spectra of the single exposures (a source on the sky against one exposure alone); the score and its reason are written to the candidate table. No candidate is removed and no patch is made. Without the setting nothing changes. Module `aps_ifu_seg3d_verify.py`; tests: `tests/test_ifu_seg3d_verify.py`.
 
+### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+
+- `--patch_map` (IFU setting `patch_map`): the preparation step writes `<head>_patchmap.fits` with the spaxels of
+  every patch and names it in the `PATCHMAP` card of the patch tables. The ExGal and Gal stages take the spaxels from
+  it instead of the ellipse. The columns of the patch table do not change, and with the areas of today the selected
+  spaxels are those of the ellipses. The classification step is unchanged (it uses its own small circle). This is the
+  way an area of another shape can reach the later stages.
+
 ### Changed (IFU seg3d: low resolution lists candidates and makes no patches, 2026-12-28; doc/aps_ifu_prepare.md)
 - `seg3d_merge` is now "False" in the LIFU low-resolution settings (LR11, LR21, LR41), as it already was for high resolution and mIFU. A cautious choice: how reliable the line-only patches at low resolution are is still being measured. The candidate table is unchanged. A real source seen only in lines gets no patch until this is solved; `seg3d_merge: "True"` turns it on.
 

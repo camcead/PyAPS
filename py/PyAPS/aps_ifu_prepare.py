@@ -42,7 +42,7 @@ from reproject import reproject_interp
 from scipy.interpolate import interp1d
 
 import PyAPS
-from PyAPS import aps_constants, aps_ifu_patch_status, aps_ifu_skyqc
+from PyAPS import aps_constants, aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_skyqc
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
@@ -1461,6 +1461,19 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     return targets_fits
 
 
+def _patch_map(wanted, infiles, outpath, headname, patch_file, mod_patch_file):
+    """Write the patch map of the tables just written (``--patch_map``), or remove that of an earlier run. A map that
+    cannot be written is reported and removed: the stages then use the ellipses of the table."""
+    if wanted:
+        try:
+            aps_ifu_patchmap.write_for_tables(infiles[0], outpath, headname, mod_patch_file, [patch_file])
+            return
+        except Exception as err:
+            print("WARNING: patch map not written: %s: %s" % (type(err).__name__, err))
+            traceback.print_exc()
+    aps_ifu_patchmap.clear(outpath, headname, [patch_file, mod_patch_file])
+
+
 def _patch_redshift(*args, **kwargs):
     """(outputs of rrweave_worker, None, None), or ((None,) * 4, status, exception) for a patch that fails."""
     try:
@@ -1832,6 +1845,9 @@ def ifu_worker_prepare(
     seg3d_merge_outline=False,
     seg3d_verify=False,
     seg3d_verify_alpha=0.05,
+    # off: the ExGal and Gal stages take the ellipses of the patch table; on: the spaxels of every patch are also
+    # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
+    patch_map=False,
     class_patch=False,
     class_templates=None,
     class_templates_ARC=None,
@@ -2312,6 +2328,8 @@ def ifu_worker_prepare(
         mod = Path(patch_file).with_name(Path(patch_file).stem + "_mod" + Path(patch_file).suffix)
         aps_ifu_skyqc.mark_tables(outpath, headname, [patch_file, mod,
                                                       Path(outpath) / f"{headname}_seg3d_candidates.fits"])
+        if preparation_mode:
+            _patch_map(patch_map, infiles, outpath, headname, patch_file, mod)
 
     n_usable = aps_ifu_patch_status.count_usable(wp_table)
     if patch_errors:
@@ -2450,6 +2468,7 @@ def ifu_runner(options=None):
                      "candidate table (no patches)")),
             (("--seg3d_verify_alpha",), dict(type=float, default=0.05,
                 help="largest expected false fraction among the confirmed lines of --seg3d_verify")),
+            (("--patch_map",), dict(type=str2bool, default=False)),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
@@ -2569,6 +2588,7 @@ def ifu_runner(options=None):
         seg3d_merge_outline=args.seg3d_merge_outline,
         seg3d_verify=args.seg3d_verify,
         seg3d_verify_alpha=args.seg3d_verify_alpha,
+        patch_map=args.patch_map,
         class_patch=args.class_patch,
         class_templates=args.class_templates,
         class_templates_ARC=args.class_templates_ARC,

@@ -1554,6 +1554,23 @@ python aps_ifu_exgal_diag.py \
 Figures are saved to `figs_ExGal_diag/` with the scanned parameter value in
 the filename for side-by-side comparison.
 
+### Patch map (`patch_map`, off by default)
+
+With `patch_map: "True"` in the IFU settings (`--patch_map True`) the preparation step also writes
+`<headname>_patchmap.fits`, on the grid of the cube, and names it in the `PATCHMAP` card of the patch tables. The
+columns of the tables do not change.
+
+| Extension | Content |
+|---|---|
+| `OWNER` | image: the id of the one target that owns a spaxel, 0 for none (where apertures overlap, the smallest elliptical radius) |
+| `REGIONS` | one row per aperture: `ID`, `TYPE`, `RA`, `DEC`, `A`, `B` (arcsec), `ANGLE`, `NSPAX`, `SPAXELS` (0-based flat indices `y * nx + x`); apertures may overlap |
+
+ExGal and Gal take the spaxels of a patch from the map when it holds the aperture they are about to use (the
+ellipse of the row, the ellipse times the ExGal factor, or the Gal default of half size). Otherwise they use the
+ellipse: a row edited by hand, another `gal_aperture_factor`, a table without the card. Mask rows are cut with their
+ellipses as before. Classification is not changed: it extracts a small circle of its own at the patch position. The
+header of a patch product records the ellipse of the patch.
+
 ---
 
 ## 14. Output Files
