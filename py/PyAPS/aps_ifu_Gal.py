@@ -38,7 +38,7 @@ from PyAPS.aps_ifu_utils import (
     test_patch_table,
 )
 from PyAPS.aps_L2merge import ifuGalL2merge
-from PyAPS import aps_ifu_patch_status
+from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap
 from PyAPS.aps_utils import APSOB, fix_non_unicode_string, gen_targlist
 from PyAPS import ExGalPrepare as ExGalPrepare
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
@@ -116,6 +116,7 @@ def ifu_Gal_prepare(
     infiles, headname, IFU_params, outpath,
     wlranges=None, aps_ids=None, targsrvy=None, targclass=None,
     mask_aps_ids=None, area=None, mask_areas=None, exclusive=None,
+    region=None,
     sens_corr=True, mask_gaps=True, safe_mask_gaps=True,
     vacuum=False, tellurics=False, fill_gap=False,
     arms_ratio=None, join_arms=True,
@@ -189,6 +190,8 @@ def ifu_Gal_prepare(
     # ------------------------------------------------------------------
     # Build target list and APSOB
     # ------------------------------------------------------------------
+    # the spaxels of the patch from the patch map, when the preparation step wrote one, instead of the ellipse
+    aps_ids, area = aps_ifu_patchmap.select(region, aps_ids, area)
     aps_ids_in_class, _, _, _, _ = gen_targlist(
         infiles[0], "IFU",
         aps_ids=aps_ids, targsrvy=targsrvy, targclass=targclass,
@@ -706,6 +709,7 @@ def ifu_Gal(
     enhanced_rad_factor = resolve_gal_aperture_factor(
         gal_aperture_factor, patch_array_mode)
     print(f"INFO: Gal aperture factor = {enhanced_rad_factor}")
+    patch_map = aps_ifu_patchmap.PatchRegions(None if patch_array_mode else patch_file)
     proper_targets      = len(wp_table)
     from PyAPS.aps_ifu_patch_report import PatchTally
     from PyAPS import aps_ifu_patch_pool as pool
@@ -764,9 +768,14 @@ def ifu_Gal(
 
         exclusive = exclusive_apertures(wp_table, trgs) if exclusive_spaxels and not patch_array_mode else None
 
+        region = patch_map.aps_ids(patch_area)
+        if patch_map.path is not None:
+            print("** GAL: id=%d  spaxels from the %s" % (trgs["id"], "patch map" if region is not None
+                                                          else "ellipse (not in the patch map)"))
+
         tasks.append({
             "id": int(trgs["id"]), "z": z, "zerr": zerr, "zwarn": zwarn, "class_value": class_value,
-            "patch_area": patch_area,
+            "patch_area": patch_area, "region": region,
             "exclusive": exclusive,
             "cost": pool.estimate_bins(patch_area[2], patch_area[3]),
         })
@@ -833,6 +842,7 @@ def _run_gal_patch(task, inner, ctx):
             mask_aps_ids=ctx["mask_aps_ids"],
             area=patch_area, mask_areas=None,
             exclusive=task.get("exclusive"),
+            region=task.get("region"),
             sens_corr=ctx["sens_corr"], mask_gaps=ctx["mask_gaps"],
             safe_mask_gaps=ctx["safe_mask_gaps"], vacuum=ctx["vacuum"],
             tellurics=ctx["tellurics"], fill_gap=ctx["fill_gap"],
