@@ -42,11 +42,12 @@ from reproject import reproject_interp
 from scipy.interpolate import interp1d
 
 import PyAPS
-from PyAPS import aps_constants, aps_ifu_skyqc
+from PyAPS import aps_constants, aps_ifu_patch_status, aps_ifu_skyqc
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
 from PyAPS.aps_utils import (
+    NoSpectraError,
     APSOB,
     apply_redshift_to_fwhm_corrected,
     aps_ids_class,
@@ -319,6 +320,8 @@ def update_patch_table(patch_table, class_lists=[ ['GALAXY','QSO'], ['STAR','WD'
         Note: You can use the  class_lists=[ ['GALAXY'],['QSO'], ['STAR','WD'] ] to seperate QSO and GALAXIES
     """
 
+    from PyAPS.aps_ifu_utils import decode_class     # aps_ifu_utils imports this module
+
     index_in_class_patch_dict= dict()
     for i_cl, cl in enumerate(class_lists):
         index_in_class_patch_dict[i_cl] = index_in_class_patch(patch_table, cl, ids=None, ncchar=2)
@@ -339,6 +342,7 @@ def update_patch_table(patch_table, class_lists=[ ['GALAXY','QSO'], ['STAR','WD'
             print(f"DEBUG: Processing the row={i_pte} id={pte['id']} of the original patch table")
         # now for each row in original patch table, we loop over each group of classes in class_lists
         # and generate a new row for each claas-item for each row in original patch_table
+        kept = False
         for index_in_classX_key, index_in_classX_value in index_in_class_patch_dict.items():
             if debug:
                 print(f"DEBUG: Processing all classtypes={class_lists[int(index_in_classX_key)]}")
@@ -359,6 +363,19 @@ def update_patch_table(patch_table, class_lists=[ ['GALAXY','QSO'], ['STAR','WD'
                 new_id +=1
 
                 new_patch_list.append(new_row)
+                kept = True
+        # no class of any group (a failed patch, see aps_ifu_patch_status): one row, so that it stays visible
+        if not kept:
+            new_row = dict(id=new_id)
+            for fix_colname in ['RA_icrs', 'DEC_icrs', 'A_world', 'B_world', 'angle', 'flag', 'type']:
+                new_row[fix_colname] = pte[fix_colname]
+            for arr_colname in ['Z', 'ZERR', 'ZWARN']:
+                new_row[arr_colname] = np.atleast_1d(pte[arr_colname])[0]
+            new_row['CLASS'] = decode_class(np.atleast_1d(pte['CLASS'])[0])
+            new_id += 1
+            new_patch_list.append(new_row)
+    if not new_patch_list:
+        return patch_table[:0]
     updated_patch_table = Table(new_patch_list)
 
     # also making sure the biggest item is always the highest id
@@ -388,9 +405,11 @@ def update_patch_table(patch_table, class_lists=[ ['GALAXY','QSO'], ['STAR','WD'
 
         class_priority = np.array(class_priority, dtype=int)
 
-        # Primary: area DESC (-area ASC), secondary: class priority ASC
-        # np.lexsort sorts by last key first
-        sort_idx = np.lexsort((class_priority, -area))
+        # Primary: area DESC (-area ASC), secondary: class priority ASC; failed patches last, so
+        # that the ids of the others do not depend on them. np.lexsort sorts by last key first
+        failed = [decode_class(np.atleast_1d(row["CLASS"])[0]) in aps_ifu_patch_status.FAILED
+                  for row in updated_patch_table]
+        sort_idx = np.lexsort((class_priority, -area, failed))
         updated_patch_table = updated_patch_table[sort_idx]
 
         # Reassign ids in the new sorted order
@@ -1335,10 +1354,27 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     return targets_fits
 
 
+def _patch_redshift(*args, **kwargs):
+    """(outputs of rrweave_worker, None, None), or ((None,) * 4, status, exception) for a patch that fails."""
+    try:
+        outputs = rrweave_worker(*args, raise_errors=True, **kwargs)
+        if outputs[1] is not None:
+            return outputs, None, None
+        status, error = aps_ifu_patch_status.RR_FAILED, RuntimeError("redrock returned no result")
+    except NoSpectraError as err:
+        status, error = aps_ifu_patch_status.NO_SPECTRA, err
+    except (Exception, SystemExit) as err:
+        traceback.print_exc()
+        status, error = aps_ifu_patch_status.RR_FAILED, err
+    return (None,) * 4, status, error
+
+
 def ifu_class(infiles, headname, patch_file, class_templates, class_templates_ARC=None,\
     aps_ids=None, mask_aps_ids=None ,z_rad=1.5, wlranges= None,figdir= None, ncpus=2, arms_ratio=None,join_arms=False, class_ntop=1, catdir=None, caldir=None, IFU_config_dir=None,targclass=None,targsrvy=None,
-    spaxel_weighted_lsf=True ):
+    spaxel_weighted_lsf=True, patch_errors=None ):
     """
+    patch_errors : list, optional
+        Gets one entry per patch without a redshift (see aps_ifu_patch_status).
     spaxel_weighted_lsf : bool, optional
         Per-spaxel LSF for the collapsed classification/redshift spectrum
         this function builds -- **default `True`** as of v1.9 (all IFU
@@ -1426,6 +1462,8 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
 
     assert len(patch_table) > 0 , 'Patch table must have at least 1 row (%d rows found)' %(len(patch_table))
 
+    aps_ifu_patch_status.widen_class_column(patch_table)
+
     ## Loop over all targets in the patch_table (including mask targets, if any)
 
     for trgs in patch_table:
@@ -1450,15 +1488,14 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
          %(trgs['RA_icrs'],trgs['DEC_icrs'], trgs['A_world']*3600.0, trgs['B_world']*3600.0,trgs['angle'] , Z_diam, trgs['type'] ))
 
 
-        scandata, zbest, zspec, zfitall = rrweave_worker(infiles, class_templates, aps_ids=aps_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
+        (scandata, zbest, zspec, zfitall), status, error = _patch_redshift(infiles, class_templates, aps_ids=aps_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
             area=area, mask_areas=None, wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
             arms_ratio=arms_ratio, join_arms=join_arms, figdir=figdir, return_outputs=True, collapse=True, collapse_fname = collapse_fname, ncpus=ncpus ,nminima=3,
             gpu=False, max_gpuprocs = None, catdir=catdir, caldir=caldir, configdir=IFU_config_dir, archetypes=class_templates_ARC,targclass=targclass,targsrvy=targsrvy,
             spaxel_weighted_lsf=spaxel_weighted_lsf)
 
-        if zbest is None:
-            print('WARNING: patch %d (RA=%.6f DEC=%.6f) returned no spectra — '
-                  'likely outside the WEAVE footprint. Skipping.' % (trgs['id'], trgs['RA_icrs'], trgs['DEC_icrs']))
+        if status is not None:
+            aps_ifu_patch_status.mark_failed(trgs, status, error, patch_errors)
             continue
 
         trgs['Z'] = np.array([[targz_i] for targz_i in zbest['Z']]) if zbest['Z'].ndim > 1 else np.array(zbest['Z'])
@@ -1507,6 +1544,8 @@ def patch_table_needs_modification(patch_table):
     if patch_table is None or len(patch_table) == 0:
         return False, "Empty or None patch table"
 
+    from PyAPS.aps_ifu_utils import decode_class     # aps_ifu_utils imports this module
+
     # Check each row for multiple classes or Z values
     for row in patch_table:
         # Skip mask entries as they don't get modified
@@ -1519,8 +1558,7 @@ def patch_table_needs_modification(patch_table):
             # Count valid (non-empty, non-nan) classes
             valid_classes = []
             for c in row_classes:
-                c_str = str(c).strip().upper()
-                if c_str and c_str not in ['', 'NAN', 'NONE']:
+                if decode_class(c):          # empty strings come back from FITS as b'nan'
                     valid_classes.append(c)
 
             if len(valid_classes) > 1:
@@ -1770,6 +1808,11 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     # 0. Basic guards
     # ------------------------------------------------------------------
+    # First of all: whatever happens below, ExGal and Gal must not find the patch files of an earlier run.
+    if patch_file is None:
+        aps_ifu_patch_status.remove_old_patch_files(outpath, headname)
+    patch_errors = []
+
     figdir = Path(outpath) / "figs"
     if not figdir.exists():
         figdir.mkdir(parents=True, exist_ok=True)
@@ -1990,7 +2033,8 @@ def ifu_worker_prepare(
             figdir=str(figdir), ncpus=mp_prep,
             arms_ratio=arms_ratio, class_ntop=class_ntop,join_arms=False,
             catdir=catdir, caldir=caldir,
-            IFU_config_dir=IFU_config_dir,targclass=targclass,targsrvy=targsrvy
+            IFU_config_dir=IFU_config_dir,targclass=targclass,targsrvy=targsrvy,
+            patch_errors=patch_errors
         )
 
     # ------------------------------------------------------------------
@@ -2009,7 +2053,7 @@ def ifu_worker_prepare(
     ctarg_excluded = False
 
     if seg2d_exclude_ctarg:
-        if len(patch_table[patch_table["type"] == "T"]) > 0:
+        if aps_ifu_patch_status.count_usable(patch_table, types=("T",)) > 0:
             print(
                 "DEBUG: seg2d_exclude_ctarg=True — removing central target "
                 "(other targets available)"
@@ -2019,7 +2063,7 @@ def ifu_worker_prepare(
         else:
             print(
                 "DEBUG: seg2d_exclude_ctarg=True — keeping central target "
-                "(no other targets available)"
+                "(no other target has a class and a redshift)"
             )
             wp_table = deepcopy(patch_table)
     else:
@@ -2053,21 +2097,22 @@ def ifu_worker_prepare(
                 ctarg_excluded=ctarg_excluded,
                 resort=True,
             )
-
-            mod_patch_file = Path(patch_file).with_name(
-                Path(patch_file).stem + "_mod" + Path(patch_file).suffix
-            )
-            if mod_patch_file.suffix in [".fit", ".fits"]:
-                fits.table_to_hdu(wp_table).writeto(
-                    str(mod_patch_file), overwrite=True, checksum=True
-                )
-            else:
-                write_ascii_patchfile(wp_table, mod_patch_file)
-
-            print(f"DEBUG: Modified patch table saved: {mod_patch_file}")
-            print(f"DEBUG: Modified length: {len(wp_table)}")
         else:
             print("DEBUG: No multi-class splitting needed")
+
+        # Always written: ExGal and Gal read this file, and its absence means the preparation failed.
+        mod_patch_file = Path(patch_file).with_name(
+            Path(patch_file).stem + "_mod" + Path(patch_file).suffix
+        )
+        if mod_patch_file.suffix in [".fit", ".fits"]:
+            fits.table_to_hdu(wp_table).writeto(
+                str(mod_patch_file), overwrite=True, checksum=True
+            )
+        else:
+            write_ascii_patchfile(wp_table, mod_patch_file)
+
+        print(f"DEBUG: Modified patch table saved: {mod_patch_file}")
+        print(f"DEBUG: Modified length: {len(wp_table)}")
 
         print("INFO: PREPARATION MODE complete — patch files written to disk")
 
@@ -2093,10 +2138,16 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     # 8. Return
     # ------------------------------------------------------------------
+    n_usable = aps_ifu_patch_status.count_usable(wp_table)
+    if patch_errors:
+        aps_ifu_patch_status.write_status(outpath, headname, patch_errors, n_usable)
+
     return {
         "wp_table":       wp_table,
         "patch_file":     str(patch_file),
         "ctarg_excluded": ctarg_excluded,
+        "n_usable":       n_usable,
+        "n_failed":       len(patch_errors),
     }
 
 
@@ -2106,7 +2157,7 @@ def ifu_worker_prepare(
 aps_ifu_prepare.py  —  WEAVE IFU pipeline: PREPARATION stage
 =====================================================
 Runs seg2d, classification, patch table generation.
-Writes {headname}_targets.fits  (and _mod if multi-class).
+Writes {headname}_targets.fits and {headname}_targets_mod.fits (split by class where needed).
 
 After this script completes, run in parallel:
     aps_ExGal_worker.py  --patch_file {headname}_targets_mod.fits ...
@@ -2339,6 +2390,9 @@ def ifu_runner(options=None):
 
     if prep is None:
         sys.exit("Preparation failed — no patch table generated")
+    if prep["n_usable"] == 0:
+        sys.exit("Preparation failed — no patch has a class and a redshift (%d failed, see the warnings above "
+                 "and %s_patch_status.json)" % (prep["n_failed"], args.headname))
 
     print("\n" + "=" * 70)
     print("PREPARATION COMPLETE")

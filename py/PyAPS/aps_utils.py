@@ -2645,6 +2645,10 @@ def gen_targlist(
 
 
 ###########################################################################################################
+class NoSpectraError(AssertionError):
+    """The selection (area, aps_ids, ...) holds no usable spectrum. An AssertionError, as it was before it had a name."""
+
+
 class APSSPEC(object):
     """Simple container class for an individual spectrum.
 
@@ -3853,9 +3857,9 @@ class APSOB:
         metalist = dict()
 
         ## Make sure at least one spectrum exists in the aps_ids list
-        assert (
-            len(self._aps_ids) > 0
-        ), "ERROR (APSUTILS): NO spectrum to Proceed with! Check aps_ids, TARGCLASS,TARGSRVY, area and mask_areas params"
+        if not len(self._aps_ids) > 0:
+            raise NoSpectraError(
+                "ERROR (APSUTILS): NO spectrum to Proceed with! Check aps_ids, TARGCLASS,TARGSRVY, area and mask_areas params")
 
         ## check if join_arms is consistent with the condition of updated infiles list after running l1_fileinfo
         if len(self._infiles) < 2:
