@@ -19,20 +19,24 @@ def lifu(n=7, pitch=4.0):
     return (x.ravel() - (n - 1) / 2) * pitch, (y.ravel() - (n - 1) / 2) * pitch
 
 
-def single(path, east=0.0, north=0.0, shift=(0.0, 0.0), mode="LIFU", pointing=0.0):
-    """a single exposure: FIBRE = bundle + shift, TARG = FIBRE + (east, north); the telescope is `pointing` arcsec
-    south of the bundle"""
+def single(path, east=0.0, north=0.0, shift=(0.0, 0.0), mode="LIFU", angle=0.0):
+    """a single exposure: FIBRE = bundle + shift, TARG = FIBRE + (east, north); the plate is turned by `angle` degrees
+    on the sky, 17.73 arcsec per mm, the field centre at plate (0, 0)"""
     x, y = lifu()
+    n = x.size
+    turn = np.radians(angle)
+    plate = np.array([[np.cos(turn), np.sin(turn)], [-np.sin(turn), np.cos(turn)]]) @ np.array([x, y]) / 17.73
     ra = RA0 + (x + shift[0]) / 3600.0 / COS
     dec = DEC0 + (y + shift[1]) / 3600.0
-    n = x.size
     columns = [fits.Column(name="Nspec", format="J", array=np.arange(n) + 1),
                fits.Column(name="FIBRERA", format="D", array=ra), fits.Column(name="FIBREDEC", format="D", array=dec),
                fits.Column(name="TARGRA", format="D", array=ra + east / 3600.0 / COS),
                fits.Column(name="TARGDEC", format="D", array=dec + north / 3600.0),
                fits.Column(name="TARGUSE", format="1A", array=np.array(["T"] * n)),
-               fits.Column(name="STATUS", format="1A", array=np.array(["A"] * n))]
-    head = fits.Header([("OBSMODE", mode), ("RA", RA0), ("DEC", DEC0 - pointing / 3600.0), ("CASUVERS", "0.95"),
+               fits.Column(name="STATUS", format="1A", array=np.array(["A"] * n)),
+               fits.Column(name="XPOSITION", format="D", array=plate[0]),
+               fits.Column(name="YPOSITION", format="D", array=plate[1])]
+    head = fits.Header([("OBSMODE", mode), ("FLDRA", RA0), ("FLDDEC", DEC0), ("PLATEX0", 0.0), ("PLATEY0", 0.0), ("CASUVERS", "0.95"),
                         ("CASUDATE", "2026-01-02"), ("DATE-OBS", "2026-01-01T00:00:00")])
     fits.HDUList([fits.PrimaryHDU(header=head), fits.BinTableHDU.from_columns(columns, name="FIBTABLE")]).writeto(path)
     return str(path)
@@ -103,15 +107,15 @@ def test_the_fibres_follow_the_cube_whichever_pair_it_was_built_with(tmp_path, c
     assert head["CASUDATE"] == "2026-01-02" and head["APSPOSOF"] == pytest.approx(3.16, abs=0.01)
 
 
-def test_the_bundle_distance_supports_the_pair_that_keeps_it(tmp_path):
-    good = [single(tmp_path / ("single_%d.fit" % k), pointing=300.0, shift=(0.02 * k, 0.0)) for k in range(4)]
-    bad_fibre = single(tmp_path / "single_8.fit", shift=(0.0, 4.0), north=-4.0, pointing=300.0)
-    bad_targ = single(tmp_path / "single_9.fit", north=4.0, pointing=300.0)
-    assert positions.distance_test([bad_fibre], good)[0] == "TARG"
-    assert positions.distance_test([bad_targ], good)[0] == "FIBRE"
-    across = single(tmp_path / "single_7.fit", east=4.0, pointing=300.0)        # across the radius: no verdict
-    assert positions.distance_test([across], good)[0] is None
-    assert positions.distance_test([bad_targ], good[:2])[0] is None             # too little to learn from
+def test_the_plate_geometry_supports_the_pair_that_agrees_with_it(tmp_path):
+    bad_fibre = single(tmp_path / "single_8.fit", shift=(0.0, 4.0), north=-4.0, angle=75.0)
+    bad_targ = single(tmp_path / "single_9.fit", east=4.0, angle=10.0)
+    assert positions.plate_test([bad_fibre])[0] == "TARG"
+    support, miss = positions.plate_test([bad_targ])
+    assert support == "FIBRE" and miss["TARG"] == pytest.approx(4.0, abs=0.05) and miss["FIBRE"] < 0.05
+    both_off = single(tmp_path / "single_7.fit", shift=(3.0, 0.0), east=-1.0)     # neither: no verdict
+    assert positions.plate_test([both_off])[0] is None
+    assert positions.plate_test([single(tmp_path / "single_6.fit", mode="MIFU")]) == (None, {})
 
 
 @pytest.mark.parametrize("cube_pair,truth", [("FIBRE", "TARG"), ("FIBRE", "FIBRE"), ("TARG", "FIBRE")])

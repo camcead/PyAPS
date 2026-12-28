@@ -10,12 +10,11 @@ Nothing here assumes which pair is right, or what CPS does, or when a fault was 
 
 * columns agree (within AGREE_ARCSEC): nothing is done;
 * columns differ: fibres are placed by the pair the cube itself was built with, found from the cube; the observation is
-  reported, and the tables get header cards with the offset, the pair the cube follows, the pair the bundle-distance
-  test supports, the pair Gaia stars support (if any), and CASUVERS, CASUDATE, DATE-OBS.
+  reported, and the tables get header cards with the offset, the pair the cube follows, the pair the plate geometry
+  supports, the pair Gaia stars support (if any), and CASUVERS, CASUDATE, DATE-OBS.
 
 The world coordinates of a cube are never changed.
 """
-import glob
 import json
 import os
 from pathlib import Path
@@ -34,8 +33,7 @@ from PyAPS import aps_constants, aps_ifu_spaxel_contrib as contrib
 AGREE_ARCSEC = 0.26         # a tenth of a fibre: up to this the two pairs agree
 PLANE_STEP = 100            # wavelength planes of the cube read to find where it has data
 MIN_OVERLAP_GAIN = 0.01     # the pair of the cube must overlap its data this much better than the other
-MIN_REFERENCES = 3          # agreeing exposures needed to learn the bundle distance
-MAX_REFERENCES = 60
+PLATE_TOLERANCE_ARCSEC = 0.5    # a pair this close to the plate geometry at the bundle agrees with it
 STAR_SEARCH_ARCSEC = 8.0    # the image peak of a star is looked for this far from its catalogue place
 STAR_CLIP_ARCSEC = 3.0      # and its centre measured in this radius
 STAR_SIGMA = 5.0            # a peak this far above the spread of the image is a star
@@ -97,58 +95,58 @@ def cube_column(cube_path, singles):
     return (best if overlap[best] - overlap[other] >= MIN_OVERLAP_GAIN else None), overlap
 
 
-# ---------------------------------------------------------------- the bundle-distance test (LIFU)
-def bundle_distance(path):
-    """{pair: arcsec between the middle of the object bundle and the telescope position of the header}, None for a
-    file that is not LIFU or has no position"""
-    table = contrib.fibre_columns(path)
+# ---------------------------------------------------------------- the plate geometry (LIFU)
+def plate_miss(path):
+    """{pair: arcsec between the bundle as the pair puts it on the sky and as the plate geometry does}; None for a file
+    that is not LIFU or has no geometry.
+
+    The sky offset of an object fibre from FLDRA/FLDDEC (less RAOFF/DECOFF) is a linear function of its plate place
+    XPOSITION/YPOSITION, with the field centre at (PLATEX0, PLATEY0). Scale and rotation are those of the TARG pair,
+    which follows that function; the pairs are compared at the bundle, so a small rotation between them does not
+    count."""
     head = fits.getheader(path, 0)
-    if table["OBSMODE"] != "LIFU" or "FIBRERA" not in table or "RA" not in head or "DEC" not in head:
-        return None
-    try:
-        centre = SkyCoord(float(head["RA"]), float(head["DEC"]), unit="deg")
-    except (ValueError, TypeError):
-        centre = SkyCoord(head["RA"], head["DEC"], unit=(u.hourangle, u.deg))
-    use = table["TARGUSE"] == "T"
-    out = {}
-    for pair, (ra_col, dec_col) in (("FIBRE", ("FIBRERA", "FIBREDEC")), ("TARG", ("TARGRA", "TARGDEC"))):
-        ra, dec = table[ra_col][use], table[dec_col][use]
-        middle = SkyCoord((np.nanmin(ra) + np.nanmax(ra)) / 2, (np.nanmin(dec) + np.nanmax(dec)) / 2, unit="deg")
-        out[pair] = float(middle.separation(centre).arcsec)
-    return out
+    with fits.open(path, memmap=True, lazy_load_hdus=True) as hdul:
+        table = hdul["FIBTABLE"].data
+        names = table.columns.names
+        if (str(head.get("OBSMODE", "")).strip().upper() != "LIFU" or "XPOSITION" not in names or "FIBRERA" not in names
+                or any(card not in head for card in ("FLDRA", "FLDDEC", "PLATEX0", "PLATEY0"))):
+            return None
+        use = np.char.strip(np.char.upper(np.asarray(table["TARGUSE"]).astype(str))) == "T"
+        plate = np.column_stack([np.asarray(table["XPOSITION"], float)[use], np.asarray(table["YPOSITION"], float)[use]])
+        columns = {pair: (np.asarray(table[ra], float)[use], np.asarray(table[dec], float)[use])
+                   for pair, (ra, dec) in (("TARG", ("TARGRA", "TARGDEC")), ("FIBRE", ("FIBRERA", "FIBREDEC")))}
+    centre = SkyCoord(float(head["FLDRA"]) * u.deg, float(head["FLDDEC"]) * u.deg)
+    shift = np.array([float(head.get("RAOFF", 0.0)), float(head.get("DECOFF", 0.0))])
+    zero = np.array([float(head["PLATEX0"]), float(head["PLATEY0"])])
+    bundle = np.nanmedian(plate, axis=0)
+    at_bundle, scale = {}, None
+    for pair, (ra, dec) in columns.items():
+        east, north = centre.spherical_offsets_to(SkyCoord(ra * u.deg, dec * u.deg))
+        sky = np.column_stack([east.arcsec, north.arcsec]) - shift
+        design = np.column_stack([np.ones(len(plate)), plate])
+        keep = np.isfinite(sky).all(axis=1) & np.isfinite(plate).all(axis=1)
+        for _ in range(3):
+            if keep.sum() < 10:
+                return None
+            fit = np.linalg.lstsq(design[keep], sky[keep], rcond=None)[0]
+            residual = np.hypot(*(sky - design @ fit).T)
+            keep = residual < max(0.3, 4 * np.median(residual[keep]))
+        at_bundle[pair] = fit[0] + bundle @ fit[1:]
+        if pair == "TARG":
+            scale = fit[1:]
+    geometry = (bundle - zero) @ scale
+    return {pair: float(np.hypot(*(value - geometry))) for pair, value in at_bundle.items()}
 
 
-def distance_test(singles, references=None):
-    """("FIBRE", "TARG" or None, details). The bundle of a LIFU sits at a fixed distance from the telescope position;
-    the distance is learnt from `references` whose pairs agree (default: the other single files of the same night).
-    A pair is supported when it keeps that distance and the other does not."""
-    if references is None:
-        folder = Path(singles[0]).parent
-        references = [p for p in sorted(glob.glob(str(folder / "single_*.fit"))) if p not in singles]
-    known = []
-    for path in references:
-        if len(known) >= MAX_REFERENCES:
-            break
-        try:
-            if np.hypot(*contrib.position_offset([path])) > AGREE_ARCSEC:
-                continue
-            found = bundle_distance(path)
-        except (OSError, KeyError, ValueError):
-            continue
-        if found:
-            known.append(found["FIBRE"])
-    own = [d for d in (bundle_distance(s) for s in singles) if d]
-    if len(known) < MIN_REFERENCES or not own:
-        return None, dict(references=len(known))
-    reference = float(np.median(known))
-    tolerance = max(3 * 1.4826 * float(np.median(np.abs(np.asarray(known) - reference))), AGREE_ARCSEC)
-    miss = {pair: abs(float(np.median([d[pair] for d in own])) - reference) for pair in ("FIBRE", "TARG")}
-    support = None
-    if miss["FIBRE"] <= tolerance < miss["TARG"]:
-        support = "FIBRE"
-    elif miss["TARG"] <= tolerance < miss["FIBRE"]:
-        support = "TARG"
-    return support, dict(references=len(known), reference=reference, tolerance=tolerance, miss=miss)
+def plate_test(singles):
+    """("FIBRE", "TARG" or None, {pair: miss}). The pair the plate geometry supports: the one that keeps the bundle
+    within PLATE_TOLERANCE_ARCSEC of it while the other does not."""
+    found = [f for f in (plate_miss(s) for s in singles) if f]
+    if not found:
+        return None, {}
+    miss = {pair: float(np.median([f[pair] for f in found])) for pair in found[0]}
+    good = [pair for pair in miss if miss[pair] <= PLATE_TOLERANCE_ARCSEC]
+    return (good[0] if len(good) == 1 else None), miss
 
 
 # ---------------------------------------------------------------- Gaia stars
@@ -212,15 +210,15 @@ def record(cube_files):
                       % (type(err).__name__, err))
             support = None
             try:
-                support, _details = distance_test(singles)
+                support, _details = plate_test(singles)
             except Exception as err:
-                print("WARNING: bundle-distance test not run: %s: %s" % (type(err).__name__, err))
+                print("WARNING: plate-geometry test not run: %s: %s" % (type(err).__name__, err))
             head = fits.getheader(singles[0], 0)
-            result = dict(offset=offset, east=east, north=north, cube=cube, place=cube or "TARG", distance=support,
+            result = dict(offset=offset, east=east, north=north, cube=cube, place=cube or "TARG", plate=support,
                           gaia=None, casuvers=str(head.get("CASUVERS", "")), casudate=str(head.get("CASUDATE", "")),
                           dateobs=str(head.get("DATE-OBS", "")))
-            print("WARNING: TARGRA/TARGDEC and FIBRERA/FIBREDEC differ by %.1f arcsec. The cube follows %s; the bundle "
-                  "distance supports %s. Fibres are placed by %s. The world coordinates of the cube are not changed and "
+            print("WARNING: TARGRA/TARGDEC and FIBRERA/FIBREDEC differ by %.1f arcsec. The cube follows %s; the plate "
+                  "geometry supports %s. Fibres are placed by %s. The world coordinates of the cube are not changed and "
                   "may be wrong by the difference; report it." % (offset, cube or "neither clearly",
                                                                   support or "neither", result["place"]))
     except (OSError, KeyError) as err:
@@ -285,7 +283,7 @@ def cards(found):
     return [("APSPOSOF", round(float(found["offset"]), 2), "[arcsec] TARGRA/DEC - FIBRERA/DEC"),
             ("APSPOSCU", found["cube"] or "unclear", "pair the cube follows: TARG or FIBRE"),
             ("APSPOSPL", found["place"], "pair APS placed fibres by"),
-            ("APSPOSDT", found["distance"] or "undecided", "pair the bundle distance supports"),
+            ("APSPOSGE", found["plate"] or "undecided", "pair the plate geometry supports"),
             ("APSPOSGA", found.get("gaia") or "undecided", "pair Gaia stars support"),
             ("CASUVERS", found["casuvers"], "of the first single exposure"),
             ("CASUDATE", found["casudate"], "of the first single exposure"),

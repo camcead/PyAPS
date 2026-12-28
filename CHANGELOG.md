@@ -12,7 +12,7 @@ All notable changes to PyAPS are documented here. The format follows
   two differ by several arcsec. New `aps_ifu_positions`: where they agree (0.26 arcsec) nothing changes; where they
   differ the fibres are placed by the pair the cube itself was built with (found from where the cube has data), the
   observation is reported, and the patch tables get the header cards APSPOSOF (offset), APSPOSCU (pair the cube
-  follows), APSPOSPL (pair used), APSPOSDT (pair the bundle distance from the telescope position supports), APSPOSGA
+  follows), APSPOSPL (pair used), APSPOSGE (pair the plate geometry supports), APSPOSGA
   (pair Gaia stars support), CASUVERS, CASUDATE and DATE-OBS. The world coordinates of a cube are never changed, and
   positions written to products are as before.
 
