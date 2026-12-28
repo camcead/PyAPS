@@ -559,6 +559,13 @@ use those means. Single-spectrum input and GPU mode use the upstream function, a
 `--rr_solver joint` (or `APS_RR_SOLVER=joint`) selects the upstream solve everywhere for CPU multi-arm
 input too, for A/B comparison. Default is `perarm`.
 
+### Scale of the stored model (`--rr_model_fix`, off by default)
+
+Redrock evaluates a template or archetype at a redshift without a (1+z) flux factor, and the fit uses the same
+basis. `gen_zspec` multiplies the evaluated model by (1+z), so `MODEL_RR_<arm>` and the best-fit plots sit too high
+by that factor (in archetype mode the per-arm constant and slope refit hides part of it). `--rr_model_fix` or
+`APS_RR_MODEL_FIX=1` removes the factor. Redshift, class, chi2 and ZWARN do not use the stored model.
+
 ### What the modification does and does not do (see `tests/test_rr_perarm_patch.py`)
 
 - **More freedom.** `n_arm x n_basis` coefficients instead of `n_basis`. Unregularised, the minimum

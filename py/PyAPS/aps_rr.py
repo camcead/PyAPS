@@ -261,6 +261,13 @@ _original_calc_zchi2_batch = _rr_zscan.calc_zchi2_batch
 import os as _os
 _RR_SOLVER = _os.environ.get('APS_RR_SOLVER', 'perarm').lower()
 
+# Scale of the stored model (MODEL_RR_<arm>). Redrock fits and evaluates its
+# templates and archetypes without a (1+z) flux factor; gen_zspec has always
+# multiplied by one, so the stored model is (1+z) too high. True removes it.
+# Set by rrweave_worker(rr_model_fix=...) / --rr_model_fix / APS_RR_MODEL_FIX.
+# Off by default: the products do not change unless asked. z is never affected.
+_RR_MODEL_FIX = _os.environ.get('APS_RR_MODEL_FIX', '').lower() in ('1', 'true', 'yes')
+
 # Optional diagnostics sink for tests / audits (single process only).
 # When set to a list, each multi-arm call appends a dict with the reported
 # chi2 array, the chi2 re-evaluated from the RETURNED (mean) coefficients, and
@@ -2208,6 +2215,7 @@ def gen_zspec(zbest, targets, apsmeta, dtemplates, rank=0,
 
             rank_models = []
             for z_val, class_val, sub_val, coeff_val in rank_fits:
+                flux_scale = 1.0 if _RR_MODEL_FIX else 1.0 + z_val
                 try:
                     if darchetypes is not None:
                         # ------------------------------------------------
@@ -2247,7 +2255,7 @@ def gen_zspec(zbest, targets, apsmeta, dtemplates, rank=0,
                                     wave,
                                     z_val,
                                     R=dtg.spectra[dwc].R
-                                ) * (1 + z_val)
+                                ) * flux_scale
                                 model += arch_model_i
 
                             # --------------------------------------------
@@ -2323,7 +2331,7 @@ def gen_zspec(zbest, targets, apsmeta, dtemplates, rank=0,
                                 coeff_val[0:tp.nbasis],
                                 wave,
                                 z_val
-                            ) * (1 + z_val)
+                            ) * flux_scale
                             model = dtg.spectra[dwc].R.dot(model)
 
                 except Exception as e:
@@ -2541,14 +2549,17 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     comm_rank=0, comm_size=1, nminima=3, archetypes=None, cache_Rcsr= False, priors=None, chi2_scan=None, figdir=None,
     debug=False, return_outputs=False, collapse = False, collapse_fname=None, match_table=None, gpu=False, max_gpuprocs = None, catdir=None, caldir=None, configdir=None, prior_sigma=0.01, n_nearest=3,skysub_mask_residuals=True,
     spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
-    star_z_prior_sigma=None, rr_solver=None, raise_errors=False):
+    star_z_prior_sigma=None, rr_solver=None, raise_errors=False,
+    rr_model_fix=None):
 
     """
     Function description:
 
     """
 
-    global _RR_SOLVER
+    global _RR_SOLVER, _RR_MODEL_FIX
+    if rr_model_fix is not None:
+        _RR_MODEL_FIX = bool(rr_model_fix)
     if rr_solver is not None:
         _RR_SOLVER = str(rr_solver).lower()
     print("  [APS] multi-arm Redrock chi2 solver: %s" % _RR_SOLVER)
@@ -3338,6 +3349,10 @@ def rrweave(options=None, comm=None):
                                           "independent coefficients, chi2 summed (default); "
                                           "'joint' = upstream Redrock shared-coefficient solve. "
                                           "Default: $APS_RR_SOLVER or 'perarm'.")),
+            (("--rr_model_fix",), dict(type=str2bool, default=None, required=False,
+                                     help="store the model (MODEL_RR_<arm>) without the extra (1+z) factor. "
+                                          "Plots and residuals only; redshifts do not change. "
+                                          "Default: $APS_RR_MODEL_FIX or off.")),
         ],
     )
 
@@ -3476,7 +3491,7 @@ def rrweave(options=None, comm=None):
         priors=args.priors, chi2_scan=args.chi2_scan, figdir=figdir, debug=args.debug, return_outputs=False, collapse=False,
         collapse_fname=None, match_table=None,gpu=args.gpu, max_gpuprocs = args.max_gpuprocs, catdir=args.catdir, caldir=args.caldir, configdir=args.configdir, skysub_mask_residuals=args.skysub_mask_residuals,
         extinction_corr=args.extinction_corr, extinction_ebv_scale=args.extinction_ebv_scale, extinction_mapdir=args.extinction_mapdir,
-        star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver)
+        star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_model_fix=args.rr_model_fix)
 
     ## Please note, if you set return_outputs=True, then the rrweave_worker function will return
     ## scandata, zbest, zspec, zfitall

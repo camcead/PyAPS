@@ -6,6 +6,13 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (Redrock stored model scale, off by default, 2026-12-28; doc/aps_rr.md)
+
+- `MODEL_RR_<arm>` (CLASS_SPECTRA / zspec files, MOS and IFU, and the best-fit plots made from them) was multiplied
+  by (1+z), which Redrock's template and archetype evaluation does not use. `--rr_model_fix` (or `APS_RR_MODEL_FIX=1`)
+  stores the model without the factor. Redshift, class, chi2 and ZWARN are computed before this step and do not change.
+  In archetype mode the per-arm constant and slope refit hid part of the factor, not the change of shape.
+
 ### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 
 - `--patch_map` (IFU setting `patch_map`): the preparation step writes `<head>_patchmap.fits` with the spaxels of
