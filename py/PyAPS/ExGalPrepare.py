@@ -1724,6 +1724,8 @@ def _powerbin(powerbin, xy, capacity_spec, target_capacity, pixelsize):
 
 #: a bin whose S/N with shared fibres is below this fraction of the target is merged into a neighbouring bin
 SMALL_BIN_FRACTION = 0.5
+#: the fraction tried once where the first one would leave too few bins (faint fields)
+SMALL_BIN_RETRY_FRACTION = 0.25
 #: the merging is not done when it would leave fewer bins than this
 SMALL_BIN_MIN_BINS = 3
 
@@ -1778,6 +1780,18 @@ def merge_small_bins(bin_num, x, y, snr_of, limit):
     for new, b in enumerate(sorted(members)):
         out[members[b]] = new
     return out, merged
+
+
+def merge_small_bins_to_target(bin_num, x, y, snr_of, target):
+    """merge_small_bins with the limit SMALL_BIN_FRACTION x target, and, only where that would leave too few
+    bins, once more with SMALL_BIN_RETRY_FRACTION x target. Both fractions were chosen on ten LIFU fields, of
+    which one needed the second. Returns (bin_num, merged, limit used); merged < 0 as in merge_small_bins."""
+    limit = SMALL_BIN_FRACTION * target
+    out, merged = merge_small_bins(bin_num, x, y, snr_of, limit)
+    if merged < 0:
+        limit = SMALL_BIN_RETRY_FRACTION * target
+        out, merged = merge_small_bins(bin_num, x, y, snr_of, limit)
+    return out, merged, limit
 
 
 def define_voronoi_bins(
@@ -1927,16 +1941,18 @@ def define_voronoi_bins(
                 xBar,  yBar  = xNode, yNode
                 sn, nPixels  = np.sqrt(pb.bin_capacity[used]), pb.npix[used]
                 if eta_of_n is not None:
-                    limit = SMALL_BIN_FRACTION * float(target_snr)
-                    binNum, merged = merge_small_bins(
-                        binNum, x[idx_inside], y[idx_inside], lambda i: sn_func_data(np.asarray(i)), limit)
+                    binNum, merged, limit = merge_small_bins_to_target(
+                        binNum, x[idx_inside], y[idx_inside], lambda i: sn_func_data(np.asarray(i)), float(target_snr))
+                    fraction = limit / float(target_snr)
                     if merged < 0:
-                        print(f"             Bins below S/N {limit:g} kept: merging them would leave fewer than "
-                              f"{SMALL_BIN_MIN_BINS} bins ({-merged} merges not made)")
+                        print(f"             Bins below S/N {limit:g} ({fraction:g} x target) kept: merging them would "
+                              f"leave fewer than {SMALL_BIN_MIN_BINS} bins ({-merged} merges not made)")
                         logging.warning("small bins not merged: %d merges would leave too few bins", -merged)
-                    elif merged:
-                        print(f"             {merged} bin(s) below S/N {limit:g} merged into a neighbouring bin")
+                    else:
+                        print(f"             {merged} bin(s) below S/N {limit:g} ({fraction:g} x target) merged into "
+                              f"a neighbouring bin")
                         logging.info("%d bins below S/N %g merged into a neighbouring bin", merged, limit)
+                    if merged > 0:
                         used = np.arange(binNum.max() + 1)
                         nPixels = np.bincount(binNum)
                         xNode = np.bincount(binNum, weights=x[idx_inside]) / nPixels

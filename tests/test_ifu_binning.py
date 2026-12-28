@@ -183,3 +183,17 @@ def test_a_bin_without_a_neighbour_stays():
     bins = np.array([0, 0, 1, 1, 2])
     out, merged = ExGalPrepare.merge_small_bins(bins, x, np.zeros(5), lambda i: len(i), 2.0)
     assert merged == 0 and list(out) == [0, 0, 1, 1, 2]
+
+
+def test_where_too_few_bins_would_remain_a_quarter_of_the_target_is_tried():
+    x, y = grid()
+    bins = (x >= 10).astype(int)                                     # two large halves, S/N about 14
+    for number, row in ((2, 2), (3, 8), (4, 14)):
+        bins[(x >= 4) & (x < 7) & (y >= row) & (y < row + 3)] = number    # three blocks of 9: S/N 3
+    bins[(x == 15) & (y == 10)] = 5                                   # one element: S/N 1
+    snr_of = lambda i: np.sqrt(len(i))
+    assert ExGalPrepare.merge_small_bins(bins, x, y, snr_of, 5.0)[1] == -4      # half of 10: two bins would remain
+    out, merged, limit = ExGalPrepare.merge_small_bins_to_target(bins, x, y, snr_of, 10.0)
+    assert limit == 2.5 and merged == 1 and len(np.unique(out)) == 5
+    out, merged, limit = ExGalPrepare.merge_small_bins_to_target(bins, x, y, snr_of, 5.0)
+    assert limit == 2.5 and merged == 1                               # the first limit is enough: no second try
