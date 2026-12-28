@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU ExGal: a patch failed at a redshift where pPXF has no window, 2026-12-28; doc/aps_ifu_ExGal.md)
+- When the rest-frame window is too narrow the preparation sets `LMIN_PPXF` / `LMAX_PPXF` (or `LMIN_EMI` / `LMAX_EMI`) to `None` and says the fit is skipped, but the fit was still called and the patch failed with `TypeError: '>' not supported between instances of 'float' and 'NoneType'`. The skip is now applied to pPXF, the emission lines and the line strengths. The patch gets its product with what can be fitted: the lines without stellar kinematics, or only the table and binned spectra. Files of an earlier run for a skipped fit are removed. High resolution reaches this at a lower redshift than low resolution, as it covers less wavelength. The IFU viewer opens a product with an empty `GALAXY_TABLE` / `GALAXY_SPEC`. Patches with a window are unchanged. Tests: `tests/test_ifu_highz_window.py`.
+
 ### Added (IFU: one owner per spaxel between targets, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
 - `--exclusive_spaxels` of `aps_ifu_ExGal` / `aps_ifu_Gal` (runner key `seg2d_exclusive_spaxels`): a spaxel inside the patch-table aperture of another target, and at a smaller normalised elliptical radius there, is left to that target. The whole-field target may share. Tests: `tests/test_ifu_exclusive.py`.
 
