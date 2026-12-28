@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg3d searches only outside the seg2d sources, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `seg3d_outside_seg2d`: the map of `aps_ifu_exclusion` is what the line search and its controls leave alone.
+
 ### Added (IFU: margin round the seg2d patches, and what is left to the line search, off by default, 2026-12-28)
 
 - `seg2d_margin` (`--seg2d_margin`, default off): every seg2d ellipse holds its detected pixels and a margin round them
@@ -72,6 +75,23 @@ All notable changes to PyAPS are documented here. The format follows
   RA_icrs/DEC_icrs); ExGal and Gal extract it with no size factor; the patch map keeps the detected area.
 - Step 7, the area: the segment joined with one PSF-wide circle, marked truncated at the edge of the field. The patch
   map has `AREA`, `RULE` and `TRUNCATED`. The growth rules built before this and their constants are removed.
+
+### Added (IFU seg3d: what is searched, and places with one line, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `seg3d_static_mask`: arm ends, sky line windows and the low-resolution arm overlap are not searched; `searched.fits` and the searched area are written.
+- `run_seg3d(exclude=...)`: a map of places that are not searched, nor read by the controls.
+- `seg3d_verify_single_line`: a place with one line is confirmed only if it repeats in a second exposure and is off sky lines.
+
+### Changed (IFU seg3d verification: two settings for the shifted-exposure control, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `seg3d_verify_local_zones`: the shifted exposures are never read near a real detection at that place. `seg3d_verify_pool`: the expected false number from the shifted events of like fields, so that a field with no bright line has a threshold. Without them nothing changes.
+
+### Added (IFU seg3d verification: threshold per field and three outcomes, 2026-12-28; doc/aps_ifu_prepare.md)
+- With `seg3d_verify`, the exposure score needed to confirm is set in each field from exposures shifted against each other in wavelength, so that the expected false fraction among the confirmed lines is at most `seg3d_verify_alpha` (0.05). Candidates are `confirmed`, `uncertain` or `rejected`; at low resolution a place with a single line stays uncertain. The uncertain ones are listed with small images in `<head>_seg3d_uncertain.fits`. Still no patches.
+
+### Added (IFU seg3d verification: fixed instrument wavelengths, 2026-12-28; doc/aps_ifu_prepare.md)
+- With `seg3d_verify`, candidates at observed wavelengths where verified sign-flipped detections of unrelated fields pile up are marked (`verify_fixed_wave`); the table `PyAPS/data/ifu_seg3d_fixed_waves.ecsv` is made by `tools/make_seg3d_fixed_waves.py`. It replaces, for that run, the veto on 8 candidates at one wavelength. A sign-flipped detection within its own continuum is marked as absorption.
+
+### Added (IFU seg3d: exposure score of every line candidate, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `--seg3d_verify` (runner key `seg3d_verify`): every candidate and every sign-flipped detection is fitted on the fibre spectra of the single exposures (a source on the sky against one exposure alone); the score and its reason are written to the candidate table. No candidate is removed and no patch is made. Without the setting nothing changes. Module `aps_ifu_seg3d_verify.py`; tests: `tests/test_ifu_seg3d_verify.py`.
 
 ### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 

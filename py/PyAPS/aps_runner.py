@@ -1508,6 +1508,14 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         conf_json, conf, 'seg3d_merge_extreme_safety_margin', '1.1')
     # off: seg3d patches are fixed circles; on: outlines measured on the candidate's narrow-band image
     seg3d_merge_outline = get_ifu_param(conf_json, conf, 'seg3d_merge_outline', 'False')
+    # off: the candidate table as before; on: every candidate verified on the single exposures (no patches)
+    seg3d_verify = get_ifu_param(conf_json, conf, 'seg3d_verify', 'False')
+    seg3d_verify_alpha = get_ifu_param(conf_json, conf, 'seg3d_verify_alpha', '0.05')
+    seg3d_verify_local_zones = get_ifu_param(conf_json, conf, 'seg3d_verify_local_zones', 'False')
+    seg3d_verify_pool = get_ifu_param(conf_json, conf, 'seg3d_verify_pool', 'None')
+    seg3d_verify_single_line = get_ifu_param(conf_json, conf, 'seg3d_verify_single_line', 'False')
+    seg3d_static_mask = get_ifu_param(conf_json, conf, 'seg3d_static_mask', 'False')
+    seg3d_outside_seg2d = get_ifu_param(conf_json, conf, 'seg3d_outside_seg2d', 'False')
     # off: ExGal and Gal take the ellipses of the patch table; on: the spaxels of each patch from a patch map
     patch_map = get_ifu_param(conf_json, conf, 'patch_map', 'False')
     # ellipse: patches are enlarged ellipses; segment: the detected areas, carried by the patch map
@@ -1587,6 +1595,13 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_group_radius_px '       + seg3d_group_radius_px
         + ' --seg3d_merge_extreme_safety_margin ' + seg3d_merge_extreme_safety_margin
         + ' --seg3d_merge_outline ' + seg3d_merge_outline
+        + ' --seg3d_verify ' + seg3d_verify
+        + ' --seg3d_verify_alpha ' + seg3d_verify_alpha
+        + ' --seg3d_verify_local_zones ' + seg3d_verify_local_zones
+        + ' --seg3d_verify_pool ' + seg3d_verify_pool
+        + ' --seg3d_verify_single_line ' + seg3d_verify_single_line
+        + ' --seg3d_static_mask ' + seg3d_static_mask
+        + ' --seg3d_outside_seg2d ' + seg3d_outside_seg2d
         + ' --patch_map '          + patch_map
         + ' --seg2d_region '       + seg2d_region
         + ' --seg2d_margin '       + seg2d_margin

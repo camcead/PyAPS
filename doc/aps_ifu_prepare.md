@@ -866,6 +866,111 @@ single loudest-event number doesn't need a curve); a merged extreme-S/N
 candidate is still visible in panel (2) via its aperture outline, same as
 any other merged candidate.
 
+#### Verification on the single exposures (`seg3d_verify`, off by default)
+
+`--seg3d_verify True` (runner key `seg3d_verify`) asks of every line candidate, **of both signs**: is it a source on
+the sky, or is one exposure enough to explain it? It writes its answer to the candidate table (and a list of the
+uncertain ones). No candidate is removed, no patch is made (`seg3d_merge` is skipped with a warning), and no redshift or catalogue enters. It replaces,
+for that run, the test "3 sigma without the strongest exposure". Module: `aps_ifu_seg3d_verify.py`.
+
+**Exposure score.** The line flux and its error are measured in every fibre of every single exposure within 6" of the
+candidate, with a line template of the width that found it; the error is the scatter over all fibres of that exposure
+at that wavelength. Two explanations are compared:
+
+- a source: a Gaussian on the sky (sigma 0.45" to 3"), integrated over the 2.6" fibre at the true fibre positions,
+  one flux for all exposures, position free within 1.6";
+- one exposure alone explains everything, whatever its fibres do.
+
+`exp_score` = (chi-square gained by the source model) - (chi-square gained by the best single exposure). Its square
+root is roughly the S/N left when the best exposure is given away. A fibre that should have seen the source and did
+not counts against it; a gap counts as nothing. A point source that falls where only one exposure has a fibre cannot
+be told from a cosmic ray: its score stays near zero however bright it is (`seen by one exposure only`).
+
+The flux error allowed between exposures is measured on the continuum sources of the field (their broad-band flux per
+exposure, at the S/N of 20 or more in every exposure); with fewer than six values it is 15%. Header: `S3FLXERR`,
+`S3NFLXR`. The arcsec values are written for the LIFU and are halved for the mIFU (not tested).
+
+The candidate table gains `exp_arm`, `exp_width_A`, `exp_score`, `exp_chi2_source`, `exp_chi2_single`,
+`exp_sigma_arcsec`, `exp_RA`, `exp_DEC`, `exp_pos_error_arcsec`, `exp_dwave_A`, `exp_flux` (in the counts of the
+single exposures), `exp_n`, `exp_cover2` (weight of the second and further exposures) and `verify_reason`. The
+sign-flipped detections are written with the same columns in the extension `SEG3DFLIP`.
+
+**Fixed instrument wavelengths.** Sign-flipped detections that pass the exposure score cannot be sources, and in
+unrelated fields they fall at the same observed wavelengths. These windows are in
+`py/PyAPS/data/ifu_seg3d_fixed_waves.ecsv` (air wavelengths, per resolution mode), made from many fields by
+`tools/make_seg3d_fixed_waves.py`: a window needs at least three fields more than 10' apart, and fewer than 0.05 such
+windows are expected by chance in one mode. A candidate inside a window has `verify_fixed_wave` True and is never
+confirmed. With verification on, this table replaces the veto on 8 or more candidates at one wavelength, which also
+removed real nebulae. The cause of the pile-ups is not established.
+
+**Absorption is not noise.** A sign-flipped detection on detected continuum (`exp_cont_sigma` above 3, the fibre level
+against the other fibres) and not deeper than that continuum (`exp_line_to_cont` up to 1) is a real absorption line
+(`verify_absorption` True) and is not counted as false.
+
+**Threshold of the field.** The exposures are read against each other shifted in wavelength, so that no real line can
+match: seeds are the peaks of single fibres (above 4 sigma, away from continuum sources); each seed's own exposure
+stays and the others are read 30 to 150 A away (20 random shifts, fixed seed), leaving out wavelengths where the
+field has a true detection. What still passes a score, divided by the number of shifts, is the expected number of
+false confirmations at that score; the upper limit of the Poisson count is used, not the count. The threshold `T` is
+the lowest score (not below 9) with expected / confirmed at most `seg3d_verify_alpha` (default 0.05). If no score
+does that, nothing is confirmed in the field. Where no shifted fit could be made at all there is no control, and
+nothing is confirmed either (`S3NTRIAL` 0).
+
+Two settings, off by default, change this control (added after the threshold failed in sparse and in crowded fields):
+
+* `seg3d_verify_local_zones`: instead of leaving out lit wavelengths over the whole field, the exposures are never
+  read within 1.5 fit reaches of a real detection at that wavelength. In a field with strong emission the other lines
+  of an object, 30 to 150 A away, otherwise enter the control.
+* `seg3d_verify_pool`: a file of shifted events of like fields of one resolution mode (`write_pool` on their
+  candidate files). The expected false number then comes from all of them, scaled to this field's share of the shifted
+  fits, and a field with fewer than one line above the score counts one, so a field with no bright line still gets a
+  threshold.
+
+**What is searched** (off by default; the spectra are not changed). `seg3d_static_mask` leaves out, in the search and
+in every control, the first and last 100 A of each arm, a window of one LSF FWHM to each side of the 64 sky lines of
+the emission-line configuration and, at low resolution, everything both arms cover. It writes `searched.fits` (1 =
+searched, on the cube grid) and `excluded_waves.txt` ("LOWRES|HIGHRES from to"), and puts `SRCHAREA`, `DATAAREA`
+and the ranges (`XWnnnn`) in the header of the candidate table. `seg3d_outside_seg2d` (off by default, needs `seg2d` in the same run) searches only away
+from the sources seg2d found (`aps_ifu_exclusion`); the mask of bright sources of seg3d is then not used. A field
+that those sources fill is not searched, and `SRCHAREA` is 0.
+
+With `seg3d_verify_single_line` (off by default) a place with one line, at either resolution, is `confirmed` only if
+the second best exposure shows it by itself and it is not on a sky line.
+
+| `verify_outcome` | rule |
+|---|---|
+| `confirmed` | score above `T`, not at a fixed wavelength; at low resolution at least two lines at the place |
+| `uncertain` | score 9 to `T`; a fixed wavelength with score 9 or more; one line above `T` at low resolution; several lines at a place that cannot be tested |
+| `rejected` | the rest, kept in the table with the reason (`verify_reason`) |
+
+`rejected` is not proof of nothing: it includes real point sources that only one exposure saw. Confirmed (and
+demoted single) lines whose fitted places agree within their errors (at least 1", at most the fibre combined with the
+seeing) share a `verify_source` number. With one exposure per arm nothing can be tested: `one exposure, not
+verifiable`.
+
+**Positive and control sets.** The sign-flipped detections come from the same search, vetoes, masks, arm merge,
+score and fixed-wavelength windows as the candidates; only the absorption rule removes flipped ones alone. The
+shifted exposures are not the same selection: their seeds are single-fibre peaks away from continuum sources (the
+same radius as the search mask), and the S/N cut of the search is replaced by a chi-square floor (`S3MINTS`). The
+threshold is set on the shifted events only; the sign-flipped side is not used to set it, only to check it.
+
+**Cross-check.** Sign-flipped detections that pass `T` (fixed wavelengths and absorption lines left out) are counted.
+More than the expected number means an unmodelled residual: header `S3WARN`, and `verify_warning` on the confirmed
+lines.
+
+**Output** (`--seg3d_verify True`):
+
+- `<head>_seg3d_candidates.fits`: the table with the columns above plus `verify_outcome`, `verify_source`,
+  `verify_warning`; extensions `SEG3DFLIP` and `SEG3DSHIFT` (the shifted events). Header: `S3THRESH` (-1: none),
+  `S3ALPHA`, `S3EXPF` (expected false), `S3NCONF`, `S3NUNC`, `S3NFLIP`, `S3WARN`, `S3NSHIFT`, `S3NTRIAL`, `S3SEED`,
+  `S3MINTS`,
+  `S3PSF`, `S3MODE`, `S3RANGE`.
+- `<head>_seg3d_uncertain.fits`: the uncertain candidates with score and reason, and a 12" continuum-removed line
+  image of each (extension `STAMPS`).
+
+The same input gives the same output. Lines of one exposure, sources covered by one exposure only, single-exposure
+fields and the mIFU are not solved by this test.
+
 ---
 
 ## 7. Step 2 — Source Classification and Redshift Measurement

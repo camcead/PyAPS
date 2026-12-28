@@ -75,6 +75,7 @@ from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_membership, aps_ifu
 from PyAPS import aps_ifu_gaia
 from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_seg3d
+from PyAPS import aps_ifu_seg3d_verify
 
 # for photutils <=1.5
 # from photutils import CircularAperture, aperture_photometry
@@ -1917,6 +1918,24 @@ def patch_table_needs_modification(patch_table):
 #  STAGE 1 — preparation                                                      #
 # =========================================================================== #
 
+def _seg2d_exclusion(infiles, seg2d_out, patch_file):
+    """Where seg3d does not look: the map of the seg2d sources (aps_ifu_exclusion), on the grid of the cubes."""
+    if seg2d_out is None:
+        raise ValueError("seg3d_outside_seg2d needs seg2d in the same run: it takes the sources from its patch table")
+    from PyAPS import aps_ifu_exclusion
+    head = fits.getheader(infiles[0], 1)
+    header, shape = WCS(head).celestial.to_header(), (head["NAXIS2"], head["NAXIS1"])
+    white = str(seg2d_out.whiteimage)
+    image = error = None
+    if white.endswith("_white.fits") and os.path.exists(white.replace("_white.fits", "_white_maps.fits")):
+        image = fits.getdata(white).astype(float)
+        error = fits.getdata(white.replace("_white.fits", "_white_maps.fits"), "ERROR").astype(float)
+        if image.shape != shape:
+            image = error = None
+    return aps_ifu_exclusion.exclude_map(patch_file, header, shape, image=image, error=error,
+                                         psf_arcsec=seg2d_out.seg2d_summary.get("psf_arcsec"))
+
+
 def ifu_worker_prepare(
     infiles,
     headname,
@@ -2030,6 +2049,13 @@ def ifu_worker_prepare(
     # off: every seg3d patch is the circle of seg3d_merge_aperture_arcsec; on: its outline is measured on the
     # candidate's own narrow-band image (aps_ifu_seg3d.add_outlines)
     seg3d_merge_outline=False,
+    seg3d_verify=False,
+    seg3d_verify_alpha=0.05,
+    seg3d_verify_local_zones=False,
+    seg3d_verify_pool=None,
+    seg3d_verify_single_line=False,
+    seg3d_static_mask=False,
+    seg3d_outside_seg2d=False,
     # off: the ExGal and Gal stages take the ellipses of the patch table; on: the spaxels of every patch are also
     # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
     patch_map=False,
@@ -2300,10 +2326,22 @@ def ifu_worker_prepare(
                 group_radius_px=seg3d_group_radius_px,
                 group_min_lines=seg3d_merge_group_min_lines,
                 outline=seg3d_merge and seg3d_merge_outline,
+                static_mask=seg3d_static_mask,
+                exclude=(_seg2d_exclusion(infiles, ifu_seg2d_out if seg2d else None, patch_file)
+                         if seg3d_outside_seg2d else None),
+                verify=(aps_ifu_seg3d_verify.VerifyConfig(alpha=seg3d_verify_alpha, local_zones=seg3d_verify_local_zones,
+                                                         pool=seg3d_verify_pool,
+                                                         single_line=seg3d_verify_single_line) if seg3d_verify else None),
                 **star_labels,
             )
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
-            seg3d_out["table"].write(str(candidates_fname), overwrite=True)
+            if seg3d_verify:
+                aps_ifu_seg3d_verify.write_candidates(candidates_fname, seg3d_out)
+                uncertain_fname = Path(outpath) / f"{headname}_seg3d_uncertain.fits"
+                aps_ifu_seg3d_verify.write_uncertain(uncertain_fname, seg3d_out["uncertain_table"],
+                                                     seg3d_out["uncertain_stamps"], {"S3ALPHA": seg3d_verify_alpha})
+            else:
+                seg3d_out["table"].write(str(candidates_fname), overwrite=True)
             print(f"INFO: seg3d candidate table written to {candidates_fname} "
                   f"({len(seg3d_out['table'])} candidates)")
 
@@ -2312,7 +2350,10 @@ def ifu_worker_prepare(
             # table (merged_ids), rather than the figure guessing at a
             # duplicate of this same filtering logic.
             merged_ids = np.array([], dtype=int)
-            if seg3d_merge:
+            if seg3d_merge and seg3d_verify:
+                print("WARNING: seg3d_verify=True writes the candidate table only; seg3d_merge is skipped "
+                      "(no patches are made from verified candidates).")
+            elif seg3d_merge:
                 if not seg2d:
                     print("WARNING: seg3d_merge=True requires seg2d=True (need an existing "
                           "patch table to merge into) -- skipping merge.")
@@ -2656,6 +2697,21 @@ def ifu_runner(options=None):
             (("--seg3d_group_radius_px",), dict(type=float, default=0.0)),
             (("--seg3d_merge_extreme_safety_margin",), dict(type=none_or_str, default=1.1)),
             (("--seg3d_merge_outline",), dict(type=str2bool, default=False)),
+            (("--seg3d_verify",), dict(type=str2bool, default=False,
+                help="verify every line candidate on the single exposures and write the result to the seg3d "
+                     "candidate table (no patches)")),
+            (("--seg3d_verify_alpha",), dict(type=float, default=0.05,
+                help="largest expected false fraction among the confirmed lines of --seg3d_verify")),
+            (("--seg3d_verify_local_zones",), dict(type=str2bool, default=False,
+                help="never read the shifted exposures near a real detection at that place")),
+            (("--seg3d_verify_pool",), dict(type=none_or_str, default=None,
+                help="file of shifted events of like fields (aps_ifu_seg3d_verify.write_pool)")),
+            (("--seg3d_verify_single_line",), dict(type=str2bool, default=False,
+                help="confirm a place with one line only if it repeats in a second exposure and is off sky lines")),
+            (("--seg3d_static_mask",), dict(type=str2bool, default=False,
+                help="do not search the arm ends, the sky line windows and, at low resolution, the arm overlap")),
+            (("--seg3d_outside_seg2d",), dict(type=str2bool, default=False,
+                help="search only away from the seg2d sources (needs --seg2d True)")),
             (("--patch_map",), dict(type=str2bool, default=False)),
             (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment"))),
             (("--seg2d_margin",), dict(type=str2bool, default=False)),
@@ -2776,6 +2832,13 @@ def ifu_runner(options=None):
         seg3d_group_radius_px=args.seg3d_group_radius_px,
         seg3d_merge_extreme_safety_margin=seg3d_merge_extreme_safety_margin_val,
         seg3d_merge_outline=args.seg3d_merge_outline,
+        seg3d_verify=args.seg3d_verify,
+        seg3d_verify_alpha=args.seg3d_verify_alpha,
+        seg3d_verify_local_zones=args.seg3d_verify_local_zones,
+        seg3d_verify_pool=args.seg3d_verify_pool,
+        seg3d_verify_single_line=args.seg3d_verify_single_line,
+        seg3d_static_mask=args.seg3d_static_mask,
+        seg3d_outside_seg2d=args.seg3d_outside_seg2d,
         patch_map=args.patch_map,
         seg2d_region=args.seg2d_region,
         seg2d_margin=args.seg2d_margin,
