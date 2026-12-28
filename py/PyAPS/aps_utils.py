@@ -4148,6 +4148,15 @@ class APSOB:
             # Store SNR values for each setup to store and be used for collapse
             collapsed_snr_list = []
 
+            # spaxels of a cube share fibres: the noise of their combination is larger than the sum of the
+            # inverse variances says (aps_cube_corrections). Fibre spectra (MOS) are independent.
+            collapse_eta = [1.0] * len(self._setups)
+            if self._mode in aps_cube_corrections.CUBE_MODES:
+                collapse_eta, eta_method = aps_cube_corrections.collapse_error_factors(
+                    self._infiles, [t.aps_id for t in self._targetlist], len(self._setups))
+                print("Collapsed spectrum of %d spaxels: shared-fibre factor on the errors %s (%s)"
+                      % (len(self._targetlist), ", ".join("%.2f" % e for e in collapse_eta), eta_method))
+
             ## Loop over all arms and then all targets in each arm
             for nstp, stps in enumerate(self._setups):
                 flux_arr = np.zeros(len(self._targetlist[0].spectra[nstp].wave))
@@ -4185,15 +4194,18 @@ class APSOB:
                 # Avoid division by zero by checking if weight_sum is zero
                 weighted_mean_flux = np.divide(weighted_flux_sum, weight_sum, out=np.zeros_like(weighted_flux_sum), where=weight_sum!=0)
 
+                # which channels are masked is decided before the shared-fibre factor
+                ivar_mask_value = 1.0 / (aps_constants.large_error**2)
+                mask_tgs = (ivar_arr <= 10 * ivar_mask_value)
+                nomask_tgs = (ivar_arr > 10 * ivar_mask_value)
+                nz = np.sum(nomask_tgs)
+                ivar_arr = ivar_arr / collapse_eta[nstp] ** 2
+
                 # Update the spectra of the first target in the list
                 self._targetlist[0].spectra[nstp].flux = weighted_mean_flux
                 self._targetlist[0].spectra[nstp].ivar = ivar_arr
 
                 # Calculate SNR for collapsed spectrum
-                ivar_mask_value = 1.0 / (aps_constants.large_error**2)
-                mask_tgs = (ivar_arr <= 10 * ivar_mask_value)
-                nomask_tgs = (ivar_arr > 10 * ivar_mask_value)
-                nz = np.sum(nomask_tgs)
 
                 if nz > 0:
                     snr_i = weighted_mean_flux[nomask_tgs] * np.sqrt(ivar_arr[nomask_tgs])
