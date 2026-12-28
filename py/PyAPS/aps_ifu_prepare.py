@@ -2043,6 +2043,7 @@ def ifu_worker_prepare(
     if seg3d:
         print("INFO: Running 3D matched-filter segmentation (seg3d)...")
         try:
+            star_labels = {} if field_rules is None else dict(star_field=field_rules)
             seg3d_out = aps_ifu_seg3d.run_seg3d(
                 infiles, headname, outpath,
                 lmin=seg3d_lmin,
@@ -2061,6 +2062,7 @@ def ifu_worker_prepare(
                 min_npix=seg3d_min_npix,
                 group_radius_px=seg3d_group_radius_px,
                 group_min_lines=seg3d_merge_group_min_lines,
+                **star_labels,
             )
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
             seg3d_out["table"].write(str(candidates_fname), overwrite=True)

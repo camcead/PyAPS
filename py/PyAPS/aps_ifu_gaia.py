@@ -269,6 +269,7 @@ class FieldRules:
         self.class_radec = None
         self.offset = None
         self.matched = []          # (ra, dec, star index) of the detections that are stars
+        self.fwhm = None           # of the white image, arcsec, once known
         self.masks = {}
         self.removed = []
         self.crowded = []
@@ -290,6 +291,7 @@ class FieldRules:
         order, its label in that map.
         """
         fwhm = float(fwhm) if fwhm and np.isfinite(fwhm) else catalog.REFERENCE_FWHM
+        self.fwhm = fwhm
         valid = np.isfinite(image) & (image != 0)
         rows = np.flatnonzero(patch_table["type"] == "T")
         ra = np.asarray(patch_table["RA_icrs"], float)[rows]
@@ -353,6 +355,25 @@ class FieldRules:
                                  0.0, MASK_FLAG, "M"])
             next_id += 1
         return patch_table
+
+    def label_candidates(self, table):
+        """add to a table of line candidates (RA_icrs, DEC_icrs) the columns ``label``, ``promote``,
+        ``star_source_id`` and ``star_sep_arcsec`` (aps_ifu_catalog.label_candidates, with the positions this
+        field uses). Nothing is removed. Without a catalogue no column is added, so that "not on a star" is never
+        claimed when it is unknown."""
+        if not self.use_gaia or "error" in self.stars["provenance"]:
+            return table
+        n = len(self.stars["ra"])
+        stars = Table(dict(ra=self.stars["ra"], dec=self.stars["dec"], ref_epoch=np.full(n, 2016.0),
+                           pmra=np.zeros(n), pmdec=np.zeros(n), phot_g_mean_mag=self.stars["g"],
+                           source_id=self.stars["source_id"]))
+        found = catalog.label_candidates(np.asarray(table["RA_icrs"], float), np.asarray(table["DEC_icrs"], float),
+                                         stars, [catalog.STAR] * n, 51544.5, self.fwhm or catalog.REFERENCE_FWHM)
+        table["label"] = np.array([f["label"] for f in found], dtype="U4")
+        table["promote"] = np.array([f["promote"] for f in found], bool)
+        table["star_source_id"] = np.array([f["source_id"] or 0 for f in found], np.int64)
+        table["star_sep_arcsec"] = np.array([f["separation"] for f in found], float)
+        return table
 
     def class_area(self, row):
         """(ra, dec) at which to take the spectrum for class and redshift of a patch-table row"""

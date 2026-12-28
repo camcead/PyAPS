@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: line candidates on stars are labelled and not made patches, 2026-12-28; doc/aps_ifu_gaia.md)
+- With `seg2d_gaia_mode = catalog` the seg3d candidate table gets `label`, `promote`, `star_source_id`, `star_sep_arcsec`; the merge skips `promote = False`. No candidate is removed. Without the setting nothing changes.
+
 ### Fixed (IFU seg3d: broad and off-centre lines lost, 2026-12-28)
 - The line templates were 3 and 8 channels wide at any resolution. They are now the instrumental width of each arm, alone and combined with 200 and 500 km/s.
 - The check of the single exposures looked at one position and one width. It now takes the best of positions within 1 arcsec and several widths (up to the template that found the line), chosen from all exposures together, before leaving the strongest out. Tests: `tests/test_ifu_seg3d_arms.py`.

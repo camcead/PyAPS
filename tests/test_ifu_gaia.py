@@ -58,6 +58,7 @@ def patch_table(*targets):
 def field(tmp_path, stars=(), galaxies=None, target="current", fail=False, **kwargs):
     header = fits.Header()
     header["MJD-OBS"] = 61084.0
+    tmp_path.mkdir(exist_ok=True)
     infile = tmp_path / "cube.fits"
     fits.PrimaryHDU(header=header).writeto(infile, overwrite=True)
 
@@ -203,6 +204,17 @@ def test_a_field_across_ra_zero_has_its_centre_on_the_field():
 def test_a_whole_sky_galaxy_table_is_cut_to_the_field():
     near, big, far = (RA0, DEC0, 30.0), (RA0, DEC0 + 0.5, 1800.0), (RA0, DEC0 + 5.0, 30.0)
     assert gaia.galaxies_near([near, big, far], RA0, DEC0, 0.02) == [near, big]
+
+
+def test_line_candidates_on_a_star_are_labelled_kept_and_not_made_patches(tmp_path):
+    rules = field(tmp_path, stars=[(40, 40)])
+    near, far = sky(42, 40), sky(150, 150)
+    table = Table(dict(id=[1, 2], RA_icrs=[near[0], far[0]], DEC_icrs=[near[1], far[1]]))
+    out = rules.label_candidates(table)
+    assert list(out["label"]) == ["star", ""] and list(out["promote"]) == [False, True]
+    assert list(out["star_source_id"]) == [100, 0] and len(out) == 2
+    unknown = field(tmp_path / "off", fail=True).label_candidates(table[["id", "RA_icrs", "DEC_icrs"]])
+    assert "promote" not in unknown.colnames
 
 
 def test_star_rule_reads_redrock_output_as_it_comes(tmp_path):

@@ -1960,6 +1960,8 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
     promote_mask = (snr_mask | group_mask | extreme_mask) & seg3d_table["no_continuum_counterpart"]
     if "exposure_snr" in seg3d_table.colnames:               # a candidate that could not be checked stays listed
         promote_mask &= np.isfinite(np.asarray(seg3d_table["exposure_snr"], float))
+    if "promote" in seg3d_table.colnames:                    # a candidate on a star stays listed, not made a patch
+        promote_mask &= np.asarray(seg3d_table["promote"], bool)
     if "group_id" in seg3d_table.colnames and promote_mask.any():
         # One representative per group among the promoted rows (its
         # highest-SNR member, since seg3d_table is already SNR-sorted)
@@ -2081,6 +2083,7 @@ def run_seg3d(
     group_radius_px: float = 0.0,
     group_min_lines: int | None = 2,
     min_exposure_snr: float = MIN_EXPOSURE_SNR,
+    star_field=None,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -2269,6 +2272,8 @@ def run_seg3d(
 
     table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px,
                                 exposure_test=min_exposure_snr > 0)
+    if star_field is not None:                                  # columns added only, no candidate removed
+        table = star_field.label_candidates(table)
     if len(table) > 0:
         line_only = table[table["no_continuum_counterpart"]]
         multi = np.unique(line_only["group_id"][line_only["n_group_lines"] > 1])

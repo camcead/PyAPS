@@ -37,6 +37,12 @@ stay and the star's mask row is withdrawn.
 
 The table can be made from SGA-2020 with `tools/make_sga_extract.py`; none is shipped.
 
+## Line candidates of the 3D detection
+
+With `catalog`, the candidate table of seg3d gets `label`, `promote`, `star_source_id` and `star_sep_arcsec`. A
+candidate within `mask_radius(G)` of a star is labelled `star`: it stays in the list and is not merged into the
+patch table.
+
 ## Output
 
 `<head>_gaia_sources.fits`: the stars with `detected` and `mask_radius`; header: catalogue state, release, date,
@@ -45,6 +51,6 @@ service, checksum, query, field offset, rule used, chi2 margin, largest area cut
 ## Not done
 
 One owner per spaxel; a mask radius from the star's contrast with the local light (the upper limit is used);
-"probable stars" without significant astrometry; candidates of the 3D detection (`reject_candidates` is not called).
+"probable stars" without significant astrometry.
 
 Tests: `tests/test_ifu_gaia.py` (no network).
