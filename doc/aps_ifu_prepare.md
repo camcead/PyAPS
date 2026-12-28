@@ -1518,10 +1518,17 @@ exposure-difference images, counted where the real image shows no source: the ra
 sources. `SEG2D_SUMMARY` records the thresholds, the detections on noise images that fall on real ones, and the gate of
 every exposure.
 
+**The table row** of a detected area carries the smallest ellipse around it (every pixel corner inside; `RA_icrs`,
+`DEC_icrs` are the centre of the ellipse, `A_world`, `B_world` its full axes), set after the field rules have run. ExGal
+and Gal extract that ellipse as it is, with no size factor, so a patch takes what else lies inside it: the log gives per
+patch the share of the ellipse outside the area and the other patch centres it holds. Exclusions use the type `M` rows,
+which cut every patch of the field, so they are only for what no patch should contain. What uses these columns sees the
+larger ellipse: the classification circle sits at its centre; the cube preview draws it; seg3d's "inside an existing
+patch" test should use the area instead (`aps_ifu_patchmap.PatchRegions.area_mask`; not yet changed there).
+
 The patch map (switched on with it) carries the areas (`AREA`, `RULE` = large or compact, `TRUNCATED`, `PARENT` = id
 of the patch it is inside, else 0, `BLEND`). Fluxes of a patch and of one inside it must not be added: they share
-spaxels. The table row
-gets the ellipse with the same moments about its position. ExGal and Gal take the area and apply no size factor; rows
+spaxels. Rows
 without an area (the field row, seg3d rows, masks) are unchanged. Classification still extracts its own small circle.
 Not done: light weights in the spectra.
 

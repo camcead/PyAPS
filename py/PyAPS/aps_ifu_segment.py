@@ -18,6 +18,7 @@ import numpy as np
 from astropy.io import fits
 from scipy import ndimage, stats
 from scipy.signal import fftconvolve
+from scipy.spatial import ConvexHull
 
 from PyAPS.aps_ifu_spaxel_contrib import fibre_columns, match_fibres
 
@@ -676,6 +677,45 @@ def moments_ellipse(region, x0, y0, pixscale):
     major, minor = half + diff, max(half - diff, 1 / 12)
     angle = 0.5 * np.degrees(np.arctan2(2 * xy, xx - yy))
     return float(4 * np.sqrt(major) * pixscale), float(4 * np.sqrt(minor) * pixscale), float(angle)
+
+
+def enclosing_ellipse(region, pixscale, tolerance=1e-5):
+    """(x, y, A, B, angle) of the smallest ellipse that holds every pixel of `region`, corners included: centre in
+    pixels, full axes in arcsec, angle in degrees from +x towards +y. Khachiyan's algorithm on the convex hull of the
+    pixel corners."""
+    ys, xs = np.nonzero(region)
+    corners = np.unique(np.concatenate([np.column_stack([xs + dx, ys + dy]) for dx in (-0.5, 0.5)
+                                        for dy in (-0.5, 0.5)]), axis=0)
+    points = corners[ConvexHull(corners).vertices]
+    lifted = np.column_stack([points, np.ones(len(points))]).T
+    weight = np.full(len(points), 1.0 / len(points))
+    for _ in range(100000):
+        moment = (lifted * weight) @ lifted.T
+        value = np.sum(lifted * np.linalg.solve(moment, lifted), axis=0)
+        k = int(np.argmax(value))
+        step = (value[k] - 3.0) / (3.0 * (value[k] - 1.0))
+        if value[k] <= 3.0 * (1.0 + tolerance):
+            break
+        weight *= 1.0 - step
+        weight[k] += step
+    centre = weight @ points
+    delta = points - centre
+    shape = np.linalg.inv((delta * weight[:, None]).T @ delta) / 2.0      # (p-c)^T shape (p-c) <= 1
+    shape /= np.max(np.sum(delta @ shape * delta, axis=1))                # every corner inside
+    values, vectors = np.linalg.eigh(shape)                              # ascending: the major axis first
+    a, b = 2.0 / np.sqrt(values)
+    angle = np.degrees(np.arctan2(vectors[1, 0], vectors[0, 0]))
+    angle = (angle + 90.0) % 180.0 - 90.0
+    return float(centre[0]), float(centre[1]), float(a * pixscale), float(b * pixscale), float(angle)
+
+
+def inside_ellipse(shape, x, y, a, b, angle, pixscale):
+    """pixels whose centre lies in the ellipse (x, y pixels; full axes a, b arcsec; angle degrees)"""
+    yy, xx = np.indices(shape)
+    c, s = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+    u = (xx - x) * c + (yy - y) * s
+    v = -(xx - x) * s + (yy - y) * c
+    return (u / (0.5 * a / pixscale)) ** 2 + (v / (0.5 * b / pixscale)) ** 2 <= 1.0 + 1e-9
 
 
 def object_table(objects, found, image, pixscale):

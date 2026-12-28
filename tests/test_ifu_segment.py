@@ -304,8 +304,8 @@ def test_an_area_row_takes_its_spaxels_without_a_size_factor(tmp_path):
     patch_map = pm.PatchRegions(path)
     for factor in (3.0, 0.5, 1.0):
         aps_ids, aperture, is_area = patch_map.for_row(table[0], pm.aperture_of(table[0], factor))
-        assert is_area and aperture == pm.aperture_of(table[0]) and np.array_equal(aps_ids, spaxels + 1)
-    assert len(patch_map.apertures) == 1
+        assert is_area and aperture == pm.aperture_of(table[0]) and aps_ids is None     # the ellipse is extracted
+    assert len(patch_map.apertures) == 1 and patch_map.area_mask((20, 20)).sum() == len(spaxels)
     rows = fits.getdata(tmp_path / "x_patchmap.fits", "REGIONS")
     assert rows["AREA"][0] and rows["TRUNCATED"][0] and rows["RULE"][0] == "large"
     pm.write_for_tables(cube, tmp_path, "x", path)
@@ -327,8 +327,10 @@ def test_a_patch_and_the_patch_inside_it_both_keep_the_shared_spaxels(tmp_path):
     pm.write_for_tables(cube, tmp_path, "x", path, areas=areas)
     patch_map = pm.PatchRegions(path)
     for row, spaxels in zip(table, (whole, inside)):
-        aps_ids, _aperture, is_area = patch_map.for_row(row, pm.aperture_of(row, 3.0))
-        assert is_area and np.array_equal(aps_ids, spaxels + 1)
+        aps_ids, aperture, is_area = patch_map.for_row(row, pm.aperture_of(row, 3.0))
+        assert is_area and aps_ids is None and aperture == pm.aperture_of(row)
+    regions = fits.getdata(tmp_path / "x_patchmap.fits", "REGIONS")
+    assert np.array_equal(regions["SPAXELS"][0], whole) and np.array_equal(regions["SPAXELS"][1], inside)
     rows = fits.getdata(tmp_path / "x_patchmap.fits", "REGIONS")
     assert list(rows["PARENT"]) == [0, int(table["id"][0])] and list(rows["BLEND"]) == [True, False]
 
@@ -368,9 +370,41 @@ def test_the_preparation_takes_objects_and_areas_from_the_detection(tmp_path, mo
         table[name] = value
     stage._area_rows(table, 0.5 / 3600.0)
     assert len(stage.area_regions) == len(table)
+    # the table ellipse is then the one around the area, about its own centre
+    rows = table.copy()
+    stage.extc_wcs = wcs
+    stage._area_ellipses(rows)
+    big = int(np.argmax([len(a["spaxels"]) for a in stage.area_regions]))
+    region = stage.area_regions[big]["region"]
+    x, y = wcs.world_to_pixel_values(rows["RA_icrs"][big], rows["DEC_icrs"][big])
+    covered = seg.inside_ellipse(region.shape, float(x), float(y), rows["A_world"][big] * 3600,
+                                 rows["B_world"][big] * 3600, rows["angle"][big], 0.5)
+    assert covered[region].mean() > 0.999
+    assert stage.area_regions[big]["aperture"] == pm.aperture_of(rows[big])
     big = int(np.argmax([len(a["spaxels"]) for a in stage.area_regions]))
     assert stage.area_regions[big]["rule"] == "large" and table["A_world"][big] * 3600.0 > 10
     # a cube of another size: the ellipses stay
     stage.infiles = [str(tmp_path / "other.fit")]
     fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(np.zeros((2, 8, 8), np.float32))]).writeto(stage.infiles[0])
     assert stage._segment_extract(white, np.zeros(shape, bool), wcs) is None and stage.segment_areas == []
+
+
+def test_the_ellipse_holds_every_corner_of_the_area_and_no_more_than_needed():
+    block = np.zeros((40, 40), bool)
+    block[10:14, 8:28] = True                                                   # a 20 x 4 rectangle
+    x, y, a, b, angle = seg.enclosing_ellipse(block, 1.0)
+    assert (x, y) == (pytest.approx(17.5, abs=1e-3), pytest.approx(11.5, abs=1e-3))
+    assert a == pytest.approx(20 * np.sqrt(2), rel=1e-3) and b == pytest.approx(4 * np.sqrt(2), rel=1e-3)
+    assert angle == pytest.approx(0.0, abs=0.1)
+    crooked = np.zeros((40, 40), bool)
+    crooked[5:30, 5:8] = True
+    crooked[27:30, 5:25] = True
+    x, y, a, b, angle = seg.enclosing_ellipse(crooked, 0.5)
+    c, s = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+    ys, xs = np.nonzero(crooked)
+    for dx in (-0.5, 0.5):
+        for dy in (-0.5, 0.5):
+            u, v = (xs + dx - x) * c + (ys + dy - y) * s, -(xs + dx - x) * s + (ys + dy - y) * c
+            radius = (u / (a / 2 / 0.5)) ** 2 + (v / (b / 2 / 0.5)) ** 2
+            assert radius.max() <= 1 + 1e-6
+    assert seg.inside_ellipse(crooked.shape, x, y, a, b, angle, 0.5)[crooked].all()

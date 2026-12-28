@@ -1263,6 +1263,7 @@ class ifu_seg2d ():
                                                                         views=views, **self.white_flags)
             correction, sigma_sky = corrections[0], sigmas[0]
             have = np.isfinite(image)
+            self.footprint = have
             image = np.where(have, image + correction, np.nan)
             clean, _blank = aps_ifu_seg3d.prepare_white(image)
             sky, _rms, _info = aps_ifu_seg3d.robust_background(clean, ~have | masked, bw=64, bh=64)
@@ -1298,12 +1299,41 @@ class ifu_seg2d ():
             a, b, angle = aps_ifu_segment.moments_ellipse(area['region'], float(row['x']), float(row['y']), pixscale)
             row['A_world'], row['B_world'], row['angle'] = a / 3600.0, b / 3600.0, angle
             parent = ids.get(area.get('parent', -1), 0)
-            self.area_regions.append(dict(area, parent_id=parent, aperture=aps_ifu_patchmap.aperture_of(row),
+            centre = dict(row=int(round(float(row['y']))), column=int(round(float(row['x']))))
+            self.area_regions.append(dict(area, **centre, parent_id=parent, aperture=aps_ifu_patchmap.aperture_of(row),
                                           spaxels=np.flatnonzero(area['region'])))
             print("INFO: patch area id=%d %s%s: %d spaxels, ellipse %.1f x %.1f arcsec%s%s" %
                   (row['id'], area['rule'], " (part of id=%d)" % parent if parent else "",
                    int(area['region'].sum()), a, b, ", possible blend" if area.get('blend') else "",
                    ", reaches the edge of the field (lower limit)" if area['truncated'] else ""))
+
+    def _area_ellipses(self, patch_table):
+        """Put on each row of a detected area the smallest ellipse around that area (the stages extract it, without a
+        size factor); report how much of it lies outside the area and which other patches' centres it holds."""
+        wcs = self.extc_wcs
+        pixscale = float(wcs.proj_plane_pixel_scales()[0].value) * 3600.0
+        kept = []
+        for area in self.area_regions:
+            found = [k for k, row in enumerate(patch_table) if str(row['type']) == 'T'
+                     and aps_ifu_patchmap.aperture_of(row) == area['aperture']]
+            if found:
+                kept.append((found[0], area))
+        for k, area in kept:
+            x, y, a, b, angle = aps_ifu_segment.enclosing_ellipse(area['region'], pixscale)
+            place = wcs.pixel_to_world(x, y).transform_to('icrs')
+            for name, value in (('RA_icrs', place.ra), ('DEC_icrs', place.dec)):
+                patch_table[name][k] = value if isinstance(patch_table[name], u.Quantity) else value.deg
+            patch_table['A_world'][k], patch_table['B_world'][k] = a / 3600.0, b / 3600.0
+            patch_table['angle'][k] = angle
+            area['aperture'] = aps_ifu_patchmap.aperture_of(patch_table[k])
+            inside = aps_ifu_segment.inside_ellipse(area['region'].shape, x, y, a, b, angle, pixscale)
+            inside &= self.footprint
+            outside = 1.0 - (inside & area['region']).sum() / max(int(inside.sum()), 1)
+            others = [int(patch_table['id'][j]) for j, other in kept
+                      if j != k and inside[other['row'], other['column']]]
+            print("INFO: patch id=%d ellipse %.1f x %.1f arcsec around its area: %.0f%% of it outside the area%s"
+                  % (patch_table['id'][k], a, b, 100 * outside,
+                     ", holds the centres of id %s" % ", ".join(map(str, others)) if others else ""))
 
     def _apply_field_rules(self, patch_table, extc_table):
         """whole-field target and star mask rows (aps_ifu_gaia); the target rows are not changed"""
@@ -1425,6 +1455,9 @@ class ifu_seg2d ():
 
         if self.field_rules is not None:
             patch_table = self._apply_field_rules(patch_table, extc_table)
+
+        if self.region == 'segment' and self.segment_areas and extc_table is not None:
+            self._area_ellipses(patch_table)
 
         ### Step 5 (method 1): Create empty columns for redshift/classification info
         # patch_table.add_column(np.nan, name='Z')

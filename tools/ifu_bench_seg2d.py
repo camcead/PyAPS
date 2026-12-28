@@ -7,9 +7,11 @@ field_dir holds the stackcube_*.fit of one observation (the arms) and the single
 is I0D1 to I3D3 (aps_ifu_segment_options), or "all". With one option the products go to out_dir, with several to
 out_dir/<option>:
 
-    patches.fits   one row per patch: id, RA_icrs, DEC_icrs, A_world, B_world (full axes, deg), angle, type,
+    patches.fits   one row per patch: id, RA_icrs, DEC_icrs, A_world, B_world, angle (the smallest ellipse around
+                   the patch; full axes, deg), type,
                    parent_id (0: not inside another one), snr, flags (1 possible blend, 2 reaches the field edge),
-                   rule, NPIX, SPAXELS (0-based y * nx + x on the cube grid; the area of the patch)
+                   rule, NPIX, OUTSIDE (share of the ellipse's data pixels outside the area), CENTRES_IN (other patch
+                   centres inside the ellipse), SPAXELS (0-based y * nx + x on the cube grid; the area of the patch)
     segments.fits  the patches that are not inside another one (pixel = id), children.fits the others
     noise.fits     the S/N map of the detection
     run.json       thresholds, PSF, sky correction and level, code version
@@ -170,18 +172,22 @@ def write(field, out, patches, snr, info):
     rows = []
     parents, children = np.zeros(field.shape, np.int32), np.zeros(field.shape, np.int32)
     for k, (patch, area) in enumerate(zip(kept, found)):
-        ra, dec = wcs.all_pix2world(patch["x"], patch["y"], 0)
+        x, y, a, b, angle = seg.enclosing_ellipse(area["region"], field.pixscale)
+        inside = seg.inside_ellipse(field.shape, x, y, a, b, angle, field.pixscale) & field.footprint
+        outside = 1.0 - (inside & area["region"]).sum() / max(int(inside.sum()), 1)
+        others = sum(bool(inside[int(round(o["y"])), int(round(o["x"]))]) for j, o in enumerate(kept) if j != k)
+        ra, dec = wcs.all_pix2world(x, y, 0)
         place = SkyCoord(float(ra) * u.deg, float(dec) * u.deg, frame=frame).icrs
-        a, b, angle = seg.moments_ellipse(area["region"], patch["x"], patch["y"], field.pixscale)
         parent = area["parent"] + 1
         (children if parent else parents)[area["region"]] = k + 1
         rows.append((k + 1, place.ra.deg, place.dec.deg, a / 3600.0, b / 3600.0, angle, "T", parent,
                      float(np.max(snr[area["region"]])), int(area["blend"]) + 2 * int(area["truncated"]), area["rule"],
-                     int(area["region"].sum()), np.flatnonzero(area["region"]).astype(np.int32)))
+                     int(area["region"].sum()), float(outside), int(others),
+                     np.flatnonzero(area["region"]).astype(np.int32)))
     names = ("id", "RA_icrs", "DEC_icrs", "A_world", "B_world", "angle", "type", "parent_id", "snr", "flags", "rule",
-             "NPIX", "SPAXELS")
+             "NPIX", "OUTSIDE", "CENTRES_IN", "SPAXELS")
     columns = list(zip(*rows)) if rows else [[] for _ in names]
-    formats = ("K", "D", "D", "D", "D", "D", "1A", "K", "E", "K", "8A", "K", "PJ()")
+    formats = ("K", "D", "D", "D", "D", "D", "1A", "K", "E", "K", "8A", "K", "E", "K", "PJ()")
     cards = []
     for name, form, values in zip(names, formats, columns):
         if form == "PJ()":

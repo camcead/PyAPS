@@ -16,8 +16,9 @@ Layout of the map file:
                        OWNER layer cannot hold.
 
 With ``seg2d_region = segment`` (aps_ifu_segment) the rows of the detections have AREA set: their spaxels are the
-detected area (RULE: 'large' or 'compact'; TRUNCATED: it touches the edge of the field), the aperture is the ellipse
-with the same moments, and the stages apply no size factor to them. A patch inside another one (PARENT: the id of
+detected area (RULE: 'large' or 'compact'; TRUNCATED: it touches the edge of the field) and the aperture is the
+smallest ellipse around it. The stages extract that ellipse, with no size factor; the area is the record of what was
+detected (and what "inside a patch" means, area_mask). A patch inside another one (PARENT: the id of
 that row, else 0) shares its spaxels with it: both spectra are made from them, so their fluxes must not be added.
 BLEND: the patch holds a component that was not secure enough to be a patch of its own.
 """
@@ -209,13 +210,23 @@ class PatchRegions:
 
 
     def for_row(self, row, aperture):
-        """(APS_IDs or None, aperture, is_area) for a table row whose stage would take the ellipse `aperture`: the
-        detected area of the row when it has one, without the stage's size factor; else the region of `aperture`"""
+        """(APS_IDs or None, aperture, is_area) for a table row whose stage would take the ellipse `aperture`: a row
+        of a detected area takes its own ellipse without the stage's size factor; else the region of `aperture`"""
         own = aperture_of(row)
         index = _find(self.apertures, own)
         if index is not None and self.area[index]:
-            return (self.spaxels[index] + 1).astype(np.int32), own, True
+            return None, own, True
         return self.aps_ids(aperture), aperture, False
+
+    def area_mask(self, shape):
+        """the pixels of all detected areas (not of their ellipses) on the cube grid `shape`; None without areas"""
+        if not any(self.area):
+            return None
+        mask = np.zeros(shape, bool)
+        for spaxels, area in zip(self.spaxels, self.area):
+            if area:
+                mask.ravel()[spaxels] = True
+        return mask
 
 
 def select(region, aps_ids, area):
