@@ -119,3 +119,40 @@ def test_the_correction_takes_the_share_of_the_sky_off_the_blue_arm(tmp_path, mo
     correction, sigma, infos = seg.slit_correction(["stackcube_1.fit"], None, (4, 5))
     assert np.allclose(correction.ravel()[:4], -1.0, atol=1e-5) and np.all(correction.ravel()[4:] == 0)
     assert len(infos) == 1 and sigma == pytest.approx(0.1, rel=1e-4)
+
+
+def lattice(shape):
+    """fibre footprints with gaps, as an undithered cube"""
+    yy, xx = np.indices(shape)
+    return ((xx % 8) < 5) & ((yy % 8) < 5)
+
+
+def test_the_noise_map_follows_the_noise_and_counts_the_gaps():
+    rng = np.random.default_rng(1)
+    shape = (120, 120)
+    foot = lattice(shape)
+    sigma = np.where(np.indices(shape)[1] < 60, 1.0, 3.0)        # a bright half
+    images = [np.where(foot, rng.normal(0.0, 1.0, shape) * sigma, np.nan) for _ in range(3)]
+    outline = seg.field_outline(foot)
+    kernel = seg.psf_kernel(5.2)
+    noise = seg.NoiseMap(outline, 16, images=images).of_filtered(kernel)
+    truth = np.nanstd([seg.filtered(np.where(foot, rng.normal(0.0, 1.0, shape), np.nan), kernel)[8:-8, 8:-8]
+                       for _ in range(20)])
+    assert np.nanmedian(noise[20:100, 10:40]) == pytest.approx(truth, rel=0.15)
+    assert np.nanmedian(noise[20:100, 80:110]) == pytest.approx(3 * truth, rel=0.15)
+    one = seg.NoiseMap(outline, 16, variance=np.where(foot, sigma ** 2, np.nan)).of_filtered(kernel)
+    assert np.nanmedian(one[20:100, 10:40]) == pytest.approx(truth, rel=0.25)
+    assert np.isnan(noise[~outline]).all()
+    with pytest.raises(ValueError):
+        seg.NoiseMap(outline, 16)
+
+
+def test_a_source_on_gaps_keeps_its_place_in_the_filtered_image():
+    shape = (80, 80)
+    foot = lattice(shape)
+    yy, xx = np.indices(shape)
+    source = np.where(foot, np.exp(-0.5 * ((xx - 39.0) ** 2 + (yy - 46.0) ** 2) / 2.2 ** 2), np.nan)
+    smooth = seg.filtered(source, seg.psf_kernel(5.2))
+    peak = np.unravel_index(np.nanargmax(smooth), shape)
+    assert abs(peak[1] - 39) <= 1 and abs(peak[0] - 46) <= 1
+    assert np.isfinite(smooth[seg.field_outline(foot)]).all()

@@ -18,6 +18,8 @@ from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
+from scipy import ndimage
+from scipy.signal import fftconvolve
 
 HALF_FIBRE = 1.3        # arcsec: a larger median difference of the two position columns flags the observation
 _DECIMALS = 8           # degrees: two TARG positions are one fibre to this many decimals
@@ -283,3 +285,109 @@ def slit_correction(infiles, header, shape, **apsob_flags):
         return np.zeros(shape), 0.0, []
     grid = aps_ifu_noise.grid_fibres(*(np.concatenate(v) for v in (ra, dec, delta)), header, shape)
     return np.nan_to_num(grid), float(np.mean([i["sigma"] for i in infos])), infos
+
+
+# ---------------------------------------------------------------- the noise map and the gap-aware image
+FWHM_SIGMA = 2.3548
+GAP_PX = 4                  # half-width of the largest gap between fibres that is part of the field
+MIN_COVER = 0.05            # share of a kernel that must lie on data
+NOISE_WINDOW_PSF = 2.0      # radius of the window of the local rms of the difference images, in PSF widths
+CLIP_SIGMA = 5.0            # a single cosmic ray does not set the local rms
+
+
+def disc(radius):
+    r = int(np.ceil(radius))
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    return xx ** 2 + yy ** 2 <= radius ** 2 + 1e-9
+
+
+def field_outline(footprint):
+    """the field: the pixels with data and the gaps between fibres"""
+    pad = GAP_PX + 1
+    closed = ndimage.binary_closing(np.pad(footprint, pad), structure=disc(GAP_PX))
+    return ndimage.binary_fill_holes(closed)[pad:-pad, pad:-pad] | footprint
+
+
+def psf_kernel(fwhm_pix):
+    sigma = fwhm_pix / FWHM_SIGMA
+    r = int(np.ceil(3.0 * sigma))
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    kernel = np.exp(-0.5 * (xx ** 2 + yy ** 2) / sigma ** 2)
+    return kernel / kernel.sum()
+
+
+def filtered(image, kernel):
+    """gap-aware filtering: the kernel average of the data under it (NaN where there is too little)"""
+    data = np.isfinite(image)
+    total = fftconvolve(np.where(data, image, 0.0), kernel, mode="same")
+    cover = fftconvolve(data.astype(float), kernel, mode="same")
+    return np.where(cover >= MIN_COVER * kernel.sum(), total / np.maximum(cover, 1e-12), np.nan)
+
+
+def local_rms(images, outline, radius):
+    """rms about zero of noise images in discs of `radius` pixels, pooled over the images; NaN outside `outline`"""
+    window = disc(radius).astype(float)
+    total, count = 0.0, 0.0
+    for image in images:
+        data = np.isfinite(image) & outline
+        limit = CLIP_SIGMA * _spread(image[data])
+        square = np.where(data, np.minimum(np.abs(np.nan_to_num(image)), limit) ** 2, 0.0)
+        total = total + fftconvolve(square, window, mode="same")
+        count = count + fftconvolve(data.astype(float), window, mode="same")
+    rms = np.sqrt(np.maximum(total, 0.0) / np.maximum(count, 1.0))
+    return np.where(outline, rms, np.nan)
+
+
+class NoiseMap:
+    """Noise of the filtered white image, pixel by pixel.
+
+    images   : exposure-difference images on the grid, scaled to the white image (two exposures or more)
+    variance : variance of the spaxels of the white image (one exposure), with eta the shared-fibre factor as a
+               function of the number of spaxels summed
+    window   : radius (pixels) of the local rms of the difference images
+    Both hold the noise of the light of a source itself, so the noise rises on bright sources.
+    """
+
+    def __init__(self, outline, window, images=(), variance=None, eta=None):
+        self.outline, self.window = outline, window
+        self.images = [np.asarray(i, float) for i in images]
+        self.variance = None if variance is None else np.asarray(variance, float)
+        self.eta = eta
+        if not self.images and self.variance is None:
+            raise ValueError("NoiseMap needs difference images or the variance of the white image")
+
+    def of_filtered(self, kernel):
+        """noise of filtered(white, kernel)"""
+        if self.images:
+            return local_rms([filtered(i, kernel) for i in self.images], self.outline, self.window)
+        data = np.isfinite(self.variance)
+        cover = fftconvolve(data.astype(float), kernel, mode="same")
+        total = fftconvolve(np.where(data, self.variance, 0.0), kernel ** 2, mode="same")
+        squares = fftconvolve(data.astype(float), kernel ** 2, mode="same")
+        summed = float(kernel.sum() ** 2 / np.sum(kernel ** 2))       # number of spaxels the kernel averages
+        factor = 1.0 if self.eta is None else float(np.ravel(self.eta(summed))[0])
+        # weights kernel / cover; where few data lie under the kernel the error is that of the data there
+        out = factor * np.sqrt(np.maximum(total, 0.0)) / np.maximum(cover, 1e-12)
+        return np.where(self.outline & (squares > 1e-12) & (cover >= MIN_COVER * kernel.sum()), out, np.nan)
+
+
+def noise_images(infiles, white, header, mask, pixscale, **apsob_flags):
+    """the exposure-difference images of aps_ifu_noise with the fibres at FIBRERA/FIBREDEC, scaled to the white
+    image; [] with fewer than two usable exposures"""
+    from PyAPS import aps_ifu_collapse, aps_ifu_noise
+
+    exposures = []
+    for files in aps_ifu_noise.exposure_groups(infiles):
+        try:
+            arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, **apsob_flags)
+            value = aps_ifu_collapse.collapse_spectra(arms).image
+            ra, dec, _nspec = place_on_cube(files, ra, dec)
+        except Exception as err:
+            print("WARNING: noise image: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
+            continue
+        use = np.isfinite(value) & np.isfinite(ra) & (targuse != "S")
+        exposures.append((ra[use], dec[use], value[use]))
+    if len(exposures) < 2:
+        return []
+    raw = aps_ifu_noise.signed_images(exposures, white, header, white.shape)
+    return aps_ifu_noise.scale_to(raw, white, mask, pixscale)

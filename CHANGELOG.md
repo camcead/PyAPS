@@ -16,6 +16,9 @@ All notable changes to PyAPS are documented here. The format follows
   error; an exposure the gate refuses gets the pooled value of 1.1 per cent. `load_arms` takes `skysub=False`.
   On 8 development observations (23 blue exposures) the gate applied it to 13 and lowered the object-block rms in all
   13; on the red arm it is not used.
+- Step 3, noise of the filtered white image: the local rms (disc of radius 2 PSF widths) of the filtered
+  exposure-difference images, fibres at FIBRERA/FIBREDEC; with one exposure the variance of the white image with the
+  shared-fibre factor. The filter is gap-aware: the kernel average of the data under it.
 
 ### Added (IFU seg2d: patch areas grown from the data, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 
