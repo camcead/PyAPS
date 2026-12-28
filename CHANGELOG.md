@@ -13,6 +13,12 @@ All notable changes to PyAPS are documented here. The format follows
 - The factor 3 on the ExGal aperture of a single source depended on redrock's 2nd and 3rd class guesses. It now counts the sources of the patch table, not its class rows. Apertures can differ from before.
 - A stage could end successfully without a product. `IFU_ExGal` / `IFU_Gal` now fail when they attempted any patch and wrote none (before: only from 10 patches on), when no patch of the table has a class and a redshift, and a merge that writes no file is no longer counted as written.
 - Tests: `tests/test_ifu_failures.py`.
+### Fixed (IFU seg2d sep: patches made of noise, 2026-12-28)
+- With the automatic minimum area (the default), a smooth white image gave areas of 3-8 pixels, below one fibre, and noise peaks became patches. The area is now never below one fibre (21 pixels for LIFU). On 20 development cubes, detections without a catalogue counterpart went from 284 to 63; catalogue objects found 73 to 70 of 132, of which by chance 9.0 to 6.8. Mean false count per field on noise unchanged (0.75, 0.76); it rose on two undithered cubes, where the calibrated threshold came out lower. Tests: `tests/test_seg2d_robust.py`.
+
+### Fixed (IFU seg2d layered: images with nothing to measure, crowded fields, 2026-12-28)
+- An image without data, or with one value everywhere, raised an error; it now gives no objects, with a warning and `noise_source: no usable image` in the seg2d summary, as sep mode gives none.
+- A crowded field (more than 40 sharp peaks) is now said to be one: a warning, and `n_peaks` and `crowded` in the summary. In such fields star clumps can be taken for large objects and sources are missed; `seg2d_mode: sep` is safer there. Detection itself is unchanged. Tests: `tests/test_ifu_layered.py`.
 
 ### Changed (IFU: very small Voronoi bins join a neighbour, 2026-12-28)
 - With the target on the S/N with shared fibres, a faint field could get a few large bins and fragments of S/N below 1 between them. A bin below half the target is now merged into an adjacent bin; where that would leave fewer than three bins, a quarter of the target is tried once. Fields without such a bin are unchanged. Tests: `tests/test_ifu_binning.py`.
