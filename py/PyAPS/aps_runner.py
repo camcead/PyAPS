@@ -1511,6 +1511,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     # off: the candidate table as before; on: every candidate verified on the single exposures (no patches)
     seg3d_verify = get_ifu_param(conf_json, conf, 'seg3d_verify', 'False')
     seg3d_verify_alpha = get_ifu_param(conf_json, conf, 'seg3d_verify_alpha', '0.05')
+    seg3d_verify_local_zones = get_ifu_param(conf_json, conf, 'seg3d_verify_local_zones', 'False')
+    seg3d_verify_pool = get_ifu_param(conf_json, conf, 'seg3d_verify_pool', 'None')
     # off: ExGal and Gal take the ellipses of the patch table; on: the spaxels of each patch from a patch map
     patch_map = get_ifu_param(conf_json, conf, 'patch_map', 'False')
 
@@ -1588,6 +1590,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_merge_outline ' + seg3d_merge_outline
         + ' --seg3d_verify ' + seg3d_verify
         + ' --seg3d_verify_alpha ' + seg3d_verify_alpha
+        + ' --seg3d_verify_local_zones ' + seg3d_verify_local_zones
+        + ' --seg3d_verify_pool ' + seg3d_verify_pool
         + ' --patch_map '          + patch_map
         + ' --class_z_rad '            + class_z_rad
         + ' --class_patch '            + conf['class_patch']

@@ -386,3 +386,53 @@ def test_shifted_exposures_cannot_match_a_line(tmp_path):
                                  np.random.default_rng(1))[2] == 0
     assert all(abs(e["wave"] - LINE) >= 2 for e in first)
     assert max((e["score"] for e in first), default=0) < 100          # the line itself scores several hundred
+
+
+def test_with_local_zones_no_shifted_read_is_near_a_real_detection(tmp_path):
+    """Two lines of one object 40 A apart, and the object excluded from the seeds: read shifted, one line would
+    meet the other in the other exposures. With local zones the control does not look there."""
+    cube = write_field(tmp_path, [(0.0, 0.0, 1.5, 80.0, None)])
+    arm = verify.read_arm(cube)
+    lines = [verify.filtered(e, WIDTH) for e in arm]
+    real = [(RA, DEC, LINE), (RA, DEC, LINE + 40.0)]
+    events = verify.shifted_events(MODEL, arm, lines, WIDTH, [], 0.15, verify.VerifyConfig(local_zones=True),
+                                   np.random.default_rng(1), real)[0]
+    zone = max(verify.LIT_HALF_WIDTHS * WIDTH, verify.LIT_MIN_CHANNELS * STEP)
+    for e in events:
+        near = np.hypot((e["ra"] - RA) * np.cos(np.radians(DEC)), e["dec"] - DEC) * 3600
+        if near < MODEL.reach:
+            assert all(abs(e["wave"] - w) >= zone for _, _, w in real)
+    # far from every real detection the control still runs
+    assert verify.shifted_events(MODEL, arm, lines, WIDTH, [], 0.15, verify.VerifyConfig(local_zones=True),
+                                 np.random.default_rng(1), real)[2] > 0
+
+
+def test_a_pooled_control_gives_a_threshold_to_a_field_with_no_real_line(tmp_path):
+    pool = dict(events=[dict(score=20.0 + n, weight=1.0) for n in range(10)], trials=200000)
+    events = [event(12.0, wave=4200)]
+    alone = verify.judge([row(3.0)], events, alpha=0.05, n_shifts=20, n_trials=1000, windows=[],
+                         high_resolution=True, psf=2.8, reach=6.0)[1]
+    pooled = verify.judge([row(3.0)], events, alpha=0.05, n_shifts=20, n_trials=1000, windows=[],
+                          high_resolution=True, psf=2.8, reach=6.0, pool=pool)[1]
+    assert alone["threshold"] is None
+    assert pooled["threshold"] is not None and pooled["expected_false"] <= 0.05
+    verdicts = verify.judge([row(200.0)], events, alpha=0.05, n_shifts=20, n_trials=1000, windows=[],
+                            high_resolution=True, psf=2.8, reach=6.0, pool=pool)[0]
+    assert verdicts[0]["outcome"] == "confirmed"
+
+
+def test_the_pool_file_keeps_the_events_and_the_number_of_fits(tmp_path):
+    names = []
+    for k in range(2):
+        main = fits.BinTableHDU(Table({"x": [1]}))
+        main.header["S3MODE"], main.header["S3NTRIAL"] = "LOWRES", 500 * (k + 1)
+        shifted = fits.BinTableHDU(Table({"score": [10.0 + k], "weight": [1.5]}), name="SEG3DSHIFT")
+        names.append(str(tmp_path / f"f{k}.fits"))
+        fits.HDUList([fits.PrimaryHDU(), main, shifted]).writeto(names[-1])
+    path = str(tmp_path / "pool.fits")
+    assert verify.write_pool(path, names) == 2
+    pool = verify.load_pool(path, "LOWRES")
+    assert pool["trials"] == 1500 and sorted(e["score"] for e in pool["events"]) == [10.0, 11.0]
+    assert verify.load_pool(None, "LOWRES") is None
+    with pytest.raises(ValueError):
+        verify.load_pool(path, "HIGHRES")

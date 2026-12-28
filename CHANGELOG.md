@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU seg3d verification: two settings for the shifted-exposure control, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `seg3d_verify_local_zones`: the shifted exposures are never read near a real detection at that place. `seg3d_verify_pool`: the expected false number from the shifted events of like fields, so that a field with no bright line has a threshold. Without them nothing changes.
+
 ### Added (IFU seg3d: line search on the fibres of the single exposures, 2026-12-28; benchmark option, not used by the runner)
 - `python -m PyAPS.aps_ifu_fibre_search <cubes> --out <dir> [--clean C2] [--parents <file>]`: a matched filter on the fibres of all exposures (no resampled cube), both signs, with the S/N of every exposure and the exposure score of `seg3d_verify` (`candidates.fits`, `confirm_V1.fits`). The bright-source mask is only a flag. Module `aps_ifu_fibre_search.py`.
 - `aps_ifu_clean.py`: events narrower than the line width, either sign, in single exposures (`--clean C2`). Tests: `tests/test_ifu_clean.py`, `tests/test_ifu_fibre_search.py`.
