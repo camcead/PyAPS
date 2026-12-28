@@ -32,6 +32,7 @@ from scipy import sparse
 import PyAPS
 from PyAPS import aps_constants
 from PyAPS import aps_slurm_resources as slres
+from PyAPS import aps_ifu_patch_status
 from PyAPS.apsPlot import export as plot_export
 from PyAPS.aps_utils import (
     APSOB,
@@ -1429,9 +1430,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     if patch_file is not None:
         patch_for_analyse = patch_file
     else:
-        # _mod file is written by aps_ifu_prepare.py when multi-class splitting occurs.
-        # If it does not exist (single-class field), fall back to the base targets file.
-        # The workers handle both cases — we generate the _mod path here for the script.
+        # aps_ifu_prepare.py always writes the _mod file when it succeeds. No fall-back: if the file is
+        # missing the preparation failed and ExGal/Gal fail too (the old one is removed below).
         patch_for_analyse = outpath.joinpath(
             headname + '_targets_mod' + conf['fsuffix']
         )
@@ -1666,6 +1666,13 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --rvs_config '       + str(Path(conf['config_RVS']))
     )
 
+    # ExGal and Gal run whatever happens to the preparation (afterany), so the patch files of an earlier run go first:
+    # when the chain is submitted (the preparation job may never start) and again when the preparation job starts.
+    clear_stale = None
+    if patch_file is None:
+        clear_stale = aps_ifu_patch_status.remove_command(outpath, headname, conf['fsuffix'])
+        command_dict['IFU_Prepare'] = clear_stale + ' ; ' + command_dict['IFU_Prepare']
+
     #########################################################################################
     ## Write the FULL (kiko-ready) script
 
@@ -1730,6 +1737,10 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         for keys in l1_info.keys():
             out_script.write('# %-30s : %s \n' % (keys, l1_info[keys]))
         out_script.write("# \n")
+
+        if clear_stale:
+            out_script.write("# Patch files of an earlier run \n")
+            out_script.write(clear_stale + " \n")
 
         # Stage 1: Prepare  (no dependency)
         out_script.write("# Stage 1: Preparation \n")

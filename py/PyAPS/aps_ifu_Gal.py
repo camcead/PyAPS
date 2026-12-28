@@ -37,6 +37,7 @@ from PyAPS.aps_ifu_utils import (
     test_patch_table,
 )
 from PyAPS.aps_L2merge import ifuGalL2merge
+from PyAPS import aps_ifu_patch_status
 from PyAPS.aps_utils import APSOB, fix_non_unicode_string, gen_targlist
 from PyAPS import ExGalPrepare as ExGalPrepare
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
@@ -707,6 +708,9 @@ def ifu_Gal(
     from PyAPS import aps_ifu_patch_pool as pool
     tally = PatchTally('Gal', outpath, headname)
 
+    # The central target gives way to the extracted ones only when one of them can be analysed
+    has_targets = aps_ifu_patch_status.count_usable(wp_table, types=("T",)) > 0
+
     # Pass 1 (cheap, in table order): which rows are patches to run
     tasks = []
     for trgs in wp_table:
@@ -721,7 +725,7 @@ def ifu_Gal(
         if (
             not patch_array_mode
             and str(trgs["type"]).replace(" ", "").upper() == "C"
-            and "T" in list(wp_table["type"])
+            and has_targets
         ):
             print("** GAL: skip Central target  id=%d" % trgs["id"])
             proper_targets -= 1
@@ -789,6 +793,8 @@ def ifu_Gal(
         sys.exit("All Gal targets failed")
     if nothing_written:
         sys.exit("No Gal product was written for any of the %d attempted patches" % tally.n['attempted'])
+    if not tally.n['attempted'] and not aps_ifu_patch_status.count_usable(wp_table):
+        sys.exit("No Gal product: no patch of the table has a class and a redshift")
 
 
 def _run_gal_patch(task, inner, ctx):
@@ -919,12 +925,16 @@ def _run_gal_patch(task, inner, ctx):
         else:
             print("INFO: FERRE skipped (ferre_exe or ferre_templates not set)")
 
-        ifuGalL2merge(
+        merged = ifuGalL2merge(
             infiles, outpath, patch_headname,
             wlranges=ctx["wlranges"], outfile_suffix="_APS",
             patch_area=patch_area, patch_id=patch_id, zwarn=task.get("zwarn"),
             UAPSID=ctx["UAPSID"], no_spec_ext=ctx["no_spec_ext"])
-        answer["outcome"] = "written"
+        if merged == -1:                       # no table or no binned spectra: no file was written
+            print("** GAL FAILED  id=%d: the merge wrote no product" % patch_id)
+            answer["fault"] = True
+        else:
+            answer["outcome"] = "written"
 
     except Exception as _exc:
         answer["outcome"] = ("no_valid_spaxels"
