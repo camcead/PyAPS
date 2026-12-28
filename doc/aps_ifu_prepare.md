@@ -869,8 +869,8 @@ any other merged candidate.
 #### Verification on the single exposures (`seg3d_verify`, off by default)
 
 `--seg3d_verify True` (runner key `seg3d_verify`) asks of every line candidate, **of both signs**: is it a source on
-the sky, or is one exposure enough to explain it? It writes its answer to the candidate table only. No candidate is
-removed, no patch is made (`seg3d_merge` is skipped with a warning), and no redshift or catalogue enters. It replaces,
+the sky, or is one exposure enough to explain it? It writes its answer to the candidate table (and a list of the
+uncertain ones). No candidate is removed, no patch is made (`seg3d_merge` is skipped with a warning), and no redshift or catalogue enters. It replaces,
 for that run, the test "3 sigma without the strongest exposure". Module: `aps_ifu_seg3d_verify.py`.
 
 **Exposure score.** The line flux and its error are measured in every fibre of every single exposure within 6" of the
@@ -906,6 +906,49 @@ removed real nebulae. The cause of the pile-ups is not established.
 **Absorption is not noise.** A sign-flipped detection on detected continuum (`exp_cont_sigma` above 3, the fibre level
 against the other fibres) and not deeper than that continuum (`exp_line_to_cont` up to 1) is a real absorption line
 (`verify_absorption` True) and is not counted as false.
+
+**Threshold of the field.** The exposures are read against each other shifted in wavelength, so that no real line can
+match: seeds are the peaks of single fibres (above 4 sigma, away from continuum sources); each seed's own exposure
+stays and the others are read 30 to 150 A away (20 random shifts, fixed seed), leaving out wavelengths where the
+field has a true detection. What still passes a score, divided by the number of shifts, is the expected number of
+false confirmations at that score; the upper limit of the Poisson count is used, not the count. The threshold `T` is
+the lowest score (not below 9) with expected / confirmed at most `seg3d_verify_alpha` (default 0.05). If no score
+does that, nothing is confirmed in the field. Where no shifted fit could be made at all there is no control, and
+nothing is confirmed either (`S3NTRIAL` 0).
+
+| `verify_outcome` | rule |
+|---|---|
+| `confirmed` | score above `T`, not at a fixed wavelength; at low resolution at least two lines at the place |
+| `uncertain` | score 9 to `T`; a fixed wavelength with score 9 or more; one line above `T` at low resolution; several lines at a place that cannot be tested |
+| `rejected` | the rest, kept in the table with the reason (`verify_reason`) |
+
+`rejected` is not proof of nothing: it includes real point sources that only one exposure saw. Confirmed (and
+demoted single) lines whose fitted places agree within their errors (at least 1", at most the fibre combined with the
+seeing) share a `verify_source` number. With one exposure per arm nothing can be tested: `one exposure, not
+verifiable`.
+
+**Positive and control sets.** The sign-flipped detections come from the same search, vetoes, masks, arm merge,
+score and fixed-wavelength windows as the candidates; only the absorption rule removes flipped ones alone. The
+shifted exposures are not the same selection: their seeds are single-fibre peaks away from continuum sources (the
+same radius as the search mask), and the S/N cut of the search is replaced by a chi-square floor (`S3MINTS`). The
+threshold is set on the shifted events only; the sign-flipped side is not used to set it, only to check it.
+
+**Cross-check.** Sign-flipped detections that pass `T` (fixed wavelengths and absorption lines left out) are counted.
+More than the expected number means an unmodelled residual: header `S3WARN`, and `verify_warning` on the confirmed
+lines.
+
+**Output** (`--seg3d_verify True`):
+
+- `<head>_seg3d_candidates.fits`: the table with the columns above plus `verify_outcome`, `verify_source`,
+  `verify_warning`; extensions `SEG3DFLIP` and `SEG3DSHIFT` (the shifted events). Header: `S3THRESH` (-1: none),
+  `S3ALPHA`, `S3EXPF` (expected false), `S3NCONF`, `S3NUNC`, `S3NFLIP`, `S3WARN`, `S3NSHIFT`, `S3NTRIAL`, `S3SEED`,
+  `S3MINTS`,
+  `S3PSF`, `S3MODE`, `S3RANGE`.
+- `<head>_seg3d_uncertain.fits`: the uncertain candidates with score and reason, and a 12" continuum-removed line
+  image of each (extension `STAMPS`).
+
+The same input gives the same output. Lines of one exposure, sources covered by one exposure only, single-exposure
+fields and the mIFU are not solved by this test.
 
 ---
 

@@ -1720,6 +1720,34 @@ def line_image(cube_file: str, lines: list[tuple[float, float]]):
     return top, weight, wcs
 
 
+STAMP_HALF_ARCSEC = 6.0          # half size of the small image of an uncertain candidate
+
+
+def line_stamps(table: Table, arms: list[tuple[str, float, float]]) -> np.ndarray:
+    """Continuum-removed narrow-band image round each candidate of a table, at the cube's own spaxels:
+    (rows, ny, nx), nan outside the cube."""
+    if not len(table):
+        return np.zeros((0, 1, 1), np.float32)
+    with fits.open(arms[0][0], memmap=True) as hdul:
+        pixscale = float(np.abs(WCS(hdul[1].header).celestial.proj_plane_pixel_scales()[0].to_value("arcsec")))
+    half = int(round(STAMP_HALF_ARCSEC / pixscale))
+    stamps = np.full((len(table), 2 * half + 1, 2 * half + 1), np.nan, np.float32)
+    for n, row in enumerate(table):
+        arm = int(row["exp_arm"]) if int(row["exp_arm"]) >= 0 else next(
+            (k for k, (_, lo, hi) in enumerate(arms) if lo <= row["wave_A"] <= hi), 0)
+        width = float(np.nan_to_num(row["exp_width_A"]))
+        top, weight, wcs = line_image(arms[arm][0], [(float(row["wave_A"]),
+                                                      max(width, OUTLINE_MIN_HALF_WIDTH_A))])
+        x, y = (int(round(float(v))) for v in wcs.world_to_pixel_values(row["RA_icrs"], row["DEC_icrs"]))
+        image = np.where(weight > 0, top / np.where(weight > 0, weight, 1), np.nan)
+        y0, x0 = y - half, x - half
+        ys, xs = slice(max(y0, 0), min(y0 + 2 * half + 1, image.shape[0])), slice(max(x0, 0),
+                                                                              min(x0 + 2 * half + 1, image.shape[1]))
+        if ys.stop > ys.start and xs.stop > xs.start:
+            stamps[n, ys.start - y0:ys.stop - y0, xs.start - x0:xs.stop - x0] = image[ys, xs]
+    return stamps
+
+
 def measure_outline(top: np.ndarray, weight: np.ndarray, x: float, y: float, pixscale_arcsec: float):
     """Outline of the source at pixel (x, y) of a line image: the connected region of the smoothed signal above the
     higher of OUTLINE_SIGMA (noise measured around it) and OUTLINE_PEAK_FRACTION of its peak. Returns (x, y, major, minor, pixel angle in radians) with full axis
@@ -2326,7 +2354,7 @@ def run_seg3d(
     cands_neg: list[Candidate] = []
     raw_neg: list[Candidate] = []            # sign-flipped detections before any veto, for the loudest event
     arm_lists = []
-    bad_waves, k_values, loudest, dwl = [], [], [], []
+    bad_waves, k_values, loudest, dwl, arm_widths = [], [], [], [], []
     n_masked_wave = n_rej_npix = 0
     wcs_use, effective_pixscale, shape = None, pixscale_arcsec, None
 
@@ -2444,6 +2472,7 @@ def run_seg3d(
             raw_neg.extend(raw)
         loudest.append(loudest_event_snr(snr_neg))
         dwl.append(abs(float(cube.wave[1] - cube.wave[0])))
+        arm_widths.append([w * dwl[-1] for w in widths])
         del cube, residual, ivar_use, ivar_calibrated, snr_pos, snr_neg
 
     dwave = max(5.0, 4 * max(dwl))          # one line measured by two arms can peak a few Angstrom apart
@@ -2501,21 +2530,24 @@ def run_seg3d(
 
     checked, flipped_table = None, None
     if verify is not None:
-        checked = _verify(cands, cands_neg, [fname for fname, _, _ in arms], dwl, wcs_use, objects,
-                          vacuum=vacuum, config=verify)
-        print(f"  verification: flux error between exposures {checked['flux_error']:.3f} "
-              f"({checked['n_flux_ratios']} flux ratios of continuum sources)")
+        checked = _verify(cands, cands_neg, [fname for fname, _, _ in arms], dwl, arm_widths, wcs_use, objects,
+                          vacuum=vacuum, pixscale_arcsec=effective_pixscale, detection_threshold=threshold,
+                          config=verify)
         flipped_table = candidates_to_table(flag_line_only(cands_neg, objects), wcs_use,
                                             group_radius_px=group_radius_px, verify=True)
         centre = wcs_use.pixel_to_world((collapse.shape[1] - 1) / 2, (collapse.shape[0] - 1) / 2)
-        checked = dict({key: checked[key] for key in ("flux_error", "n_flux_ratios", "mode")},
-                       ra=float(centre.ra.deg), dec=float(centre.dec.deg))
+        checked = dict(checked, ra=float(centre.ra.deg), dec=float(centre.dec.deg))
     table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px,
                                 exposure_test=min_exposure_snr > 0, verify=verify is not None)
     if star_field is not None:                                  # columns added only, no candidate removed
         table = star_field.label_candidates(table)
     if outline:                                                 # columns added only, no candidate removed
         table = add_outlines(table, arms)
+    uncertain = stamps = None
+    if verify is not None:
+        uncertain = table[table["verify_outcome"] == aps_ifu_seg3d_verify.UNCERTAIN]
+        stamps = line_stamps(uncertain, arms)
+
     if len(table) > 0:
         line_only = table[table["no_continuum_counterpart"]]
         multi = np.unique(line_only["group_id"][line_only["n_group_lines"] > 1])
@@ -2533,12 +2565,14 @@ def run_seg3d(
         n_masked_wave=n_masked_wave, n_bright_masked=n_bright_masked,
         spatial_bin=spatial_bin, pixscale_arcsec=effective_pixscale, group_radius_px=group_radius_px,
         lmin=min(a[1] for a in arms), lmax=max(a[2] for a in arms), headname=headname,
-        verification=checked, flipped_table=flipped_table,
+        verification=checked, flipped_table=flipped_table, uncertain_table=uncertain, uncertain_stamps=stamps,
     )
 
 
-def _verify(cands, cands_neg, cube_files, dwl, wcs, objects, *, vacuum, config):
-    """Exposure score of the candidates and the sign-flipped detections; the result of each is set on it."""
+def _verify(cands, cands_neg, cube_files, dwl, arm_widths, wcs, objects, *, vacuum, pixscale_arcsec,
+            detection_threshold, config):
+    """Exposure score of the candidates and the sign-flipped detections, the shifted exposures and the outcomes;
+    the result of each candidate is set on it. Returns the summary of the field."""
     everything = list(cands) + list(cands_neg)
     def sky(x, y):
         if not len(x):
@@ -2547,10 +2581,34 @@ def _verify(cands, cands_neg, cube_files, dwl, wcs, objects, *, vacuum, config):
         return list(zip(np.atleast_1d(s.ra.deg).tolist(), np.atleast_1d(s.dec.deg).tolist()))
     places = sky([c.ix for c in everything], [c.iy for c in everything])
     waves = [c.wave - float(a2v(np.array([c.wave]))[0] - c.wave) if vacuum else c.wave for c in everything]
-    continuum = sky(objects["x"], objects["y"]) if len(objects) else []
-    checked = aps_ifu_seg3d_verify.verify_candidates(
-        everything, places, waves, [c.template_fwhm_pix * dwl[c.arm] for c in everything],
-        [1] * len(cands) + [-1] * len(cands_neg), cube_files, continuum, config)
-    for candidate, result in zip(everything, checked["results"]):
-        candidate.verify = result
-    return checked
+    continuum = [(ra, dec, float(np.sqrt(max(a * b, 0.0))) * pixscale_arcsec)
+                 for (ra, dec), a, b in zip(sky(objects["x"], objects["y"]), objects["a"], objects["b"])
+                 ] if len(objects) else []
+    signs = [1] * len(cands) + [-1] * len(cands_neg)
+    widths = [c.template_fwhm_pix * dwl[c.arm] for c in everything]
+    checked = aps_ifu_seg3d_verify.verify_candidates(everything, places, waves, widths, signs, cube_files,
+                                                     continuum, config, arm_widths_A=arm_widths)
+    rows = []
+    for c, place, wave, width, sign, result in zip(everything, places, waves, widths, signs, checked["results"]):
+        rows.append(dict(sign=sign, wave=wave, width=width, snr=c.snr, ra=result.get("ra", place[0]),
+                         dec=result.get("dec", place[1]), pos_error=result.get("pos_error", 0.0),
+                         score=result.get("score", np.nan), ts=result.get("ts", np.nan),
+                         fixed=result["fixed"], absorption=result.get("absorption", False)))
+    verdicts, summary = aps_ifu_seg3d_verify.judge(
+        rows, checked["events"], alpha=config.alpha, n_shifts=config.n_shifts, n_trials=checked["n_trials"],
+        windows=checked["windows"],
+        high_resolution=checked["high_resolution"], psf=checked["psf"], reach=checked["reach"],
+        scale=checked["scale"], detection_threshold=detection_threshold)
+    for candidate, result, verdict in zip(everything, checked["results"], verdicts):
+        candidate.verify = dict(result, outcome=verdict["outcome"], source=verdict["source"],
+                                warning=verdict["warning"], reason=verdict["reason"] or result["reason"])
+    summary.update({key: checked[key] for key in ("flux_error", "n_flux_ratios", "mode")}, seed=config.seed)
+    at = "none" if summary["threshold"] is None else f"{summary['threshold']:.1f}"
+    print(f"  verification: flux error between exposures {summary['flux_error']:.3f} "
+          f"({summary['n_flux_ratios']} flux ratios of continuum sources); threshold {at} at "
+          f"alpha={config.alpha:g}; {summary['n_confirmed']} confirmed, {summary['n_uncertain']} uncertain"
+          + (f"; {summary['n_flipped']} flipped above the threshold, {summary['expected_false']:.2f} expected"
+             if summary["threshold"] is not None else ""))
+    if summary["warning"]:
+        print("  WARNING: more sign-flipped detections pass than expected: the confirmed lines are flagged")
+    return summary

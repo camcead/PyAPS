@@ -1831,6 +1831,7 @@ def ifu_worker_prepare(
     # candidate's own narrow-band image (aps_ifu_seg3d.add_outlines)
     seg3d_merge_outline=False,
     seg3d_verify=False,
+    seg3d_verify_alpha=0.05,
     class_patch=False,
     class_templates=None,
     class_templates_ARC=None,
@@ -2082,12 +2083,15 @@ def ifu_worker_prepare(
                 group_radius_px=seg3d_group_radius_px,
                 group_min_lines=seg3d_merge_group_min_lines,
                 outline=seg3d_merge and seg3d_merge_outline,
-                verify=aps_ifu_seg3d_verify.VerifyConfig() if seg3d_verify else None,
+                verify=(aps_ifu_seg3d_verify.VerifyConfig(alpha=seg3d_verify_alpha) if seg3d_verify else None),
                 **star_labels,
             )
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
             if seg3d_verify:
                 aps_ifu_seg3d_verify.write_candidates(candidates_fname, seg3d_out)
+                uncertain_fname = Path(outpath) / f"{headname}_seg3d_uncertain.fits"
+                aps_ifu_seg3d_verify.write_uncertain(uncertain_fname, seg3d_out["uncertain_table"],
+                                                     seg3d_out["uncertain_stamps"], {"S3ALPHA": seg3d_verify_alpha})
             else:
                 seg3d_out["table"].write(str(candidates_fname), overwrite=True)
             print(f"INFO: seg3d candidate table written to {candidates_fname} "
@@ -2444,6 +2448,8 @@ def ifu_runner(options=None):
             (("--seg3d_verify",), dict(type=str2bool, default=False,
                 help="verify every line candidate on the single exposures and write the result to the seg3d "
                      "candidate table (no patches)")),
+            (("--seg3d_verify_alpha",), dict(type=float, default=0.05,
+                help="largest expected false fraction among the confirmed lines of --seg3d_verify")),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
@@ -2562,6 +2568,7 @@ def ifu_runner(options=None):
         seg3d_merge_extreme_safety_margin=seg3d_merge_extreme_safety_margin_val,
         seg3d_merge_outline=args.seg3d_merge_outline,
         seg3d_verify=args.seg3d_verify,
+        seg3d_verify_alpha=args.seg3d_verify_alpha,
         class_patch=args.class_patch,
         class_templates=args.class_templates,
         class_templates_ARC=args.class_templates_ARC,

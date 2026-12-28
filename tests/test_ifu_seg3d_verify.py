@@ -163,13 +163,21 @@ def cube_header():
 
 
 def cube_with_line(monkeypatch, cube_file):
-    """noise cube with one line at the field centre, in place of the L1 loader"""
+    """noise cube with one line at the field centre, written to the cube file and returned by the L1 loader"""
+    rng = np.random.default_rng(3)
+    data = rng.normal(0, 1, (len(WAVE), NY, NX))
+    yy, xx = np.mgrid[:NY, :NX]
+    spatial = np.exp(-0.5 * ((yy - (NY - 1) / 2) ** 2 + (xx - (NX - 1) / 2) ** 2) / 3.0 ** 2)
+    data += 3.0 * np.exp(-0.5 * ((WAVE - LINE) / 1.2) ** 2)[:, None, None] * spatial
+    header = cube_header()
+    header["CTYPE3"], header["CRVAL3"], header["CD3_3"], header["CRPIX3"] = "AWAV", WAVE[0], STEP, 1.0
+    primary = fits.getheader(cube_file, 0)
+    fits.HDUList([fits.PrimaryHDU(header=primary),
+                  fits.ImageHDU(data.astype(np.float32), header, name="BLUE_DATA"),
+                  fits.ImageHDU(np.ones(data.shape, np.float32), header, name="BLUE_IVAR")]
+                 ).writeto(cube_file, overwrite=True)
+
     def load(infiles, lmin, lmax, **kwargs):
-        rng = np.random.default_rng(3)
-        data = rng.normal(0, 1, (len(WAVE), NY, NX))
-        yy, xx = np.mgrid[:NY, :NX]
-        spatial = np.exp(-0.5 * ((yy - (NY - 1) / 2) ** 2 + (xx - (NX - 1) / 2) ** 2) / 3.0 ** 2)
-        data += 3.0 * np.exp(-0.5 * ((WAVE - LINE) / 1.2) ** 2)[:, None, None] * spatial
         return seg3d.Cube(data, np.ones_like(data), cube_header(), WAVE, np.ones((NY, NX)), np.ones((NY, NX)))
 
     monkeypatch.setattr(seg3d, "load_wavelength_range", load)
@@ -190,15 +198,23 @@ def test_run_seg3d_writes_the_score_of_both_signs(tmp_path, monkeypatch):
     cube_with_line(monkeypatch, cube)
     out = run(tmp_path, cube, verify=verify.VerifyConfig())
     row = at_line(out["table"])[0]
-    assert row["exp_score"] > 100 and row["verify_reason"] == verify.SCORED
+    assert row["exp_score"] > 100
     assert "exposure_snr" not in out["table"].colnames              # the older test is replaced
     assert out["flipped_table"].colnames == out["table"].colnames
     assert out["verification"]["flux_error"] == verify.FLUX_ERROR_DEFAULT
+    # one line alone cannot meet a false fraction of 5 %: the upper limit of no event is not zero
+    assert row["verify_outcome"] == verify.UNCERTAIN and out["verification"]["threshold"] is None
     path = tmp_path / "x_seg3d_candidates.fits"
     verify.write_candidates(path, out)
     with fits.open(path) as hdul:
         assert hdul[1].header["SEG3DVER"] and hdul["SEG3DFLIP"].data is not None
-        assert "exp_score" in hdul[1].columns.names
+        assert "exp_score" in hdul[1].columns.names and "SEG3DSHIFT" in hdul
+    side = tmp_path / "x_seg3d_uncertain.fits"
+    verify.write_uncertain(side, out["uncertain_table"], out["uncertain_stamps"], {"S3ALPHA": 0.05})
+    with fits.open(side) as hdul:
+        assert len(hdul[1].data) == len(out["uncertain_table"])
+        if len(out["uncertain_table"]):
+            assert hdul["STAMPS"].data.shape[0] == len(out["uncertain_table"])
 
 
 def test_run_seg3d_is_unchanged_without_verification(tmp_path, monkeypatch):
@@ -274,3 +290,99 @@ def test_the_table_script_finds_the_wavelength_that_piles_up_in_many_fields():
     spread = np.array([7872.0, 7878.0, 7884.0])      # counted together, but no window holds three of them
     assert script.windows(spread, np.arange(3), 40, 5000.0, 2500.0) == []
     assert script.group_fields([(10.0, 0.0), (10.01, 0.0), (11.0, 0.0)]) == ([0, 0, 1], 2)
+
+
+# ------------------------------------------------------------------ threshold and outcomes
+def event(score_, shift=0, wave=5000.0, ts=100.0, ra=RA):
+    return dict(shift=shift, score=score_, ts=ts, wave=wave, ra=ra, dec=DEC, width=2.0, weight=1.0)
+
+
+def test_events_of_one_shift_at_one_place_count_once():
+    events = [event(50), event(40, wave=5003), event(30, shift=1), event(20, wave=5100), event(15, ts=10),
+              event(12, ra=RA + 0.01)]
+    assert [e["score"] for e in verify.count_events(events, 25.0, [], 6.0)] == [50, 30, 20, 12]
+    assert [e["score"] for e in verify.count_events(events, 25.0, [(4990.0, 5010.0)], 6.0)] == [20]
+
+
+def test_the_threshold_is_the_lowest_score_with_a_false_fraction_within_alpha():
+    expected = verify.ExpectedFalse([event(20 + n, wave=4000 + 50 * n) for n in range(10)], n_shifts=20)
+    assert expected(100.0) == pytest.approx(1.84 / 20, abs=0.01)          # no event: the upper limit, not zero
+    assert verify.field_threshold([200.0], expected, 0.05) is None         # one line cannot meet 5 %
+    lines = [200.0] * 8
+    threshold = verify.field_threshold(lines, expected, 0.05)
+    assert expected(threshold) / 8 <= 0.05
+    assert expected(np.nextafter(threshold, 0)) / 8 > 0.05
+    assert verify.field_threshold([200.0] * 100, expected, 0.05) == verify.UNCERTAIN_MIN_SCORE
+
+
+def row(score_, wave=5000.0, x=0.0, sign=1, **extra):
+    base = dict(sign=sign, wave=wave, width=2.0, snr=8.0, ra=RA + x / 3600, dec=DEC, pos_error=0.3, score=score_,
+                ts=score_ + 50 if np.isfinite(score_) else np.nan, fixed=False, absorption=False)
+    return dict(base, **extra)
+
+
+def judged(rows, events=(), high=True, n_trials=1000):
+    return verify.judge(rows, list(events), alpha=0.05, n_shifts=20, n_trials=n_trials, windows=[],
+                        high_resolution=high, psf=2.8, reach=6.0)
+
+
+def test_the_three_outcomes():
+    rows = [row(200, 5000), row(180, 5100), row(5.0, 5200), row(np.nan, 5300, x=30),
+            row(150, 5400, fixed=True)]
+    verdicts, summary = judged(rows, [event(20, wave=4500)])
+    assert [v["outcome"] for v in verdicts] == ["confirmed", "confirmed", "rejected", "rejected", "uncertain"]
+    assert verdicts[0]["source"] == verdicts[1]["source"] >= 0
+    assert verdicts[3]["reason"] == verify.NOT_VERIFIABLE
+    assert summary["threshold"] is not None and summary["n_confirmed"] == 2 and not summary["warning"]
+
+
+def test_without_a_control_nothing_is_confirmed():
+    """no event because nothing was tried is not the same as no event in many tries"""
+    rows = [row(200, 5000), row(180, 5100)]
+    assert [v["outcome"] for v in judged(rows)[0]] == ["confirmed", "confirmed"]
+    verdicts, summary = judged(rows, n_trials=0)
+    assert summary["threshold"] is None and [v["outcome"] for v in verdicts] == ["uncertain"] * 2
+    assert verdicts[0]["reason"] == "no control in this field"
+    assert [v["outcome"] for v in judged([row(5.0)])[0]] == ["rejected"]          # no event, low score
+
+
+def test_without_a_threshold_nothing_is_confirmed():
+    verdicts, summary = judged([row(30)], [event(40, shift=n, wave=4000 + 20 * n) for n in range(20)])
+    assert summary["threshold"] is None and verdicts[0]["outcome"] == "uncertain"
+
+
+def test_at_low_resolution_a_place_with_one_line_stays_uncertain():
+    rows = [row(200, 5000), row(180, 5100), row(190, 5000, x=20), row(170, 5002, x=20)]
+    verdicts, _ = judged(rows, high=False)
+    assert [v["outcome"] for v in verdicts] == ["confirmed", "confirmed", "uncertain", "uncertain"]
+    assert verdicts[2]["reason"] == "single line at low resolution"
+    assert [v["outcome"] for v in judged(rows, high=True)[0]] == ["confirmed"] * 4
+
+
+def test_several_lines_at_an_untested_place_are_uncertain():
+    verdicts, _ = judged([row(np.nan, 5000), row(np.nan, 5100), row(np.nan, 5200, x=30)])
+    assert [v["outcome"] for v in verdicts] == ["uncertain", "uncertain", "rejected"]
+
+
+def test_more_flipped_than_expected_raises_the_warning_and_absorption_does_not_count():
+    lines = [row(200, 5000), row(180, 5100)]
+    absorbed = row(200, 5300, sign=-1, absorption=True)
+    assert not judged(lines + [absorbed])[1]["warning"]
+    verdicts, summary = judged(lines + [row(200, 5300, sign=-1)])
+    assert summary["warning"] and summary["n_flipped"] == 1 and verdicts[0]["warning"]
+    assert verdicts[2]["outcome"] == ""
+
+
+def test_shifted_exposures_cannot_match_a_line(tmp_path):
+    cube = write_field(tmp_path, [(0.0, 0.0, 1.5, 80.0, None)])
+    arm = verify.read_arm(cube)
+    lines = [verify.filtered(e, WIDTH) for e in arm]
+    config = verify.VerifyConfig()
+    first, kept, trials = verify.shifted_events(MODEL, arm, lines, WIDTH, [], 0.15, config, np.random.default_rng(1))
+    again = verify.shifted_events(MODEL, arm, lines, WIDTH, [], 0.15, config, np.random.default_rng(1))[0]
+    assert first == again and 0.9 < kept < 1.0 and trials > 0
+    # a field covered by one continuum source has no seeds, so no control
+    assert verify.shifted_events(MODEL, arm, lines, WIDTH, [(RA, DEC, 30.0)], 0.15, config,
+                                 np.random.default_rng(1))[2] == 0
+    assert all(abs(e["wave"] - LINE) >= 2 for e in first)
+    assert max((e["score"] for e in first), default=0) < 100          # the line itself scores several hundred
