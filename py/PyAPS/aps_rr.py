@@ -42,6 +42,7 @@ import PyAPS
 from PyAPS import aps_constants
 from PyAPS.aps_utils import (
     APSOB,
+    NoSpectraError,
     add_extra_columns,
     check_and_fix_overlap,
     gen_targlist,
@@ -2540,7 +2541,7 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     comm_rank=0, comm_size=1, nminima=3, archetypes=None, cache_Rcsr= False, priors=None, chi2_scan=None, figdir=None,
     debug=False, return_outputs=False, collapse = False, collapse_fname=None, match_table=None, gpu=False, max_gpuprocs = None, catdir=None, caldir=None, configdir=None, prior_sigma=0.01, n_nearest=3,skysub_mask_residuals=True,
     spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
-    star_z_prior_sigma=None, rr_solver=None):
+    star_z_prior_sigma=None, rr_solver=None, raise_errors=False):
 
     """
     Function description:
@@ -2677,6 +2678,9 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
             arms_ratio=arms_ratio, join_arms=join_arms, collapse=collapse, catdir=catdir, caldir=caldir, configdir=configdir,ncpus= ncpus, skysub_mask_residuals=skysub_mask_residuals,
             spaxel_weighted_lsf=spaxel_weighted_lsf, extinction_corr=extinction_corr,
             extinction_ebv_scale=extinction_ebv_scale, extinction_mapdir=extinction_mapdir)
+
+        if raise_errors and not any(np.any(sp.ivar > 0) for tg in targets for sp in tg.spectra):
+            raise NoSpectraError("no valid pixel in the selected spectra")
 
         # stop = elapsed(start, "Read of {} targets".format(len(targets)), comm=comm)
 
@@ -3219,6 +3223,9 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
 
 
     except:
+        # raise_errors: the caller wants the reason (the IFU preparation records it per patch), not (None, ...)
+        if raise_errors and comm is None:
+            raise
         exc_type, exc_value, exc_traceback = sys.exc_info()
         lines = traceback.format_exception(exc_type, exc_value, exc_traceback)
         lines = [ "Proc {}: {}".format(comm_rank, x) for x in lines ]

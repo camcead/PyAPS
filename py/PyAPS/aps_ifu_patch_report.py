@@ -9,13 +9,13 @@ counts them and says so:
 
 printed on stdout (grep-able in the job log), written to `<outpath>/<headname>_<stage>_patches.json`,
 with a WARNING banner when less than half of the attempted patches produced a product. The job fails
-(exit status != 0, like the existing "all targets failed" rule) only when at least MIN_ATTEMPTED_TO_FAIL
-patches were attempted and NONE produced a product."""
+(exit status != 0, like the existing "all targets failed" rule) when patches were attempted and NONE produced a
+product, however few. (A stage with nothing to attempt fails too if no patch of the table has a class and a
+redshift: aps_ifu_ExGal / aps_ifu_Gal.)"""
 import json
 import sys
 from pathlib import Path
 
-MIN_ATTEMPTED_TO_FAIL = 10
 LOW_YIELD = 0.5
 
 
@@ -45,7 +45,7 @@ class PatchTally(object):
         return s
 
     def finish(self, out=None):
-        """Print and write the summary; return True when the job should FAIL (nothing written from many patches)."""
+        """Print and write the summary; return True when the job should FAIL (nothing written from what was attempted)."""
         out = out or sys.stdout
         s = self.summary()
         print("IFU_PATCH_SUMMARY " + json.dumps(s, sort_keys=True), file=out)
@@ -62,4 +62,4 @@ class PatchTally(object):
         except Exception as e:      # reporting must never break the run
             print("WARNING: patch summary not written: %s" % e, file=out)
         out.flush()
-        return a >= MIN_ATTEMPTED_TO_FAIL and s["written"] == 0
+        return a > 0 and s["written"] == 0
