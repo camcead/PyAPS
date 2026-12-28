@@ -13,8 +13,8 @@ All notable changes to PyAPS are documented here. The format follows
 - With `seg2d_gaia_mode = catalog` the seg3d candidate table gets `label`, `promote`, `star_source_id`, `star_sep_arcsec`; the merge skips `promote = False`. No candidate is removed. Without the setting nothing changes.
 
 ### Fixed (IFU seg3d: broad and off-centre lines lost, 2026-12-28)
-- The line templates were 3 and 8 channels wide at any resolution. They are now the instrumental width of each arm, alone and combined with 200 and 500 km/s.
-- The check of the single exposures looked at one position and one width. It now takes the best of positions within 1 arcsec and several widths (up to the template that found the line), chosen from all exposures together, before leaving the strongest out. Tests: `tests/test_ifu_seg3d_arms.py`.
+- The line templates were 3 and 8 channels wide at any resolution. They are now the instrumental width of each arm, alone and combined with 50 (high resolution only), 200 and 500 km/s.
+- The check of the single exposures looked at one position and one width. It now takes the best of positions within 1 arcsec and several widths (up to the template that found the line), chosen from all exposures together (only places two exposures cover), before leaving the strongest out. Tests: `tests/test_ifu_seg3d_arms.py`.
 
 ### Fixed (IFU: field centre of a field across RA = 0, 2026-12-28)
 - The whole-field target of such a field was put at RA 180 with a width of 360 degrees. The radius of the earlier Gaia query also used sin(Dec) instead of cos(Dec) for the RA width.
