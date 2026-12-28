@@ -613,6 +613,7 @@ class ifu_seg2d ():
     region = 'ellipse'
     area_regions = ()
     segment_areas = ()
+    margin = False
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
@@ -1922,18 +1923,20 @@ def _seg2d_exclusion(infiles, seg2d_out, patch_file):
     """Where seg3d does not look: the map of the seg2d sources (aps_ifu_exclusion), on the grid of the cubes."""
     if seg2d_out is None:
         raise ValueError("seg3d_outside_seg2d needs seg2d in the same run: it takes the sources from its patch table")
-    from PyAPS import aps_ifu_exclusion
-    head = fits.getheader(infiles[0], 1)
-    header, shape = WCS(head).celestial.to_header(), (head["NAXIS2"], head["NAXIS1"])
+    from PyAPS import aps_ifu_collapse, aps_ifu_exclusion, aps_ifu_segment
+    shape, header = aps_ifu_collapse.cube_grid(infiles)
     white = str(seg2d_out.whiteimage)
-    image = error = None
+    image = error = noise = None
     if white.endswith("_white.fits") and os.path.exists(white.replace("_white.fits", "_white_maps.fits")):
-        image = fits.getdata(white).astype(float)
+        image = fits.getdata(white).astype(float)                     # seg2d's own products, on the grid of the cubes
         error = fits.getdata(white.replace("_white.fits", "_white_maps.fits"), "ERROR").astype(float)
         if image.shape != shape:
             image = error = None
+    if image is not None:
+        pixscale = 3600.0 * np.sqrt(abs(np.linalg.det(WCS(header).pixel_scale_matrix)))
+        noise = aps_ifu_segment.noise_images(infiles, image, header, None, pixscale, **seg2d_out.white_flags)
     return aps_ifu_exclusion.exclude_map(patch_file, header, shape, image=image, error=error,
-                                         psf_arcsec=seg2d_out.seg2d_summary.get("psf_arcsec"))
+                                         psf_arcsec=seg2d_out.seg2d_summary.get("psf_arcsec"), noise_images=noise)
 
 
 def ifu_worker_prepare(

@@ -6,6 +6,7 @@ from astropy.table import Table
 from astropy.wcs import WCS
 
 from PyAPS import aps_ifu_exclusion as ex
+from PyAPS import aps_ifu_prepare as prep
 from PyAPS import aps_ifu_segment as seg
 
 SHAPE, PIX = (120, 140), 0.5
@@ -70,6 +71,18 @@ def test_every_patch_and_star_mask_is_excluded_and_of_the_field_row_only_the_lig
     assert held[60, 30 + 5] and not held[60, 30 + 6 + 4]                        # margin already in the ellipse
 
 
+def test_the_lit_pixels_take_their_noise_from_the_exposure_differences_when_given(tmp_path):
+    rng = np.random.default_rng(2)
+    yy, xx = np.indices(SHAPE)
+    image = rng.normal(0.0, 0.6, SHAPE) + 12.0 * np.exp(-((xx - 100) ** 2 + (yy - 60) ** 2) / 72.0)
+    error = np.full(SHAPE, 0.1)                                     # six times too small
+    differences = [rng.normal(0.0, 0.6, SHAPE) for _ in range(3)]
+    path = patch_table(tmp_path / "p.fits", [("C", 70, 60, 80.0)])
+    wrong = ex.exclude_map(path, header(), SHAPE, image=image, error=error, psf_arcsec=2.6)
+    right = ex.exclude_map(path, header(), SHAPE, image=image, error=error, psf_arcsec=2.6, noise_images=differences)
+    assert wrong.mean() > 0.6 and right.mean() < 0.2 and right[60, 100] and not right[15, 20]
+
+
 def test_a_compact_patch_is_not_excluded_beyond_the_cap(tmp_path):
     yy, xx = np.indices(SHAPE)
     star = 100.0 * np.exp(-((xx - 70) ** 2 + (yy - 60) ** 2) / (2 * 2.2 ** 2))
@@ -79,3 +92,33 @@ def test_a_compact_patch_is_not_excluded_beyond_the_cap(tmp_path):
     for image, capped in ((star, True), (galaxy, False)):
         out = ex.exclude_map(path, header(), SHAPE, image=image, error=np.full(SHAPE, 0.1), psf_arcsec=psf, cap=2.0)
         assert out[60, 70 + 9] and out[60, 70 + 25] == (not capped)
+
+
+def test_the_margin_step_of_prepare_grows_a_tight_ellipse_and_keeps_a_wide_one(tmp_path):
+    header = WCS(naxis=2)
+    header.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    header.wcs.crval, header.wcs.crpix = [150.0, 30.0], [50.0, 50.0]
+    header.wcs.cdelt = [-0.5 / 3600.0, 0.5 / 3600.0]
+    header.wcs.radesys = "ICRS"
+    yy, xx = np.indices((100, 100))
+    segmap = np.zeros((100, 100), np.int32)
+    segmap[np.hypot(xx - 30, yy - 30) <= 6] = 1
+    segmap[np.hypot(xx - 70, yy - 70) <= 6] = 2
+    fits.writeto(tmp_path / "white.fits", np.ones((100, 100)), header.to_header())
+    centres = header.pixel_to_world_values([30, 70, 50], [30, 70, 50])
+    # object 1: an ellipse no wider than its pixels; object 2: one that holds them and the margin; 3: a mask row
+    patches = Table(dict(id=[1, 2, 3], RA_icrs=centres[0], DEC_icrs=centres[1],
+                         A_world=np.array([6.0, 20.0, 5.0]) / 3600.0, B_world=np.array([6.0, 20.0, 5.0]) / 3600.0,
+                         angle=[0.0, 0.0, 0.0], flag=[0, 0, 0], type=["T", "T", "M"]))
+    before = patches.copy()
+    step = object.__new__(prep.ifu_seg2d)
+    step.__dict__.update(extc_wcs=header, whiteimage=str(tmp_path / "white.fits"), segmap=segmap,
+                         seg2d_summary={"psf_arcsec": 2.0}, _seg2d_est=None, margin=True)
+    step._margin_ellipses(patches, Table(dict(id=[1, 2], label=[1, 2])))
+    margin_pix = ex.margin_arcsec(2.0) / 0.5
+    x, y = header.world_to_pixel_values(patches["RA_icrs"][0], patches["DEC_icrs"][0])
+    needed = 2 * (6 + margin_pix - 1) * 0.5      # full axis, arcsec, to within a pixel
+    assert patches["B_world"][0] * 3600.0 >= needed and np.hypot(x - 30, y - 30) < 1.0
+    for row in (1, 2):
+        assert all(patches[n][row] == before[n][row] for n in ("RA_icrs", "DEC_icrs", "A_world", "B_world"))
+    assert patches.meta[ex.MARGIN_CARD] == ex.margin_arcsec(2.0)

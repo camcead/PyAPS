@@ -200,7 +200,8 @@ class Field:
 
 def write(field, out, patches, snr, info, whole=None, margin=None, zero=None):
     """patches.fits, the maps and run.json of one option. margin: arcsec round the detected pixels (None: none);
-    zero: (white image without a sky level, its error) for what is left to the line search"""
+    zero: (white image without a sky level, its error, its exposure-difference images) for what is left to the line
+    search"""
     out.mkdir(parents=True, exist_ok=True)
     kept, found, _map = seg.areas(patches, field.footprint, field.outline, field.psf_pix)
     wcs = WCS(field.header).celestial
@@ -260,7 +261,8 @@ def write(field, out, patches, snr, info, whole=None, margin=None, zero=None):
     if zero is not None:
         spaxel = field.pixscale ** 2
         excluded = aps_ifu_exclusion.exclude_map(out / "patches.fits", field.header, field.shape, image=zero[0],
-                                                 error=zero[1], psf_arcsec=field.psf_pix * field.pixscale)
+                                                 error=zero[1], psf_arcsec=field.psf_pix * field.pixscale,
+                                                 noise_images=zero[2])
         info.update(margin_arcsec=margin, margin_area_arcsec2=round(float((taken & ~seen).sum()) * spaxel, 1),
                     field_area_arcsec2=round(float(field.footprint.sum()) * spaxel, 1),
                     left_for_seg3d_arcsec2=round(float((field.footprint & ~excluded).sum()) * spaxel, 1))
@@ -324,9 +326,9 @@ def main():
         if args.margin:
             margin = aps_ifu_exclusion.margin_arcsec(field.psf_pix * field.pixscale)
         if args.field_parent or args.margin:
-            images, _nulls, variances, sigmas, _slit = field.channels([(None, None)], nulls=False, sky="zero",
-                                                                      noise="variance")
-            zero = (images[0], np.sqrt(variances[0]))
+            images, nulls, variances, sigmas, _slit = field.channels([(None, None)], nulls=True, sky="zero",
+                                                                     noise="difference")
+            zero = (images[0], np.sqrt(variances[0]), nulls[0])     # nulls: empty with one exposure
         if args.field_parent:
             filled, sectors = options.field_filled(zero[0], variances[0], field.outline, float(sigmas[0]),
                                                    field.eta(), field.pixscale)
@@ -335,7 +337,8 @@ def main():
             if filled:
                 mask, used = field.stars()
                 whole = options.field_patch(zero[0], field.outline, field.psf_pix, mask)
-                whole["detected"] = aps_ifu_exclusion.lit_pixels(zero[0], zero[1], field.outline, field.psf_pix) & ~mask
+                whole["detected"] = aps_ifu_exclusion.lit_pixels(zero[0], zero[1], field.outline, field.psf_pix,
+                                                              noise_images=zero[2]) & ~mask
                 info.update(stars_left_out=used,
                             smooth_share=round(options.smooth_share(zero[0], whole["region"], field.psf_pix), 3),
                             covered_share=round(float((whole["region"] & field.footprint).sum()

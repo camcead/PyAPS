@@ -1604,6 +1604,10 @@ pixels the line search (seg3d) leaves alone, True = not searched: every detectio
 rows, and of the whole-field row only the pixels whose light is above the noise (with the margin). `image` is the white
 image with no sky level taken off. `cap` (radius in PSF widths) limits what a compact patch excludes; no value is set.
 
+With `noise_images=` (the exposure-difference images, `aps_ifu_segment.noise_images`) the noise of the lit pixels is
+measured from the data. Without them it comes from the variance, which can be several times too small: on one development
+field full of stars the variance calls 92 % of the field lit and the exposure differences 19 %.
+
 ### Detected areas (`seg2d_region = segment`, off by default)
 
 With `seg2d_region: "segment"` the detection and the area of each seg2d patch come from aps_ifu_segment, in place of a
