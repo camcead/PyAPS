@@ -16,6 +16,7 @@ All notable changes to PyAPS are documented here. The format follows
 - FERRE: a ferre.x run has a time limit (600 s + 60 s per spectrum, or `PYAPS_FERRE_TIMEOUT` seconds) and is stopped there; its outputs are removed. In IFU Gal the patch is then reported failed (its product keeps the RVS results). IFU Gal also leaves out pixels outside the wavelength range of the grids: ferre.x does not finish on such a spectrum (HR with the full arm range instead of the `mod_wlranges` one).
 
 ### Added (IFU: one owner per spaxel between targets, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
+- IFU binning: a patch that cannot reach the target S/N as a whole is one bin. PowerBin raised IndexError there, the retries at lower targets did not help, and the stage went on with no binning (every spaxel its own bin).
 - `--exclusive_spaxels` of `aps_ifu_ExGal` / `aps_ifu_Gal` (runner key `seg2d_exclusive_spaxels`): a spaxel inside the patch-table aperture of another target, and at a smaller normalised elliptical radius there, is left to that target. The whole-field target may share. Tests: `tests/test_ifu_exclusive.py`.
 
 ### Added (IFU: line candidates on stars are labelled and not made patches, 2026-12-28; doc/aps_ifu_gaia.md)
