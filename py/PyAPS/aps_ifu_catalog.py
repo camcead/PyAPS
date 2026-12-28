@@ -318,13 +318,15 @@ def field_offset(ra, dec, star_ra, star_dec, radius=MATCH_RADIUS, minimum=3):
     return float(np.median(east.arcsec)), float(np.median(north.arcsec))
 
 
-def reject_candidates(ra, dec, table, classes, mjd, fwhm=REFERENCE_FWHM):
-    """line candidates that fall on a star: for every candidate a dict (flag, reason, source_id, separation).
+def label_candidates(ra, dec, table, classes, mjd, fwhm=REFERENCE_FWHM):
+    """label the line candidates that sit on a star: for every candidate a dict (label, promote, source_id, separation).
 
-    Nothing is removed here: the caller keeps flagged candidates in its list and does not merge them.
+    A candidate on the position of a star gets ``label="star"`` and ``promote=False``. It stays in the candidate list
+    with its label and is not made into a patch. Nothing is ever removed from the list. Only the position counts:
+    no redshift, velocity or line match affects ``promote``.
     """
     ra, dec = np.atleast_1d(ra), np.atleast_1d(dec)
-    result = [dict(flag=False, reason="", source_id=None, separation=np.nan) for _ in ra]
+    result = [dict(label="", promote=True, source_id=None, separation=np.nan) for _ in ra]
     stars = np.flatnonzero(np.asarray(classes) == STAR) if table is not None else np.array([], int)
     if not len(stars) or not len(ra):
         return result
@@ -336,6 +338,6 @@ def reject_candidates(ra, dec, table, classes, mjd, fwhm=REFERENCE_FWHM):
         inside = np.flatnonzero(distance <= radius)
         if len(inside):
             j = inside[np.argmin(distance[inside])]
-            result[i] = dict(flag=True, reason="star", source_id=int(table["source_id"][stars[j]]),
+            result[i] = dict(label="star", promote=False, source_id=int(table["source_id"][stars[j]]),
                              separation=float(distance[j]))
     return result

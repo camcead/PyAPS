@@ -16,6 +16,9 @@ All notable changes to PyAPS are documented here. The format follows
 - `seg2d_gaia_mode = catalog`: saved Gaia DR3 catalogue, star rule with a galaxy veto, no mask on detection, stars cut only from other targets' apertures (mask rows `flag = 4`, at most 25 % of an aperture). `seg2d_field_target = galaxy`: the whole-field target stays when a galaxy fills the field. A saved catalogue of another release or selection is not used. Tests: `tests/test_ifu_gaia.py`.
 - Fixed: the earlier Gaia option (`seg2d_search_gaia`) failed with the pinned astroquery (`radius` must be a keyword), and a failed query stopped the stage.
 
+### Changed (IFU seg3d: high resolution stays a candidate list, 2026-12-28)
+- `seg3d_merge` is `False` in the LIFU high-resolution configurations: candidates are listed and none is made into a patch until the search passes its tests at high resolution. Low resolution is unchanged.
+
 ### Fixed (IFU: failed patches, stale patch files, apertures and empty results, 2026-12-28)
 - A failure of redrock was reported as "likely outside the WEAVE footprint" and the patch disappeared from `_targets_mod.fits`. The two cases are now told apart and the patch keeps its row: `CLASS` = `NOSPECTRA` or `RRFAILED`, `Z` NaN, reason in the new `<head>_patch_status.json` (written only when a patch failed). Failed rows come last when the table is renumbered.
 - When every target patch failed, preparation crashed (`KeyError: 'A_world'`; empty classes read back as `b'nan'` counted as classes). The central target is now kept when no extracted target has a class and a redshift, and preparation exits with an error when no patch has them.
@@ -44,6 +47,9 @@ All notable changes to PyAPS are documented here. The format follows
 - Candidates were compared with the existing targets but not with each other. Of the candidates within 3 arcsec only the one of highest S/N is now merged. On candidate tables of earlier runs, 22-61 % of the targets merged at the floor of 15 were such repeats.
 
 ### Fixed (seg3d purity scan could not ask for a threshold above the merge floor, 2026-12-27)
+- IFU seg3d: a candidate has to remain (3 sigma) when the strongest single exposure is left out, which removes cosmic rays left in one exposure (new candidate column `exposure_snr`); where the single exposures cannot be read the candidates stay listed and none is promoted.
+- IFU seg3d: continuum is a running median (same input, same table), the noise is measured on the filtered cube away from sources, a position is searched when half the template has data (replaces the edge veto, so undithered cubes are searched), partly covered spatial bins are scaled to full area, and a cube with nothing searchable fails the step.
+- IFU seg3d: a candidate inside an existing patch ellipse counts as the same object, and the whole-field row no longer counts in the duplicate check (a source at the field centre was rejected). Candidates stay in the candidate table.
 - The scan grid ended at S/N 15, which is the merge floor of the shipped LIFU configs. It now reaches 50. A threshold where the purity is measured below `seg3d_merge_min_purity` is no longer used: the next higher passing one is taken, or nothing is merged. This can only raise thresholds or enable a merge above 15 on fields where nothing passed before.
 
 ### Fixed (seg3d group purity scan ignored the configured minimum number of lines, 2026-12-27)
@@ -73,6 +79,11 @@ All notable changes to PyAPS are documented here. The format follows
 - Tests: the suite runs to the end again (a skipped test carried an empty expected-failure reason, which crashed the
   summary), and the SLURM golden test no longer reads the DMS config of the pod it runs on. No change to the pipeline.
 
+### Changed (IFU 3D detection searches every arm on its own grid, 2026-12-28)
+- **Why:** the high-resolution settings searched 4800-6740 A, so the 3985-4680 A arm was never searched; wider limits put the empty gap into the continuum step, which failed, and the failure was only a warning.
+- **Now:** `run_seg3d` loads and searches each arm separately, over the arm's whole range from the file (`seg3d_lmin` / `seg3d_lmax` = `None`, the new default, or a number to clip). Candidates are combined; one line seen by both low-resolution arms is kept once. A failure of seg3d is recorded in the candidate file (`SEG3DERR`) and fails the preparation step after the patch files are written.
+- Low-resolution results change too: no joined grid, and the range is 3600-9490 A instead of 3700-9390 A. Tests: `tests/test_ifu_seg3d_arms.py`.
+
 ### Added (IFU: the emission line tying is a setting, 2026-12-28)
 - `EMI_TIE_MODE` in the ExGal configurations of the LIFU and MIFU (`optimised`, as before, `aggressive` or `legacy`). No change of results with the shipped configurations. Tests: `tests/test_ifu_tie_mode.py`.
 
@@ -89,7 +100,7 @@ All notable changes to PyAPS are documented here. The format follows
 - The `seg3d` cube load still rescaled the two arms' ivar to equal chi-square before joining them. It now keeps the measured ivars, as the Gal and ExGal loads do. Where the arms overlap, the joined flux is weighted by the measured noise.
 
 ### Added (IFU: Gaia catalogue module, not yet wired in, 2026-12-27)
-- `aps_ifu_catalog`: a saved, repeatable Gaia DR3 catalogue per field (three TAP services, then VizieR; no 50-row cut; works offline once saved), proper motion applied, a star rule with a galaxy veto, mask radius by magnitude and seeing, and flags for line candidates on stars. `aps_ifu_prepare` is unchanged for now.
+- `aps_ifu_catalog`: a saved, repeatable Gaia DR3 catalogue per field (three TAP services, then VizieR; no 50-row cut; works offline once saved), proper motion applied, a star rule with a galaxy veto, mask radius by magnitude and seeing, and a label for line candidates that sit on a star (they stay in the list and are not made into patches). `aps_ifu_prepare` is unchanged for now.
 - Tests: `tests/test_ifu_catalog.py`; doc `doc/aps_ifu_catalog.md`.
 
 ### Added (IFU: measured noise of collapsed images and cubes, not yet used by the pipeline, 2026-12-27)
