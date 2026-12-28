@@ -17,6 +17,7 @@ Date: December 2024
 
 import os
 import sys
+import uuid
 import numpy as np
 import matplotlib.pyplot as plt
 from astropy.io import fits
@@ -63,6 +64,26 @@ _LSF_CACHE_FORMAT_VERSION = 2
 def _python_minor():
     """(major, minor) of the running interpreter, stamped on every cache built here."""
     return (sys.version_info.major, sys.version_info.minor)
+
+
+def atomic_pickle_dump(obj, path, pickle_module=None):
+    """
+    Pickle ``obj`` to ``path`` so that a reader finds the old file or the complete new one, never a part of it.
+
+    IFU patches that run side by side build and read the same cache file. Writing it in place gave readers a partly
+    written file, and two writers at once left zero bytes in it (``invalid load key, '\\x00'``). The object is written
+    to a temporary file of its own in the same folder and then moved over ``path`` with ``os.replace``.
+    """
+    path = os.path.abspath(path)
+    folder, name = os.path.split(path)
+    tmp = os.path.join(folder, f".{name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp, "xb") as f:          # not mkstemp: the cache keeps the permissions of the umask
+            (pickle_module or PICKLE_MODULE).dump(obj, f)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def _lsf_cache_is_usable(interpolator):
@@ -1896,8 +1917,7 @@ class LSFInterpolator:
         print(f"\n💾 Saving LSF interpolator to: {output_path}")
 
         try:
-            with open(output_path, 'wb') as f:
-                PICKLE_MODULE.dump(self, f)
+            atomic_pickle_dump(self, output_path)
             print(f"  ✓ Saved successfully ({os.path.getsize(output_path) / 1024:.1f} KB)")
             return output_path
         except Exception as e:
@@ -2396,7 +2416,7 @@ def run_lsf_analysis(file_input, figdir=None, figname="lsf_analysis", debug=Fals
             print("!"*70)
             print(f"\n📂 {pickle_path}")
             print(f"   failed to load: {type(e).__name__}: {e}")
-            print(f"   This is almost always a pickle written under a Python/scipy/dill")
+            print(f"   Either a damaged file or a pickle written under a Python/scipy/dill")
             print(f"   version that has since changed its object format underneath it -")
             print(f"   NOT missing or insufficient calibration data. Regenerating from")
             print(f"   source now; delete this file to skip straight to a clean rebuild")

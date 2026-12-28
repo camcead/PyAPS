@@ -1693,8 +1693,8 @@ class FWHMInterpolator:
         # Ensure directory exists
         os.makedirs(os.path.dirname(filepath) if os.path.dirname(filepath) else '.', exist_ok=True)
 
-        with open(filepath, 'wb') as f:
-            PICKLE_MODULE.dump(self, f)
+        from PyAPS.aps_lsf import atomic_pickle_dump
+        atomic_pickle_dump(self, filepath, PICKLE_MODULE)
 
         print(f"✓ Saved FWHM interpolator to: {filepath}")
         return filepath
@@ -2191,7 +2191,7 @@ def run_fwhm_analysis(file_paths, figdir=None, figname="analysis", debug=False, 
             print("!"*70)
             print(f"\n📂 {pickle_path}")
             print(f"   failed to load: {type(e).__name__}: {e}")
-            print(f"   This is almost always a pickle written under a Python/scipy/dill")
+            print(f"   Either a damaged file or a pickle written under a Python/scipy/dill")
             print(f"   version that has since changed its object format underneath it -")
             print(f"   NOT missing or insufficient calibration data. Regenerating from")
             print(f"   source now; delete this file to skip straight to a clean rebuild")
