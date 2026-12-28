@@ -289,7 +289,7 @@ def classify(table, galaxies=()):
 def mask_radius(gmag, fwhm=REFERENCE_FWHM):
     """upper limit of the radius (arcsec) to mask around a star of magnitude G, for the image FWHM (arcsec)"""
     gmag = np.asarray(gmag, dtype=float)
-    radius = np.maximum(3.5, 4.0 + 1.1 * (16.0 - np.where(np.isfinite(gmag), gmag, 99.0)))
+    radius = np.maximum(3.75, 3.35 + 1.35 * (16.0 - np.where(np.isfinite(gmag), gmag, 99.0)))
     return radius * float(fwhm) / REFERENCE_FWHM
 
 

@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU: star mask radius law refitted, 2026-12-28)
+- `aps_ifu_catalog.mask_radius` is `max(3.75, 3.35 + 1.35 (16 - G))` arcsec (was `max(3.5, 4.0 + 1.1 (16 - G))`), a median fit to 1067 isolated stars of development observations only. Only used with `seg2d_gaia_mode = catalog`.
+
 ### Added (IFU: Gaia stars and the whole-field target in the preparation, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
 - `seg2d_gaia_mode = catalog`: saved Gaia DR3 catalogue, star rule with a galaxy veto, no mask on detection, stars cut only from other targets' apertures (mask rows `flag = 4`, at most 25 % of an aperture). `seg2d_field_target = galaxy`: the whole-field target stays when a galaxy fills the field. A saved catalogue of another release or selection is not used. Tests: `tests/test_ifu_gaia.py`.
 - Fixed: the earlier Gaia option (`seg2d_search_gaia`) failed with the pinned astroquery (`radius` must be a keyword), and a failed query stopped the stage.
