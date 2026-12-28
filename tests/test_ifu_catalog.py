@@ -51,10 +51,10 @@ def test_positions_move_with_the_proper_motion():
 
 
 def test_mask_radius_grows_with_brightness_and_seeing():
-    assert cat.mask_radius(19.0) == pytest.approx(3.5)
-    assert cat.mask_radius(12.0) == pytest.approx(8.4)
-    assert cat.mask_radius(np.nan) == pytest.approx(3.5)
-    assert cat.mask_radius(12.0, fwhm=3.6) == pytest.approx(12.6)
+    assert cat.mask_radius(19.0) == pytest.approx(3.75)
+    assert cat.mask_radius(12.0) == pytest.approx(8.75)
+    assert cat.mask_radius(np.nan) == pytest.approx(3.75)
+    assert cat.mask_radius(12.0, fwhm=3.6) == pytest.approx(13.125)
 
 
 def test_matching_and_field_offset():

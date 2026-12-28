@@ -10,6 +10,16 @@ All notable changes to PyAPS are documented here. The format follows
 - The line templates were 3 and 8 channels wide at any resolution. They are now the instrumental width of each arm, alone and combined with 200 and 500 km/s.
 - The check of the single exposures looked at one position and one width. It now takes the best of positions within 1 arcsec and several widths (up to the template that found the line), chosen from all exposures together, before leaving the strongest out. Tests: `tests/test_ifu_seg3d_arms.py`.
 
+### Fixed (IFU: field centre of a field across RA = 0, 2026-12-28)
+- The whole-field target of such a field was put at RA 180 with a width of 360 degrees. The radius of the earlier Gaia query also used sin(Dec) instead of cos(Dec) for the RA width.
+
+### Changed (IFU: star mask radius law refitted, 2026-12-28)
+- `aps_ifu_catalog.mask_radius` is `max(3.75, 3.35 + 1.35 (16 - G))` arcsec (was `max(3.5, 4.0 + 1.1 (16 - G))`), a median fit to 1067 isolated stars of development observations only. Only used with `seg2d_gaia_mode = catalog`.
+
+### Added (IFU: Gaia stars and the whole-field target in the preparation, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
+- `seg2d_gaia_mode = catalog`: saved Gaia DR3 catalogue, star rule with a galaxy veto, no mask on detection, stars cut only from other targets' apertures (mask rows `flag = 4`, at most 25 % of an aperture). `seg2d_field_target = galaxy`: the whole-field target stays when a galaxy fills the field. A saved catalogue of another release or selection is not used. Tests: `tests/test_ifu_gaia.py`.
+- Fixed: the earlier Gaia option (`seg2d_search_gaia`) failed with the pinned astroquery (`radius` must be a keyword), and a failed query stopped the stage.
+
 ### Changed (IFU seg3d: high resolution stays a candidate list, 2026-12-28)
 - `seg3d_merge` is `False` in the LIFU high-resolution configurations: candidates are listed and none is made into a patch until the search passes its tests at high resolution. Low resolution is unchanged.
 
