@@ -69,6 +69,24 @@ def test_one_exposure_keeps_the_error_of_the_sky_level(monkeypatch):
     assert noise.mean(mask) == pytest.approx(np.hypot(1.0 / 20, expected))
 
 
+def test_the_scale_of_the_noise_images_leaves_the_sky_level_error_alone(monkeypatch):
+    from PyAPS import aps_ifu_collapse, aps_ifu_noise
+
+    rng = np.random.default_rng(4)
+    values = np.concatenate([np.zeros(100), rng.normal(0.0, 2.0, 64)])
+    use = np.array(["T"] * 100 + ["S"] * 64)
+    monkeypatch.setattr(aps_ifu_noise, "exposure_groups", lambda files: [["single_1.fit"], ["single_2.fit"]])
+    monkeypatch.setattr(aps_ifu_collapse, "load_arms",
+                        lambda files, **kw: (None, None, (np.zeros(164), np.zeros(164), use)))
+    monkeypatch.setattr(aps_ifu_collapse, "collapse_spectra", lambda arms: type("W", (), dict(image=values))())
+    monkeypatch.setattr(aps_ifu_noise, "signed_images", lambda *a: noise_images((20, 20), n=1))
+    monkeypatch.setattr(aps_ifu_noise, "scale_to", lambda images, *a: [3.0 * i for i in images])
+    noise = region.field_noise(["stackcube_1.fit"], np.ones((20, 20)), None, None, PIX, 1.0)
+    sky = values[100:]
+    one = 1.4826 * np.median(np.abs(sky - np.median(sky))) / 8.0
+    assert noise.zero == pytest.approx(one / np.sqrt(2)) and len(noise.images) == 1
+
+
 def test_watershed_divides_two_sources():
     image = blob((60, 90), 30, 30, 8, 10) + blob((60, 90), 60, 30, 8, 10)
     segmap = np.where(blob((60, 90), 30, 30, 3, 1) > 0.5, 1, 0) + np.where(blob((60, 90), 60, 30, 3, 1) > 0.5, 2, 0)
