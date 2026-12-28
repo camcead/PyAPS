@@ -497,6 +497,10 @@ Redrock use and are never set by APS.
 | 25 | 33554432 | APS_ARCHETYPE_Z_IMPROVED | Z-shift trigger suppressed, z_reference set to the archetype's own z, because its chi2 was at least as good as the coarse scan's own best |
 | 26 | 67108864 | APS_MINFIT_RELAXED | Fallback rank substitution found no same-class candidate passing the strict ZWARN<=2 filter, but found one whose only extra flag is BAD_MINFIT (bit 10) — used as a second-tier candidate rather than keeping a worse-chi2 wrong-class answer |
 
+**Which bits mark a doubtful redshift:** bits 0-15 and 20. **Bit 21 does not** (28 December 2026): in tests on
+targets and IFU patches observed twice, fits carrying it agreed between the two visits more often than fits without
+it. Its check fits one parabola over +-0.05 in z, which a sharp, well-defined minimum fails.
+
 ### Extracting Redrock-only ZWARN
 
 ```python
@@ -509,7 +513,7 @@ fallback_applied = (zwarn & 524288) > 0
 # Check if target needs inspection (trigger but no fix):
 needs_inspection = (zwarn & 1048576) > 0
 
-# Check if PCA landscape is unreliable:
+# Parabola check failed (not a sign of a doubtful redshift, see above):
 pca_unreliable = (zwarn & 2097152) > 0
 
 # Find all APS-modified targets:
