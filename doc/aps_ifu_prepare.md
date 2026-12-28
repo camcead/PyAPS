@@ -1498,7 +1498,7 @@ detection, a star mask or a blank, and two sources are divided along the watersh
 - Resolved: rings one fibre wide, grown from the detection, while their mean surface brightness is at least 3 times its
   noise; growth stops after two rings that are not. A patch that reaches the edge of the field is marked a lower limit.
 - The noise of any set of spaxels is measured on the exposure-difference images, with the uncertainty of the sky level
-  from the sky fibres; with one exposure, the shared-fibre factor of the cube.
+  from the sky fibres; with one exposure, the shared-fibre factor of the cube and the same sky-level uncertainty.
 
 The patch map (switched on with it) carries the regions (`GROWN`, `RULE`, `FIELD_END`, `LEVEL`, `EXCLUDED` = share of
 light inside the outline that belongs to another detection, `PSF_FRAC` = share of a point source with the field PSF,

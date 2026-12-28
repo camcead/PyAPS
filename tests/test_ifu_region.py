@@ -50,6 +50,25 @@ def test_noise_of_a_pixel_set_counts_correlation():
     assert region.AreaNoise(sigma_pix=2.0, eta=lambda n: 3.0).random(mask) == pytest.approx(3.0 * 2.0 / 10)
 
 
+def test_one_exposure_keeps_the_error_of_the_sky_level(monkeypatch):
+    from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_noise
+
+    rng = np.random.default_rng(3)
+    values = np.concatenate([np.zeros(100), rng.normal(0.0, 2.0, 64)])
+    use = np.array(["T"] * 100 + ["S"] * 64)
+    monkeypatch.setattr(aps_ifu_noise, "exposure_groups", lambda files: [["single_1.fit"]])
+    monkeypatch.setattr(aps_ifu_collapse, "load_arms",
+                        lambda files, **kw: (None, None, (np.zeros(164), np.zeros(164), use)))
+    monkeypatch.setattr(aps_ifu_collapse, "collapse_spectra", lambda arms: type("W", (), dict(image=values))())
+    monkeypatch.setattr(aps_cube_corrections, "eta_by_size", lambda path, ids: lambda n: 1.0)
+    noise = region.field_noise(["stackcube_1.fit"], np.ones((20, 20)), None, None, PIX, 1.0)
+    sky = values[100:]
+    expected = 1.4826 * np.median(np.abs(sky - np.median(sky))) / 8.0
+    assert noise.zero == pytest.approx(expected) and noise.zero > 0.1
+    mask = np.ones((20, 20), bool)
+    assert noise.mean(mask) == pytest.approx(np.hypot(1.0 / 20, expected))
+
+
 def test_watershed_divides_two_sources():
     image = blob((60, 90), 30, 30, 8, 10) + blob((60, 90), 60, 30, 8, 10)
     segmap = np.where(blob((60, 90), 30, 30, 3, 1) > 0.5, 1, 0) + np.where(blob((60, 90), 60, 30, 3, 1) > 0.5, 2, 0)

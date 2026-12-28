@@ -285,7 +285,8 @@ def grow_regions(image, segmap, objects, noise, pixscale, psf_arcsec, masked=Non
 def field_noise(infiles, white, header, mask, pixscale, sigma_pix, **apsob_flags):
     # header: of the white image (its WCS places the fibres of the single exposures)
     """AreaNoise of a field: exposure-difference images scaled to the white image and the uncertainty of the sky
-    level from the sky fibres; with one exposure the pixel noise and the shared-fibre factor of the cube."""
+    level from the sky fibres; with one exposure the pixel noise and the shared-fibre factor of the cube, and the
+    same error of the sky level (a fibre value is in the units of the white image)."""
     from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_noise
 
     groups = aps_ifu_noise.exposure_groups(infiles)
@@ -313,8 +314,11 @@ def field_noise(infiles, white, header, mask, pixscale, sigma_pix, **apsob_flags
                 images.append(scaled[0])
                 factors.append(float(np.nanstd(scaled[0]) / np.nanstd(image)))
         factor = float(np.median(factors)) if factors else None
-    # sky level of the stack: the exposures' uncertainties combined, in the units of the image
-    zero = float(np.sqrt(np.sum(np.square(sky))) / len(sky) * factor) if sky and factor else 0.0
+    # sky level of the stack: the exposures' uncertainties combined, in the units of the image (without noise
+    # images, one exposure, the fibre values are already in them)
+    zero = float(np.sqrt(np.sum(np.square(sky))) / len(sky) * (factor or 1.0)) if sky else 0.0
+    if not sky:
+        print("WARNING: patch areas: no sky fibres read; the error of the sky level is not included")
     if images:
         return AreaNoise(images, zero=zero)
     ys, xs = np.nonzero(np.isfinite(white))
