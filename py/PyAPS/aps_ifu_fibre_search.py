@@ -315,7 +315,7 @@ def search_field(cube_files: list[str], clean: bool = False, threshold: float = 
     table.meta.update(MODE=mode, CLEAN="C2" if clean else "C0", SEARCH="S1", THRESH=threshold)
     confirm = Table()
     confirm["id"] = table["id"]
-    confirm["outcome"] = np.array([v["outcome"] for v in verdicts], dtype="U12")
+    confirm["status"] = np.array([v["outcome"] for v in verdicts], dtype="U12")
     confirm["reason"] = np.array([v["reason"] or r["reason"] for v, r in zip(verdicts, results)], dtype="U60")
     return dict(table=table, confirm=confirm, summary=summary, wcs=None, grid_bin=GRID_BIN)
 
