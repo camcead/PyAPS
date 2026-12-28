@@ -34,7 +34,7 @@ tests and the galaxy veto are needed. No catalogue of galaxy centres is shipped 
 
 ## 3. Helpers
 
-* `mask_radius(G, fwhm)`: upper limit of the masked radius, `max(3.75, 3.35 + 1.35 (16 - G))` arcsec, scaled by
+* `mask_radius(G, fwhm)`: upper limit of the masked radius, `max(3.25, 3.70 + 0.85 (16 - G))` arcsec, scaled by
   FWHM / 2.4 arcsec.
 * `match()`, `field_offset()`: detections to stars (1.5" without a field offset) and the offset of a field from
   three stars or more.

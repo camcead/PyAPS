@@ -20,7 +20,7 @@ All notable changes to PyAPS are documented here. The format follows
 - The whole-field target of such a field was put at RA 180 with a width of 360 degrees. The radius of the earlier Gaia query also used sin(Dec) instead of cos(Dec) for the RA width.
 
 ### Changed (IFU: star mask radius law refitted, 2026-12-28)
-- `aps_ifu_catalog.mask_radius` is `max(3.75, 3.35 + 1.35 (16 - G))` arcsec (was `max(3.5, 4.0 + 1.1 (16 - G))`), a median fit to 1067 isolated stars of development observations only. Only used with `seg2d_gaia_mode = catalog`.
+- `aps_ifu_catalog.mask_radius` is `max(3.25, 3.70 + 0.85 (16 - G))` arcsec at an image FWHM of 2.4 arcsec (was `max(3.5, 4.0 + 1.1 (16 - G))`). It is a median fit to 1059 isolated stars of development observations only, each radius first scaled to FWHM 2.4 arcsec, because the function multiplies by the field FWHM / 2.4. Only used with `seg2d_gaia_mode = catalog`.
 
 ### Added (IFU: Gaia stars and the whole-field target in the preparation, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
 - `seg2d_gaia_mode = catalog`: saved Gaia DR3 catalogue, star rule with a galaxy veto, no mask on detection, stars cut only from other targets' apertures (mask rows `flag = 4`, at most 25 % of an aperture). `seg2d_field_target = galaxy`: the whole-field target stays when a galaxy fills the field. A saved catalogue of another release or selection is not used. Tests: `tests/test_ifu_gaia.py`.
