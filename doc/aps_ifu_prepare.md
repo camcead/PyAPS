@@ -916,6 +916,16 @@ the lowest score (not below 9) with expected / confirmed at most `seg3d_verify_a
 does that, nothing is confirmed in the field. Where no shifted fit could be made at all there is no control, and
 nothing is confirmed either (`S3NTRIAL` 0).
 
+Two settings, off by default, change this control (added after the threshold failed in sparse and in crowded fields):
+
+* `seg3d_verify_local_zones`: instead of leaving out lit wavelengths over the whole field, the exposures are never
+  read within 1.5 fit reaches of a real detection at that wavelength. In a field with strong emission the other lines
+  of an object, 30 to 150 A away, otherwise enter the control.
+* `seg3d_verify_pool`: a file of shifted events of like fields of one resolution mode (`write_pool` on their
+  candidate files). The expected false number then comes from all of them, scaled to this field's share of the shifted
+  fits, and a field with fewer than one line above the score counts one, so a field with no bright line still gets a
+  threshold.
+
 | `verify_outcome` | rule |
 |---|---|
 | `confirmed` | score above `T`, not at a fixed wavelength; at low resolution at least two lines at the place |

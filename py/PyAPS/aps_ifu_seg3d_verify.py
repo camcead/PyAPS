@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from astropy.io import fits
-from astropy.table import Table
+from astropy.table import Table, vstack
 from scipy import ndimage, stats
 
 from PyAPS import aps_cube_corrections
@@ -74,6 +74,7 @@ SHIFTS_OF_MANY = 6                  # prototype; the events are weighted up acco
 LIT_SCORE = 25.0                    # wavelengths with a true detection above this are left out, prototype
 LIT_HALF_WIDTHS = 1.5               # with a zone of this many line widths, prototype
 LIT_MIN_CHANNELS = 6                # and at least this many channels, prototype
+LOCAL_ZONE_REACH = 1.5              # local zones: a real detection within this many fit reaches of a seed
 EVENT_MIN_SCORE = 4.0               # shifted events below this are not kept (no threshold goes below 9), prototype
 CONTINUUM_EXCLUDE_ARCSEC = 10.0     # no seeds this close to a continuum source, prototype
 CONTINUUM_EXCLUDE_SIZES = 3.0       # or this many times its size sqrt(a b), prototype
@@ -103,12 +104,17 @@ SCORED = "scored"
 @dataclass
 class VerifyConfig:
     """Settings of the verification. ``flux_error`` None: measured on the continuum sources of the field.
-    ``fixed_waves``: table of fixed instrument wavelengths (None: the one of the package; "none": no table)."""
+    ``fixed_waves``: table of fixed instrument wavelengths (None: the one of the package; "none": no table).
+    ``local_zones``: the shifted exposures are never read near a real detection at that place, instead of leaving
+    out lit wavelengths over the whole field. ``pool``: file of shifted events of like fields (``write_pool``);
+    the expected false number then comes from all of them, scaled to this field's share of the shifted fits."""
     flux_error: float | None = None
     fixed_waves: str | None = None
     alpha: float = ALPHA
     n_shifts: int = N_SHIFTS
     seed: int = SHIFT_SEED
+    local_zones: bool = False
+    pool: str | None = None
 
 
 def load_fixed_waves(path: str | None = None, mode: str = "LOWRES"):
@@ -280,6 +286,8 @@ def gather(exposures, lines, ra, dec, wave, reach, *, shifts=None, sign=1.0):
     out = [[], [], [], [], []]
     cosd = np.cos(np.radians(dec))
     for k, e in enumerate(exposures):
+        if shifts is not None and shifts[k] is None:
+            continue
         x = (e["ra"] - ra) * cosd * 3600
         y = (e["dec"] - dec) * 3600
         j = np.flatnonzero((np.hypot(x, y) < reach) & e["use"])
@@ -350,12 +358,13 @@ def _peaks(z, width_A, step):
     return (z > SEED_SNR) & (z == ndimage.maximum_filter1d(z, size=size, axis=1))
 
 
-def shifted_events(model, exposures, lines, width_A, continuum, flux_error, config, rng):
+def shifted_events(model, exposures, lines, width_A, continuum, flux_error, config, rng, real=()):
     """What passes when the exposures cannot match. Seeds are the peaks of single fibres away from continuum
     sources; for every seed and every shift its own exposure stays and the others are read 30 to 150 A away,
     outside the wavelengths where the field has a true detection.
 
-    continuum: (ra, dec, size in arcsec) of the continuum sources. Returns (events, kept, trials): events as dicts
+    continuum: (ra, dec, size in arcsec) of the continuum sources. real: (ra, dec, air wavelength) of real
+    detections, used with ``config.local_zones``. Returns (events, kept, trials): events as dicts
     (shift, score, ts, wave, ra, dec, width, weight), the part of the wavelength range the seeds cover and the
     number of shifted fits that were made (0: there is no control)."""
     masks = []
@@ -374,20 +383,37 @@ def shifted_events(model, exposures, lines, width_A, continuum, flux_error, conf
             order = np.argsort(-z[rows, channels], kind="stable")[:MAX_SEEDS]
             rows, channels = rows[order], channels[order]
         seeds.append((rows, channels))
-    lit = []                                            # wavelengths with a true detection
+    lit = []                                            # (ra, dec, wavelength) of the true detections
     for k, e in enumerate(exposures):
         for j, c in zip(*seeds[k]):
             data = gather(exposures, lines, e["ra"][j], e["dec"][j], e["wave"][c], model.reach)
             if data is not None and model.fit(*data, flux_error)["score"] > LIT_SCORE:
-                lit.append(e["wave"][c])
-    lit = np.sort(np.array(lit, float))
+                lit.append((e["ra"][j], e["dec"][j], e["wave"][c]))
     zone = max(LIT_HALF_WIDTHS * width_A, LIT_MIN_CHANNELS * exposures[0]["step"])
+    if config.local_zones:
+        # near a real detection means: at this place (within what the fibres of a fit can reach) and wavelength
+        places = np.array(list(lit) + list(real), float).reshape(-1, 3)
+        places = places[np.argsort(places[:, 2], kind="stable")]
 
-    def in_zone(x):
-        n = np.searchsorted(lit, x)
-        return (n < len(lit) and lit[n] - x < zone) or (n > 0 and x - lit[n - 1] < zone)
+        def near_real(ra, dec, x):
+            lo, hi = np.searchsorted(places[:, 2], [x - zone, x + zone])
+            if hi <= lo:
+                return False
+            p = places[lo:hi]
+            d = np.hypot((p[:, 0] - ra) * np.cos(np.radians(dec)), p[:, 1] - dec) * 3600
+            return bool((d < LOCAL_ZONE_REACH * model.reach).any())
 
-    kept = 1.0 - float(np.mean([in_zone(x) for x in exposures[0]["wave"][::10]]))
+        used = sum(not near_real(e["ra"][j], e["dec"][j], e["wave"][c])
+                   for k, e in enumerate(exposures) for j, c in zip(*seeds[k]))
+        kept = used / max(sum(len(rows) for rows, _ in seeds), 1)
+    else:
+        waves = np.sort(np.array([w for _, _, w in lit], float))
+
+        def near_real(ra, dec, x):
+            n = np.searchsorted(waves, x)
+            return (n < len(waves) and waves[n] - x < zone) or (n > 0 and x - waves[n - 1] < zone)
+
+        kept = 1.0 - float(np.mean([near_real(0, 0, x) for x in exposures[0]["wave"][::10]]))
     events, trials = [], 0
     for k, e in enumerate(exposures):
         rows, channels = seeds[k]
@@ -395,7 +421,7 @@ def shifted_events(model, exposures, lines, width_A, continuum, flux_error, conf
         weight = config.n_shifts / n_used / max(kept, 0.05)
         for j, c in zip(rows, channels):
             ra, dec, wave = e["ra"][j], e["dec"][j], e["wave"][c]
-            if in_zone(wave):
+            if near_real(ra, dec, wave):
                 continue
             for shift_index in range(n_used):
                 shifts = []
@@ -407,10 +433,12 @@ def shifted_events(model, exposures, lines, width_A, continuum, flux_error, conf
                     offset = 0.0
                     for _ in range(30):
                         offset = rng.uniform(SHIFT_MIN_A, SHIFT_MAX_A) * rng.choice([-1, 1])
-                        if lo < wave + offset < hi and not in_zone(wave + offset):
+                        if lo < wave + offset < hi and not near_real(ra, dec, wave + offset):
                             break
                     if not lo < wave + offset < hi:
                         offset = -offset
+                    if config.local_zones and near_real(ra, dec, wave + offset):
+                        offset = None                        # no clean place to read: this exposure is left out
                     shifts.append(offset)
                 data = gather(exposures, lines, ra, dec, wave, model.reach, shifts=shifts)
                 if data is None:
@@ -463,13 +491,58 @@ class ExpectedFalse:
         return float(stats.chi2.ppf(POISSON_UPPER_LEVEL, 2 * count + 2) / 2 * weight / self.n_shifts)
 
 
-def field_threshold(scores, expected: ExpectedFalse, alpha: float):
-    """The lowest score T (not below UNCERTAIN_MIN_SCORE) with expected(T) / (number above T) <= alpha, or None."""
+class PooledExpected(ExpectedFalse):
+    """The same from the shifted events of this field and of like fields together: the rate per shifted fit of all
+    of them, times this field's number of fits."""
+
+    def __init__(self, events, n_shifts, n_trials, pool):
+        super().__init__(list(events) + list(pool["events"]), n_shifts)
+        self.share = n_trials / float(n_trials + pool["trials"])
+
+    def __call__(self, threshold: float) -> float:
+        return super().__call__(threshold) * self.share
+
+
+def write_pool(path, candidate_files) -> int:
+    """The shifted events of verified candidate files (of one resolution mode) as one file for ``VerifyConfig.pool``.
+    Returns the number of fields."""
+    events, trials, modes = [], 0, set()
+    for name in candidate_files:
+        with fits.open(name) as hdul:
+            header = hdul[1].header
+            if not header.get("S3NTRIAL", 0):
+                continue
+            modes.add(header.get("S3MODE", ""))
+            trials += int(header["S3NTRIAL"])
+            events.append(Table(hdul["SEG3DSHIFT"].data))
+    if len(modes) > 1:
+        raise ValueError(f"fields of more than one mode: {sorted(modes)}")
+    table = vstack(events) if events else Table(names=("score", "weight"))
+    table.meta.update(NTRIAL=trials, NFIELD=len(events), MODE=modes.pop() if modes else "")
+    table.write(str(path), overwrite=True)
+    return len(events)
+
+
+def load_pool(path, mode: str):
+    """dict(events, trials) of a pool file, or None without one. A pool of another mode is refused."""
+    if path is None:
+        return None
+    table = Table.read(path)
+    if str(table.meta.get("MODE", "")).upper() != mode.upper():
+        raise ValueError(f"{path}: pool of mode {table.meta.get('MODE')!r}, field of mode {mode!r}")
+    return dict(events=[dict(score=float(r["score"]), weight=float(r["weight"])) for r in table],
+                trials=int(table.meta["NTRIAL"]))
+
+
+def field_threshold(scores, expected: ExpectedFalse, alpha: float, at_least: int = 0):
+    """The lowest score T (not below UNCERTAIN_MIN_SCORE) with expected(T) / (number above T) <= alpha, or None.
+    ``at_least``: the number taken when fewer are above T (1 with a pooled control: a field with no real line still
+    gets the score above which less than alpha false events are expected)."""
     scores = np.asarray(scores, float)
     scores = scores[np.isfinite(scores)]
     trials = expected.scores[expected.scores > UNCERTAIN_MIN_SCORE]      # the ratio can only improve at these
     for threshold in np.concatenate([[UNCERTAIN_MIN_SCORE], trials]):
-        n = int((scores > threshold).sum())
+        n = max(int((scores > threshold).sum()), at_least)
         if not n:
             return None
         if expected(threshold) / n <= alpha:
@@ -499,7 +572,7 @@ def _n_lines(rows, members) -> int:
 
 
 def judge(rows, events, *, alpha, n_shifts, n_trials, windows, high_resolution, psf, reach, scale=1.0,
-          detection_threshold=6.0):
+          detection_threshold=6.0, pool=None):
     """The outcome of every candidate.
 
     rows: one dict per candidate and sign-flipped detection: sign, wave (air), width, snr, ra, dec, pos_error,
@@ -512,12 +585,14 @@ def judge(rows, events, *, alpha, n_shifts, n_trials, windows, high_resolution, 
     min_ts = max(float(np.percentile(weak, EVENT_TS_PERCENTILE)) if weak else EVENT_TS_WITHOUT_WEAK,
                  EVENT_TS_FLOOR)
     counted = count_events(events, min_ts, windows, reach)
-    expected = ExpectedFalse(counted, n_shifts)
+    pooled = pool is not None and n_trials > 0
+    expected = PooledExpected(counted, n_shifts, n_trials, pool) if pooled else ExpectedFalse(counted, n_shifts)
     testable = lambda r: bool(np.isfinite(r["score"]))
     positive = [i for i, r in enumerate(rows) if r["sign"] > 0]
     threshold = None
-    if n_trials > 0 and any(testable(rows[i]) for i in positive):
-        threshold = field_threshold([rows[i]["score"] for i in positive if not rows[i]["fixed"]], expected, alpha)
+    if n_trials > 0 and (pooled or any(testable(rows[i]) for i in positive)):
+        threshold = field_threshold([rows[i]["score"] for i in positive if not rows[i]["fixed"]], expected, alpha,
+                                    at_least=1 if pooled else 0)
     verdicts = [dict(outcome="", reason="", source=-1, warning=False) for _ in rows]
 
     def say(i, outcome, reason):
@@ -618,7 +693,7 @@ def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files
     else:
         flux_error, n_ratios = float(config.flux_error), 0
     results = [None] * len(candidates)
-    events, trials = [], 0
+    events, trials, shifted = [], 0, []
     for arm, exposures in enumerate(arms):
         mine = [i for i, c in enumerate(candidates) if c.arm == arm]
         if len(exposures) < 2:
@@ -630,10 +705,7 @@ def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files
         for width in sorted({round(float(widths_A[i]), 3) for i in mine} | searched):
             lines = [filtered(e, width) for e in exposures]
             if width in searched:
-                rng = np.random.default_rng([config.seed, arm, int(round(width * 1000))])
-                found, _, made = shifted_events(model, exposures, lines, width, continuum, flux_error, config, rng)
-                events += found
-                trials += made
+                shifted.append((arm, width, lines))
             for i in (i for i in mine if round(float(widths_A[i]), 3) == width):
                 ra, dec = places[i]
                 fit = fit_candidate(model, exposures, lines, ra, dec, air_waves[i], signs[i], flux_error, high)
@@ -650,6 +722,13 @@ def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files
                     CONTINUUM_MATCH_ARCSEC * model.scale)
                 fit["absorption"] = is_absorption(signs[i], fit["cont_sigma"], fit["line_to_cont"])
                 results[i] = fit
+    real = [(r["ra"], r["dec"], air_waves[i] + r["dwave"]) for i, r in enumerate(results)
+            if signs[i] > 0 and r is not None and r.get("score", 0) > LIT_SCORE]
+    for arm, width, lines in shifted:
+        rng = np.random.default_rng([config.seed, arm, int(round(width * 1000))])
+        found, _, made = shifted_events(model, arms[arm], lines, width, continuum, flux_error, config, rng, real)
+        events += found
+        trials += made
     psf = float(np.hypot(2 * model.radius, seeing_arcsec(header)))
     return dict(results=results, events=events, n_trials=trials, flux_error=flux_error, n_flux_ratios=n_ratios, mode=mode,
                 windows=windows, high_resolution=high, scale=model.scale, reach=model.reach, psf=psf)

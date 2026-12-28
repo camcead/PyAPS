@@ -2598,7 +2598,8 @@ def _verify(cands, cands_neg, cube_files, dwl, arm_widths, wcs, objects, *, vacu
         rows, checked["events"], alpha=config.alpha, n_shifts=config.n_shifts, n_trials=checked["n_trials"],
         windows=checked["windows"],
         high_resolution=checked["high_resolution"], psf=checked["psf"], reach=checked["reach"],
-        scale=checked["scale"], detection_threshold=detection_threshold)
+        scale=checked["scale"], detection_threshold=detection_threshold,
+        pool=aps_ifu_seg3d_verify.load_pool(config.pool, checked["mode"]))
     for candidate, result, verdict in zip(everything, checked["results"], verdicts):
         candidate.verify = dict(result, outcome=verdict["outcome"], source=verdict["source"],
                                 warning=verdict["warning"], reason=verdict["reason"] or result["reason"])

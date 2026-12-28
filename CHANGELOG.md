@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU seg3d verification: two settings for the shifted-exposure control, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `seg3d_verify_local_zones`: the shifted exposures are never read near a real detection at that place. `seg3d_verify_pool`: the expected false number from the shifted events of like fields, so that a field with no bright line has a threshold. Without them nothing changes.
+
 ### Added (IFU seg3d verification: threshold per field and three outcomes, 2026-12-28; doc/aps_ifu_prepare.md)
 - With `seg3d_verify`, the exposure score needed to confirm is set in each field from exposures shifted against each other in wavelength, so that the expected false fraction among the confirmed lines is at most `seg3d_verify_alpha` (0.05). Candidates are `confirmed`, `uncertain` or `rejected`; at low resolution a place with a single line stays uncertain. The uncertain ones are listed with small images in `<head>_seg3d_uncertain.fits`. Still no patches.
 
