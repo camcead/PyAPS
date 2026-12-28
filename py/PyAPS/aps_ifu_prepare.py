@@ -1826,6 +1826,9 @@ def ifu_worker_prepare(
     # of the other two paths in both directions. Set
     # seg3d_merge_extreme_safety_margin=None to disable this path.
     seg3d_merge_extreme_safety_margin=1.1,
+    # off: every seg3d patch is the circle of seg3d_merge_aperture_arcsec; on: its outline is measured on the
+    # candidate's own narrow-band image (aps_ifu_seg3d.add_outlines)
+    seg3d_merge_outline=False,
     class_patch=False,
     class_templates=None,
     class_templates_ARC=None,
@@ -2076,6 +2079,7 @@ def ifu_worker_prepare(
                 min_npix=seg3d_min_npix,
                 group_radius_px=seg3d_group_radius_px,
                 group_min_lines=seg3d_merge_group_min_lines,
+                outline=seg3d_merge and seg3d_merge_outline,
                 **star_labels,
             )
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
@@ -2116,6 +2120,7 @@ def ifu_worker_prepare(
                             seg3d_out.get("loudest_neg_event")
                             if seg3d_merge_extreme_safety_margin is not None else None),
                         extreme_snr_safety_margin=(seg3d_merge_extreme_safety_margin or 1.1),
+                        outline=seg3d_merge_outline,
                     )
                     if n_merged > 0:
                         fits.table_to_hdu(merged_table).writeto(str(patch_file), overwrite=True,
@@ -2426,6 +2431,7 @@ def ifu_runner(options=None):
             (("--seg3d_merge_group_min_n_trust",), dict(type=int, default=3)),
             (("--seg3d_group_radius_px",), dict(type=float, default=0.0)),
             (("--seg3d_merge_extreme_safety_margin",), dict(type=none_or_str, default=1.1)),
+            (("--seg3d_merge_outline",), dict(type=str2bool, default=False)),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
@@ -2542,6 +2548,7 @@ def ifu_runner(options=None):
         seg3d_merge_group_min_n_trust=args.seg3d_merge_group_min_n_trust,
         seg3d_group_radius_px=args.seg3d_group_radius_px,
         seg3d_merge_extreme_safety_margin=seg3d_merge_extreme_safety_margin_val,
+        seg3d_merge_outline=args.seg3d_merge_outline,
         class_patch=args.class_patch,
         class_templates=args.class_templates,
         class_templates_ARC=args.class_templates_ARC,

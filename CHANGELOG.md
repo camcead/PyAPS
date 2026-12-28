@@ -21,6 +21,12 @@ All notable changes to PyAPS are documented here. The format follows
   purity and the loudest flipped event. Before, the single purity and the loudest event used it for neither sign, and
   the group purity for the candidates only.
 
+### Added (IFU seg3d: measured outline for line sources, off by default, 2026-12-28)
+
+- `seg3d_merge_outline`: the patch of a seg3d source takes its size, centre and angle from the source's own
+  continuum-removed narrow-band image instead of the fixed circle. Off by default. On development data its sizes and two-visit agreement meet the values set in advance, but the line S/N of
+  point sources in the outline is 3% below that in the circle, against a requirement of no loss: not to be enabled.
+
 ### Fixed (IFU seg3d: the whole-arm range of the field settings did not apply, 2026-12-28)
 - The runner read `"seg3d_lmin": "None"` / `"seg3d_lmax": "None"` of the `IFU_params` JSON as not set and took the numbers of the site `script_params.yaml` (3700 and 9390 A on some). An explicit `"None"` now searches the whole arm; a number or a missing key is read as before. Where the YAML clipped, low-resolution candidate lists can change. Tests: `tests/test_ifu_seg3d_range.py`.
 
