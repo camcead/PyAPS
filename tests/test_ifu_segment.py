@@ -206,3 +206,21 @@ def test_the_large_pass_takes_the_galaxy_and_not_the_star():
     assert len(one["objects"]) == 1 and one["segmap"][100, 70] == 1
     flat = seg.median_filtered(np.where(lattice((60, 60)), 3.0, np.nan), 8.0)
     assert np.allclose(flat[np.isfinite(flat)], 3.0)
+
+
+def test_the_compact_pass_splits_what_sits_on_a_galaxy_and_keeps_its_centre():
+    rng = np.random.default_rng(7)
+    sources = [(70, 100, 20.0, 3.0), (70, 100, 2.2, 25.0), (100, 100, 2.2, 25.0), (160, 40, 2.2, 20.0)]
+    white, images, outline = scene(rng, (200, 200), sources)
+    noise = seg.NoiseMap(outline, 10.4, images=images)
+    large = seg.large_pass(white, noise, 10.4)
+    compact = seg.compact_pass(white, noise, 5.2, large)
+    objects, segmap = seg.combine_passes(large, compact, 5.2)
+    real = [k for k, o in enumerate(objects) if compact["snr"][int(o["y"]), int(o["x"])] > 6]
+    assert [objects[k]["rule"] for k in real] == ["large", "compact", "compact"]
+    assert len(objects) <= 4                     # at most the false detections the rate allows
+    assert segmap[100, 70] == 1 and segmap[115, 70] == 1
+    on, star = segmap[100, 100], segmap[40, 160]
+    assert {on, star} == {real[1] + 1, real[2] + 1}
+    assert abs(objects[on - 1]["x"] - 100) < 2 and abs(objects[star - 1]["y"] - 40) < 2
+    assert not segmap[~outline].any()

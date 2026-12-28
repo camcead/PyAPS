@@ -504,3 +504,60 @@ def large_pass(image, noise, radius, sigma_sky=0.0):
     threshold = calibrated_threshold([ratio(n) for n in nulls], snr, outline, element, find)
     objects, segmap = find(snr, threshold)
     return dict(model=np.nan_to_num(value), snr=snr, threshold=threshold, objects=objects, segmap=segmap)
+
+
+# ---------------------------------------------------------------- compact objects, and the two passes together
+COMPACT_MINAREA = 5         # pixels, SEP's default
+
+
+def compact_pass(image, noise, psf_pix, large):
+    """Objects on the image minus the median of the large pass, filtered with the PSF, with SEP's default deblending.
+
+    Returns dict(snr, threshold, objects, segmap). The difference images are treated as the image is (their own
+    median taken off), so the threshold belongs to what is extracted.
+    """
+    outline = noise.outline
+    radius = LARGE_RADIUS_PSF * psf_pix
+    kernel = psf_kernel(psf_pix)
+    error = noise.of_filtered(kernel)
+
+    def ratio(values):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out = filtered(values, kernel) / error
+        return np.where(outline & np.isfinite(out), out, 0.0)
+
+    element = np.pi * (0.5 * psf_pix) ** 2
+
+    def find(snr, threshold):
+        return extract(snr, threshold, outline, COMPACT_MINAREA)
+
+    snr = ratio(image - large["model"])
+    nulls = [ratio(i - np.nan_to_num(median_filtered(i, radius))) for i in noise.images]
+    threshold = calibrated_threshold(nulls, snr, outline, element, find)
+    objects, segmap = find(snr, threshold)
+    return dict(snr=snr, threshold=threshold, objects=objects, segmap=segmap)
+
+
+def combine_passes(large, compact, psf_pix):
+    """(objects, segmap) of both passes; label k of segmap is objects[k - 1] = dict(x, y, rule).
+
+    The compact detection nearest the centre of a large object, within one PSF width, is part of it. Every other
+    compact detection is an object of its own and takes its pixels, also out of a large one.
+    """
+    objects = [dict(x=float(o["x"]), y=float(o["y"]), rule="large") for o in large["objects"]]
+    segmap = np.array(large["segmap"], dtype=np.int32)
+    centres = [(float(o["x"]), float(o["y"])) for o in compact["objects"]]
+    joined = {}
+    for i, big in enumerate(objects):
+        near = [(np.hypot(x - big["x"], y - big["y"]), k) for k, (x, y) in enumerate(centres) if k not in joined]
+        near = [pair for pair in near if pair[0] <= psf_pix]
+        if near:
+            joined[min(near)[1]] = i + 1
+    for k, (x, y) in enumerate(centres):
+        own = compact["segmap"] == k + 1
+        if k in joined:
+            segmap[own & (segmap == 0)] = joined[k]
+            continue
+        objects.append(dict(x=x, y=y, rule="compact"))
+        segmap[own] = len(objects)
+    return objects, segmap
