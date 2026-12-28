@@ -57,7 +57,8 @@ from PyAPS.aps_ifu_utils import (
 from PyAPS.aps_L2merge import ifuExGalL2merge
 from PyAPS.aps_utils import APSOB, apply_redshift_to_fwhm_corrected, gen_targlist
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
-from PyAPS.aps_ifu_size import aperture_factor, isophotal_apertures
+from PyAPS.aps_ifu_size import aperture_factor, count_target_sources, isophotal_apertures
+from PyAPS import aps_ifu_patch_status
 from PyAPS import IFUExGalEMIPPXF, IFUExGalLS, IFUExGalPPXF
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
 from PyAPS import ExGalPrepare as ExGalPrepare
@@ -1238,7 +1239,7 @@ def ifu_ExGal(
             enhanced_rad_factor = 1.0
         else:
             enhanced_rad_factor = aperture_factor(
-                trgs, len(wp_table[wp_table["type"] == "T"]), ctarg_excluded, isophotal)
+                trgs, count_target_sources(wp_table), ctarg_excluded, isophotal)
             if enhanced_rad_factor != 1.0:
                 print(f"  Single/large ExGal target — radius x{enhanced_rad_factor}")
 
@@ -1310,6 +1311,8 @@ def ifu_ExGal(
         sys.exit("All ExGal targets failed")
     if nothing_written:
         sys.exit("No ExGal product was written for any of the %d attempted patches" % tally.n['attempted'])
+    if not tally.n['attempted'] and not aps_ifu_patch_status.count_usable(wp_table):
+        sys.exit("No ExGal product: no patch of the table has a class and a redshift")
 
 
 def _run_exgal_patch(task, inner, ctx):
@@ -1405,13 +1408,17 @@ def _run_exgal_patch(task, inner, ctx):
                 debug=False,
                 bin_to_bucket=bin_to_bucket, LSF_Data_by_bucket=LSF_Data_by_bucket)
 
-        ifuExGalL2merge(
+        merged = ifuExGalL2merge(
             infiles, outpath, patch_headname,
             wlranges=ctx["wlranges"], outfile_suffix="_APS",
             EMIPPXF_LEVEL="BIN", LS_RES="ADAPTED",
             patch_area=patch_area, patch_id=patch_id, zwarn=task.get("zwarn"),
             UAPSID=ctx["UAPSID"], no_spec_ext=ctx["no_spec_ext"])
-        answer["outcome"] = "written"
+        if merged == -1:                       # no table or no binned spectra: no file was written
+            print(f"** ExGAL FAILED  id={patch_id}: the merge wrote no product")
+            answer["fault"] = True
+        else:
+            answer["outcome"] = "written"
 
     except ValueError as e:
         if "No valid spaxels remaining after filters!" in str(e):

@@ -122,7 +122,7 @@ def test_patch_tally_summary_and_failure_rule():
     t3 = PatchTally("Gal", "/nonexistent/x", "H")
     for _ in range(3):
         t3.attempt(); t3.no_valid_spaxels()
-    assert t3.finish(io.StringIO()) is False              # few patches, none written: not enough to fail
+    assert t3.finish(io.StringIO()) is True               # few patches, none written: no product, fail
 
 
 def test_patch_tally_writes_json(tmp_path):

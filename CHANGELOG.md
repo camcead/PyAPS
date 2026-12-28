@@ -6,6 +6,14 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU: failed patches, stale patch files, apertures and empty results, 2026-12-28)
+- A failure of redrock was reported as "likely outside the WEAVE footprint" and the patch disappeared from `_targets_mod.fits`. The two cases are now told apart and the patch keeps its row: `CLASS` = `NOSPECTRA` or `RRFAILED`, `Z` NaN, reason in the new `<head>_patch_status.json` (written only when a patch failed). Failed rows come last when the table is renumbered.
+- When every target patch failed, preparation crashed (`KeyError: 'A_world'`; empty classes read back as `b'nan'` counted as classes). The central target is now kept when no extracted target has a class and a redshift, and preparation exits with an error when no patch has them.
+- ExGal and Gal could load the patch table of an earlier run. Preparation removes `_targets.fits`, `_targets_mod.fits` and `_patch_status.json` first, the generated scripts too, and `_targets_mod.fits` is now always written (also with `class_ntop = 1` or nothing to split).
+- The factor 3 on the ExGal aperture of a single source depended on redrock's 2nd and 3rd class guesses. It now counts the sources of the patch table, not its class rows. Apertures can differ from before.
+- A stage could end successfully without a product. `IFU_ExGal` / `IFU_Gal` now fail when they attempted any patch and wrote none (before: only from 10 patches on), when no patch of the table has a class and a redshift, and a merge that writes no file is no longer counted as written.
+- Tests: `tests/test_ifu_failures.py`.
+
 ### Changed (IFU: very small Voronoi bins join a neighbour, 2026-12-28)
 - With the target on the S/N with shared fibres, a faint field could get a few large bins and fragments of S/N below 1 between them. A bin below half the target is now merged into an adjacent bin; where that would leave fewer than three bins, a quarter of the target is tried once. Fields without such a bin are unchanged. Tests: `tests/test_ifu_binning.py`.
 
