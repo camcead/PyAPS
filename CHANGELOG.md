@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU seg2d layered: images with nothing to measure, crowded fields, 2026-12-28)
+- An image without data, or with one value everywhere, raised an error; it now gives no objects, with a warning and `noise_source: no usable image` in the seg2d summary, as sep mode gives none.
+- A crowded field (more than 40 sharp peaks) is now said to be one: a warning, and `n_peaks` and `crowded` in the summary. In such fields star clumps can be taken for large objects and sources are missed; `seg2d_mode: sep` is safer there. Detection itself is unchanged. Tests: `tests/test_ifu_layered.py`.
+
 ### Changed (IFU: very small Voronoi bins join a neighbour, 2026-12-28)
 - With the target on the S/N with shared fibres, a faint field could get a few large bins and fragments of S/N below 1 between them. A bin below half the target is now merged into an adjacent bin; where that would leave fewer than three bins, a quarter of the target is tried once. Fields without such a bin are unchanged. Tests: `tests/test_ifu_binning.py`.
 

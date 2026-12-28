@@ -1077,9 +1077,10 @@ class ifu_seg2d ():
             mode='layered', ext_thresh=result['thresh'], thresh_rule=self.thresh_rule, false_rate=self.false_rate,
             noise_rms=result['rms'], noise_source=(cal or {}).get('noise_source'),
             counts=(cal or {}).get('counts'),
-            calibration_ok=None if cal is None else cal['noise_source'] != 'blank-field threshold',
+            calibration_ok=None if cal is None else cal['noise_source'] not in ('blank-field threshold', 'no usable image'),
             minarea=result['minarea'], psf_arcsec=result['psf'], white_fill=self.white_fill,
             n_detected=int(n_detected), n_kept=int(len(objects)),
+            n_peaks=int(result['n_peaks']), crowded=bool(result['crowded']),
             n_large=sum(row['kind'] == 'large' for row in layers),
             n_on_large=sum(row['parent_id'] > 0 for row in layers),
             n_linked=sum(row.get('velocity_class') == 'same' for row in layers))

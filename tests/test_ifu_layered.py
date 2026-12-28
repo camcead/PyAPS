@@ -238,3 +238,31 @@ def test_star_on_a_nucleus_keeps_the_galaxy_and_a_bright_halo_is_no_galaxy():
     bright = 3000.0 * (1.0 + (r / 2.3) ** 2) ** -2.5 + _noise(shape)     # a saturating star with its wings
     assert len(L.find_large(bright, PIX)) == 1
     assert L.find_large(bright, PIX, stars_xy=[(100.0, 100.0)]) == []
+
+
+@pytest.mark.parametrize("image", [np.full((200, 200), np.nan), np.full((200, 200), 3.0), np.zeros((200, 200))],
+                         ids=["no data", "one value", "zeros"])
+def test_an_image_with_nothing_to_measure_gives_no_objects(tmp_path, image, capsys):
+    white, maps = _write_field(tmp_path, image)
+    result = L.run_field([], white, maps)
+    assert result["objects"] == [] and result["calibration"]["noise_source"] == "no usable image"
+    assert "no objects" in capsys.readouterr().out          # never silently
+    objects, segmap, layers = L.as_seg2d_objects(result, radii_factor=8.0)
+    assert len(objects) == 0 and layers == [] and not segmap.any()
+    L.write_layers(tmp_path / "layers.fits", layers, result)
+    L.write_noise(tmp_path / "noise.fits", result)
+
+
+def test_a_crowded_field_is_reported(tmp_path, capsys):
+    shape = (200, 200)
+    rng = np.random.default_rng(4)
+    image = _noise(shape)
+    for x, y in rng.uniform(10, 190, (150, 2)):
+        image += _star(shape, x, y, 60.0 * NOISE)
+    white, maps = _write_field(tmp_path, image)
+    result = L.run_field([], white, maps)
+    assert result["crowded"] and result["n_peaks"] > L.CROWDED_PEAKS
+    assert "crowded field" in capsys.readouterr().out
+    (tmp_path / "one").mkdir()
+    white, maps = _write_field(tmp_path / "one", _noise(shape) + _star(shape, 100, 100, 30.0))
+    assert not L.run_field([], white, maps)["crowded"]
