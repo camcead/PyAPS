@@ -354,21 +354,14 @@ def zero_level(image, variance, outline, sigma_sky, eta):
     return (median if median < -LIT_SIGMA * error else 0.0), median, error
 
 
-def whole_field(patches, image, noise, psf_pix, stars, parts):
-    """The patches of a filled field.
+def field_patch(image, outline, psf_pix, stars):
+    """The one patch over a filled field: the whole field outline but the secure foreground stars (boolean mask).
 
-    The first is the parent of all: the whole field outline but the secure foreground stars (boolean mask). Sources on
-    the galaxy are judged against the local light, not against its centre: they are what stands above the median of a
-    circle of 2 PSF widths (the two passes of aps_ifu_segment). One that touches no other is a patch inside the parent.
-    Sources that touch are one patch, and each is a further one only where the split between them is secure (else the
-    patch is flagged). Of the option's own detections (`patches`), those away from the centre of the light and from
-    every such source are kept too. Nothing takes a pixel from the parent.
-
-    Where less than CROWDED_SHARE of the light is smooth (smooth_share) the field is filled by many small sources, not
-    by one object: the first patch then has the rule "crowd", for its spectrum to be read as that of a crowded field.
-    Nothing else differs.
+    It is added to the detections, which stay as they are: it takes no pixel from any of them. Its position is the
+    centre of the light of `image` (level zero). Its rule is "field", or "crowd" where less than CROWDED_SHARE of the
+    light is smooth (smooth_share): the field is then filled by many small sources, not by one object, and its spectrum
+    is to be read as that of a crowded field.
     """
-    outline = noise.outline
     region = outline & ~stars
     weight = np.where(region, np.clip(np.nan_to_num(image), 0.0, None), 0.0)
     ys, xs = np.nonzero(region)
@@ -377,35 +370,4 @@ def whole_field(patches, image, noise, psf_pix, stars, parts):
     if not region[int(round(y)), int(round(x))]:
         near = int(np.argmin((xs - x) ** 2 + (ys - y) ** 2))
         x, y = float(xs[near]), float(ys[near])
-    out = [_patch(x, y, "crowd" if smooth_share(image, region, psf_pix) < CROWDED_SHARE else "field", region)]
-
-    model = np.nan_to_num(seg.median_filtered(image, seg.LARGE_RADIUS_PSF * psf_pix))
-    compact = seg.compact_pass(image, noise, psf_pix, dict(model=model))
-    local = seg.secure_split(compact["snr"], compact["threshold"], parts, psf_pix)
-    centres = [(float(o["x"]), float(o["y"])) for o in compact["objects"]]
-    groups = {}
-    for k in range(len(centres)):
-        labels = compact["parent_map"][compact["segmap"] == k + 1]
-        groups.setdefault(int(np.bincount(labels).argmax()), []).append(k)
-    taken = np.zeros(outline.shape, bool)
-    for label, members in sorted(groups.items()):
-        whole = compact["parent_map"] == label if label else np.isin(compact["segmap"], [k + 1 for k in members])
-        if not (whole & ~stars).any():
-            continue
-        taken |= whole
-        if len(members) == 1:
-            out.append(_patch(*centres[members[0]], "compact", whole, parent=0))
-            continue
-        source = compact["parents"][label - 1] if label else compact["objects"][members[0]]
-        out.append(_patch(source["x"], source["y"], "compact", whole, parent=0))
-        parent = len(out) - 1
-        for k in members:
-            if local(centres[k], [centres[m] for m in members if m != k]):
-                out.append(_patch(*centres[k], "compact", compact["segmap"] == k + 1, parent=parent))
-            else:
-                out[parent]["blend"] = True
-    for patch in patches:
-        inside = patch["region"]
-        if patch["parent"] < 0 and not inside[int(round(y)), int(round(x))] and not (inside & taken).any():
-            out.append(dict(patch, parent=0))
-    return out
+    return _patch(x, y, "crowd" if smooth_share(image, region, psf_pix) < CROWDED_SHARE else "field", region)

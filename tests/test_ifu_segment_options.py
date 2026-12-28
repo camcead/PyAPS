@@ -93,17 +93,18 @@ def test_a_field_filled_by_light_is_one_parent_of_all():
     assert not options.field_filled(white, variance, outline, 30.0, None, 0.5)[0]      # the sky is not known so well
 
 
-def test_a_field_filled_by_small_sources_is_marked_as_crowded():
+def test_the_field_patch_is_the_whole_outline_but_the_stars_and_says_when_the_field_is_crowded():
     rng = np.random.default_rng(10)
-    stars = [(x, y, 2.6, 60.0) for x in range(20, 170, 22) for y in range(20, 170, 22)]
-    white, _images, outline = scene(rng, (180, 180), stars)
-    noise = seg.NoiseMap(outline, 10.4, variance=np.where(np.isfinite(white), 1.0, np.nan))
-    parts = [seg.arm_snr(white, 5.2, outline)] * 2
-    out = options.whole_field([], white, noise, 5.2, np.zeros(outline.shape, bool), parts)
-    assert out[0]["rule"] == "crowd" and np.array_equal(out[0]["region"], outline)
-    assert len(out) > 40 and all(p["parent"] >= 0 and p["region"].sum() < 500 for p in out[1:])     # the stars
+    small = [(x, y, 2.6, 60.0) for x in range(20, 170, 22) for y in range(20, 170, 22)]
+    white, _images, outline = scene(rng, (180, 180), small)
+    stars = np.zeros(outline.shape, bool)
+    stars[30:36, 80:86] = True
+    patch = options.field_patch(white, outline, 5.2, stars)
+    assert patch["rule"] == "crowd" and patch["parent"] == -1 and np.array_equal(patch["region"], outline & ~stars)
     galaxy, _i, edge = scene(rng, (180, 180), [(90, 90, 70.0, 30.0)])
-    assert options.smooth_share(galaxy, edge, 5.2) > 0.8 > options.CROWDED_SHARE > options.smooth_share(white, outline, 5.2)
+    patch = options.field_patch(galaxy, edge, 5.2, np.zeros(edge.shape, bool))
+    assert patch["rule"] == "field" and np.array_equal(patch["region"], edge)
+    assert np.hypot(patch["x"] - 90, patch["y"] - 90) < 10
 
 
 def test_the_zero_level_moves_only_for_an_image_below_zero():
@@ -117,28 +118,3 @@ def test_the_zero_level_moves_only_for_an_image_below_zero():
     assert level == median and abs(level + 4.0) < 0.1 and level < -3 * error
     assert options.zero_level(noise - 4.0, variance, outline, 2.0, None)[0] == 0.0     # the sky is not known so well
     assert options.zero_level(np.full(outline.shape, np.nan), variance, outline, 0.1, None)[0] == 0.0
-
-
-def test_the_sources_on_a_filled_field_are_judged_against_the_local_light():
-    rng = np.random.default_rng(8)
-    # a wide galaxy with a bright centre, one source alone on its side, two sources that touch
-    sources = [(90, 90, 60.0, 20.0), (90, 90, 3.0, 30.0), (40, 90, 2.6, 25.0), (130, 120, 2.6, 25.0),
-               (144, 120, 2.6, 25.0)]
-    white, _images, outline = scene(rng, (180, 180), sources)
-    noise = seg.NoiseMap(outline, 10.4, variance=np.where(np.isfinite(white), 1.0, np.nan))
-    parts = [seg.arm_snr(white, 5.2, outline)] * 2
-    stars = np.zeros(outline.shape, bool)
-    stars[30:36, 80:86] = True
-    out = options.whole_field([], white, noise, 5.2, stars, parts)
-    assert out[0]["rule"] == "field" and np.array_equal(out[0]["region"], outline & ~stars)
-    alone = [p for p in out[1:] if p["region"][90, 40]]
-    assert len(alone) == 1 and alone[0]["parent"] == 0
-    pair = [p for p in out[1:] if p["region"][120, 130] or p["region"][120, 144]]
-    assert len(pair) in (1, 3) and pair[0]["parent"] == 0
-    assert all(p["parent"] == out.index(pair[0]) for p in pair[1:])
-    assert len(pair) == 3 or pair[0]["blend"]
-    far = np.zeros(outline.shape, bool)
-    far[150:156, 60:66] = True
-    own = dict(x=62.0, y=152.0, rule="sep", region=far, parent=-1, blend=False)
-    more = options.whole_field([own], white, noise, 5.2, stars, parts)
-    assert len(more) == len(out) + 1 and more[-1]["parent"] == 0

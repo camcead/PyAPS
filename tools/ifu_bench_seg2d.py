@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 """Run seg2d options of the IFU benchmark on one field (development tool; nothing of the pipeline is written).
 
-    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min|zero] [--noise variance|skyfibres|difference] [--stars FILE]
+    ifu_bench_seg2d.py <field_dir> <option[,option...]> <out_dir> [--obid N] [--sky today|min|zero]
+                       [--noise variance|skyfibres|difference] [--field-parent] [--stars FILE]
 
 field_dir holds the stackcube_*.fit of one observation (the arms) and the single_*.fit they were made from. An option
 is I0D1 to I3D3 (aps_ifu_segment_options), or "all". With one option the products go to out_dir, with several to
@@ -21,9 +22,13 @@ the preparation does; on a field-filling galaxy that is the galaxy's own light. 
 median of the sky fibres (light can only raise the image's level; the image is right where the object fibres sit
 below the sky fibres). zero: nothing (the cube is sky subtracted; the slit residual from the sky fibres stays where
 its gate accepts; only where the median of the image is then below zero by 3 times its error, which only a sky error can
-make, that median is taken off), noise from the variance maps instead of the image, Gaussian thresholds; and a field that the light
-fills (aps_ifu_segment_options.field_filled) gets the whole footprint as parent patch (rule "field", or "crowd"
-where the light is in small sources rather than one object).
+make, that median is taken off), noise from the variance maps instead of the image, Gaussian thresholds.
+
+--field-parent (off by default): where the light fills the field (aps_ifu_segment_options.field_filled, on the I1
+image with --sky zero and the variance noise, whatever --sky and --noise say for the detection) one row is added with
+the whole footprint (rule "field", or "crowd" where the light is in small sources rather than one object). The other
+rows are those of the same run without the flag; those not inside another patch name it as their parent. segments.fits
+and children.fits stay as without the flag.
 
 --noise (with --sky zero): variance (default) takes the variance maps alone; skyfibres adds the scatter of the sky
 fibres (of one exposure, over the square root of the number of exposures), which holds what the variance does not:
@@ -31,7 +36,8 @@ the fibre-to-fibre residuals that dominate a white image; difference takes the n
 images, as the today and min choices do (the light of a galaxy cancels in them), and falls back to the variance with
 one exposure.
 
---stars: csv with columns ra, dec (deg, ICRS, at the observing date) of secure foreground stars; a circle of one PSF
+--stars (with --field-parent): csv with columns ra, dec (deg, ICRS, at the observing date) of secure foreground stars;
+a circle of one PSF
 radius around each is left out of the field parent.
 """
 import argparse
@@ -49,6 +55,7 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS
+from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py"))
 
@@ -97,32 +104,35 @@ class Field:
     def grid(self, values):
         return aps_ifu_collapse.to_grid(values, self.ids, self.shape)
 
-    def channels(self, views, nulls=True):
-        """(images, difference images, variances, sky errors, slit info) of the views of the cube"""
+    def channels(self, views, nulls=True, sky=None, noise=None):
+        """(images, difference images, variances, sky errors, slit info) of the views of the cube; `sky` and `noise`
+        default to those of the run"""
+        sky, noise = sky or self.sky, noise or self.noise_from
         corrections, sigmas, slit = seg.slit_correction(self.stacks, self.header, self.shape, views=views, **FLAGS)
-        ceilings = self.sky_fibres(views)[0] if self.sky == "min" else [np.inf] * len(views)
-        extra = self.sky_fibres(views)[1] if self.sky == "zero" and self.noise_from == "skyfibres" else [0.0] * len(views)
+        ceilings = self.sky_fibres(views)[0] if sky == "min" else [np.inf] * len(views)
+        extra = self.sky_fibres(views)[1] if sky == "zero" and noise == "skyfibres" else [0.0] * len(views)
         images, variances, self.levels = [], [], []
-        eta = self.eta() if self.sky == "zero" else None
+        eta = self.eta() if sky == "zero" else None
         for view, correction, sigma, ceiling, scatter in zip(views, corrections, sigmas, ceilings, extra):
             value = aps_ifu_collapse.collapse_view(self.arms, view)
             image = self.grid(value.image)
             have = np.isfinite(image)
             image = np.where(have, image + correction, np.nan)
             variances.append(np.where(have, self.grid(value.error) ** 2 + scatter ** 2, np.nan))
-            if self.sky == "zero":
+            if sky == "zero":
                 level, median, error = options.zero_level(image, variances[-1], self.outline, float(sigma), eta)
                 self.levels.append(dict(used=level, image=median, error=error))
                 images.append(image - level)
                 continue
             clean, _blank = aps_ifu_seg3d.prepare_white(image)
-            sky, _rms, _info = aps_ifu_seg3d.robust_background(clean, ~have, bw=64, bh=64)
-            level = np.minimum(sky.back(), ceiling)
-            self.levels.append(dict(image=float(np.median(sky.back())), used=float(np.median(level)),
+            back, _rms, _info = aps_ifu_seg3d.robust_background(clean, ~have, bw=64, bh=64)
+            level = np.minimum(back.back(), ceiling)
+            self.levels.append(dict(image=float(np.median(back.back())), used=float(np.median(level)),
                                     sky_fibres=float(ceiling) if np.isfinite(ceiling) else None))
             images.append(np.where(have, clean - level, np.nan))
-        differences = seg.noise_images(self.stacks, images, self.header, None, self.pixscale, views=views,
-                                       **FLAGS) if nulls and (self.sky != "zero" or self.noise_from == "difference") else [[] for _ in views]
+        differences = [[] for _ in views]
+        if nulls and (sky != "zero" or noise == "difference"):
+            differences = seg.noise_images(self.stacks, images, self.header, None, self.pixscale, views=views, **FLAGS)
         return images, differences, variances, sigmas, slit
 
     def sky_fibres(self, views):
@@ -180,22 +190,33 @@ class Field:
         return channels, dict(slit=slit, levels=levels)
 
 
-def write(field, out, patches, snr, info):
+def write(field, out, patches, snr, info, whole=None):
     out.mkdir(parents=True, exist_ok=True)
     kept, found, _map = seg.areas(patches, field.footprint, field.outline, field.psf_pix)
     wcs = WCS(field.header).celestial
     frame = str(field.header.get("RADESYS", "ICRS")).strip().lower()
     rows = []
     parents, children = np.zeros(field.shape, np.int32), np.zeros(field.shape, np.int32)
+    inner = len(found)
+    if whole is not None:                                   # the field parent is the last row, over everything
+        region = whole["region"] & field.footprint
+        edge = field.outline & ~ndimage.binary_erosion(field.outline)
+        kept = kept + [whole]
+        found = found + [dict(region=region, rule=whole["rule"], truncated=bool((region & edge).any()), parent=-1,
+                              blend=False)]
     for k, (patch, area) in enumerate(zip(kept, found)):
         x, y, a, b, angle = seg.enclosing_ellipse(area["region"], field.pixscale)
         inside = seg.inside_ellipse(field.shape, x, y, a, b, angle, field.pixscale) & field.footprint
         outside = 1.0 - (inside & area["region"]).sum() / max(int(inside.sum()), 1)
-        others = sum(bool(inside[int(round(o["y"])), int(round(o["x"]))]) for j, o in enumerate(kept) if j != k)
+        others = sum(bool(inside[int(round(o["y"])), int(round(o["x"]))])
+                     for j, o in enumerate(kept[:inner]) if j != k)
         ra, dec = wcs.all_pix2world(x, y, 0)
         place = SkyCoord(float(ra) * u.deg, float(dec) * u.deg, frame=frame).icrs
         parent = area["parent"] + 1
-        (children if parent else parents)[area["region"]] = k + 1
+        if k < inner:                                       # the maps are those of the detection alone
+            (children if parent else parents)[area["region"]] = k + 1
+            if whole is not None and not parent:
+                parent = inner + 1
         rows.append((k + 1, place.ra.deg, place.dec.deg, a / 3600.0, b / 3600.0, angle, "T", parent,
                      float(np.max(snr[area["region"]])), int(area["blend"]) + 2 * int(area["truncated"]), area["rule"],
                      int(area["region"].sum()), float(outside), int(others),
@@ -223,12 +244,6 @@ def write(field, out, patches, snr, info):
     return Table(rows=[r[:-1] for r in rows], names=names[:-1]) if rows else None
 
 
-def field_test(field, channels):
-    """the filled-field test is one per field: on the I1 image, whatever the option"""
-    return options.field_filled(channels.images[0], channels.variances[0], field.outline, channels.sigma_sky,
-                                channels.eta, field.pixscale)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("field_dir")
@@ -237,6 +252,7 @@ def main():
     parser.add_argument("--obid")
     parser.add_argument("--sky", choices=("today", "min", "zero"), default="today")
     parser.add_argument("--stars")
+    parser.add_argument("--field-parent", action="store_true")
     parser.add_argument("--noise", choices=("variance", "skyfibres", "difference"), default="variance")
     args = parser.parse_args()
     wanted = EVERY if args.option == "all" else args.option.split(",")
@@ -273,22 +289,23 @@ def main():
                     noise_images=len(channels.nulls[0]), arms=len(field.parts), code=version(),
                     slit=record["slit"], sky=args.sky, noise_from=args.noise, sky_levels=record["levels"],
                     casuvers=str(fits.getheader(field.stacks[0]).get("CASUVERS", "")))
-        if args.sky == "zero":
-            mask, used = field.stars()
-            filled, sectors = field_test(field, image("I1")[0])
-            info.update(field_filled=bool(filled), sectors=[[round(v, 3), round(e, 3)] for v, e in sectors],
-                        stars_left_out=used)
+        whole = None
+        if args.field_parent:
+            images, _nulls, variances, sigmas, _slit = field.channels([(None, None)], nulls=False, sky="zero",
+                                                                      noise="variance")
+            filled, sectors = options.field_filled(images[0], variances[0], field.outline, float(sigmas[0]),
+                                                   field.eta(), field.pixscale)
+            info.update(field_parent=True, field_filled=bool(filled),
+                        sectors=[[round(v, 3), round(e, 3)] for v, e in sectors])
             if filled:
-                light = image("I1")[0]
-                noise = seg.NoiseMap(field.outline, light.window, images=light.nulls[0],
-                                     variance=None if light.nulls[0] else light.variances[0], eta=light.eta)
-                info["smooth_share"] = round(options.smooth_share(light.images[0], field.outline & ~mask,
-                                                                 field.psf_pix), 3)
-                patches = options.whole_field(patches, light.images[0], noise, field.psf_pix, mask, field.parts)
-                info["covered_share"] = round(float((patches[0]["region"] & field.footprint).sum()
-                                                    / field.footprint.sum()), 3)
+                mask, used = field.stars()
+                whole = options.field_patch(images[0], field.outline, field.psf_pix, mask)
+                info.update(stars_left_out=used,
+                            smooth_share=round(options.smooth_share(images[0], whole["region"], field.psf_pix), 3),
+                            covered_share=round(float((whole["region"] & field.footprint).sum()
+                                                      / field.footprint.sum()), 3))
         out = Path(args.out_dir) if len(wanted) == 1 else Path(args.out_dir) / option
-        write(field, out, [dict(p) for p in patches], snr, info)
+        write(field, out, [dict(p) for p in patches], snr, info, whole)
         print("BENCH %s obid %s: %d patches (%d inside another, %d possible blends), thresholds %s, %.0f s (%.0f s since "
               "start)" % (option, field.obid, info["n_patches"], info["n_children"], info["n_blend"],
                           info["thresholds"], time.time() - began, time.time() - start), flush=True)
