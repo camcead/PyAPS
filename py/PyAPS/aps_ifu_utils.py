@@ -1351,3 +1351,34 @@ def adaptive_min_snr(snr_array, method="percentile", percentile=2,
 
     return threshold
 # --------------------------------------------------------------------------- #
+
+
+# ------------------------------------------------------------------ #
+# One owner per spaxel                                                #
+# ------------------------------------------------------------------ #
+def patch_aperture(row):
+    """[ra, dec, a arcsec, b arcsec, angle] of a patch-table row, as in the table"""
+    return [float(row["RA_icrs"]), float(row["DEC_icrs"]), float(row["A_world"]) * 3600.0,
+            float(row["B_world"]) * 3600.0, float(row["angle"])]
+
+
+def exclusive_apertures(table, row):
+    """(own aperture, rival apertures) of a target row for the owner rule, or None when there is no rival.
+
+    Only targets (type T) compete: the whole-field row may share spaxels with the sources inside it, mask rows
+    are cut elsewhere, and rows of one aperture split by class are one target.
+    """
+    if str(row["type"]).strip().upper() != "T":
+        return None
+    own = patch_aperture(row)
+
+    def same(other):
+        return np.allclose(own, other, rtol=0.0, atol=1e-6)
+
+    rivals = []
+    for other in table:
+        if str(other["type"]).strip().upper() == "T":
+            aperture = patch_aperture(other)
+            if not same(aperture) and not any(np.allclose(aperture, r, rtol=0.0, atol=1e-6) for r in rivals):
+                rivals.append(aperture)
+    return (own, rivals) if rivals else None

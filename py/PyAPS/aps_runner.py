@@ -1440,6 +1440,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     # Resolve seg2d / class params:
     # priority: IFU_params JSON > script_params YAML > hardcoded default
     seg2d_white_src      = get_ifu_param(conf_json, conf, 'seg2d_white_src',      'weave')
+    # one owner per spaxel between targets, for ExGal and Gal
+    seg2d_exclusive      = get_ifu_param(conf_json, conf, 'seg2d_exclusive_spaxels', 'False')
     # threshold on the APS white image of full-coverage cubes: a number, or 'calibrate'
     seg2d_aps_thresh     = get_ifu_param(conf_json, conf, 'seg2d_aps_thresh',     '2.5')
     seg2d_mode           = get_ifu_param(conf_json, conf, 'seg2d_mode',           'sep')
@@ -1606,6 +1608,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --join_arms '        + conf['IFU_join_arms']
         + ' --arms_ratio '       + str(arms_ratio_str)
         + ' --mp_ExGal '         + str(mp[1])
+        + ' --exclusive_spaxels ' + str(seg2d_exclusive)
         + patch_workers_arg
         + ' --aps_ids '          + str(aps_ids_str)
         + ' --targsrvy '         + str(targsrvy_str)
@@ -1649,6 +1652,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --join_arms '        + conf['IFU_join_arms']
         + ' --arms_ratio '       + str(arms_ratio_str)
         + ' --mp_Gal '           + str(mp[2])
+        + ' --exclusive_spaxels ' + str(seg2d_exclusive)
         + patch_workers_arg
         + ' --aps_ids '          + str(aps_ids_str)
         + ' --targsrvy '         + str(targsrvy_str)

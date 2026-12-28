@@ -45,6 +45,7 @@ from PyAPS import aps_constants
 
 # shared utilities
 from PyAPS.aps_ifu_utils import (
+    exclusive_apertures,
     CLASS_PRIORITY,
     adaptive_min_snr,
     decode_class,
@@ -424,7 +425,7 @@ def make_patch_array(
 def ifu_ExGal_prepare(
     infiles, headname, IFU_params, outpath, IFU_config_dir,
     wlranges=None, aps_ids=None, targsrvy=None, targclass=None,
-    mask_aps_ids=None, area=None, mask_areas=None,
+    mask_aps_ids=None, area=None, mask_areas=None, exclusive=None,
     sens_corr=True, mask_gaps=True, safe_mask_gaps=True,
     vacuum=False, tellurics=False, fill_gap=False,
     arms_ratio=None, join_arms=False, z_input=None,
@@ -590,7 +591,7 @@ def ifu_ExGal_prepare(
         infiles[0], "IFU",
         aps_ids=aps_ids, targsrvy=targsrvy, targclass=targclass,
         mask_aps_ids=mask_aps_ids, area=area, mask_areas=mask_areas,
-        la_out=False,
+        la_out=False, exclusive=exclusive,
     )
     if len(aps_ids_in_class) == 0:
         print("WARNING: No valid APS IDs found for this ExGal patch. Skipping...")
@@ -601,6 +602,7 @@ def ifu_ExGal_prepare(
         targsrvy=targsrvy, targclass=targclass,
         aps_ids=aps_ids_in_class, mask_aps_ids=mask_aps_ids,
         area=area, mask_areas=mask_areas, wlranges=wlranges,
+        exclusive=exclusive,
         sens_corr=sens_corr, mask_gaps=mask_gaps,
         safe_mask_gaps=safe_mask_gaps, vacuum=vacuum,
         tellurics=tellurics, fill_gap=fill_gap,
@@ -1107,6 +1109,7 @@ def ifu_ExGal(
     targsrvy=None,
     targclass=None,
     mask_aps_ids=None,
+    exclusive_spaxels=False,
     sens_corr=True,
     mask_gaps=True,
     safe_mask_gaps=True,
@@ -1275,9 +1278,12 @@ def ifu_ExGal(
             print("** ExGAL: NOTE: id=%d is analysed at Z=%.5f, ZWARN=%d (redrock bits %d, APS bits %d; "
                   "see doc/aps_rr.md)" % (trgs["id"], z, zwarn, int(zwarn) & 0xFFFF, int(zwarn) & ~0xFFFF))
 
+        exclusive = exclusive_apertures(wp_table, trgs) if exclusive_spaxels and not patch_array_mode else None
+
         tasks.append({
             "id": int(trgs["id"]), "z": z, "zerr": zerr, "zwarn": zwarn, "class_value": class_value,
             "patch_area": patch_area, "mask_patch_area": mask_patch_area,
+            "exclusive": exclusive,
             "cost": pool.estimate_bins(patch_area[2], patch_area[3]),
         })
 
@@ -1352,6 +1358,7 @@ def _run_exgal_patch(task, inner, ctx):
             targsrvy=ctx["targsrvy"], targclass=ctx["targclass"],
             mask_aps_ids=ctx["mask_aps_ids"],
             area=patch_area, mask_areas=mask_patch_area,
+            exclusive=task.get("exclusive"),
             sens_corr=ctx["sens_corr"], mask_gaps=ctx["mask_gaps"],
             safe_mask_gaps=ctx["safe_mask_gaps"], vacuum=ctx["vacuum"],
             tellurics=ctx["tellurics"], fill_gap=ctx["fill_gap"],
@@ -1480,6 +1487,8 @@ def exgal_runner(options=None):
         },
         exclude=["configdir"],  # this script has no --configdir flag
         extra_args=[
+            (("--exclusive_spaxels",), dict(type=str2bool, default=False,
+                help="a spaxel shared by two targets goes to the one it is nearer to (normalised elliptical radius)")),
             (("--patch_file",), dict(type=none_or_str, required=True,
                                       help="Patch file from aps_ifu.py")),
             (("--IFU_config_dir",), dict(type=none_or_str, required=True)),
@@ -1576,6 +1585,7 @@ def exgal_runner(options=None):
         wlranges=wlranges, aps_ids=aps_ids,
         targsrvy=targsrvy, targclass=targclass,
         mask_aps_ids=mask_aps_ids,
+        exclusive_spaxels=args.exclusive_spaxels,
         sens_corr=args.sens_corr, mask_gaps=args.mask_gaps,
         safe_mask_gaps=args.safe_mask_gaps, vacuum=args.vacuum,
         tellurics=args.tellurics, fill_gap=args.fill_gap,

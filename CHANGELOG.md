@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: one owner per spaxel between targets, off by default, 2026-12-28; doc/aps_ifu_gaia.md)
+- `--exclusive_spaxels` of `aps_ifu_ExGal` / `aps_ifu_Gal` (runner key `seg2d_exclusive_spaxels`): a spaxel inside the patch-table aperture of another target, and at a smaller normalised elliptical radius there, is left to that target. The whole-field target may share. Tests: `tests/test_ifu_exclusive.py`.
+
 ### Added (IFU: line candidates on stars are labelled and not made patches, 2026-12-28; doc/aps_ifu_gaia.md)
 - With `seg2d_gaia_mode = catalog` the seg3d candidate table gets `label`, `promote`, `star_source_id`, `star_sep_arcsec`; the merge skips `promote = False`. No candidate is removed. Without the setting nothing changes.
 

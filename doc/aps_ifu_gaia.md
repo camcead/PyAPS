@@ -43,6 +43,12 @@ With `catalog`, the candidate table of seg3d gets `label`, `promote`, `star_sour
 candidate within `mask_radius(G)` of a star is labelled `star`: it stays in the list and is not merged into the
 patch table.
 
+## One owner per spaxel (`--exclusive_spaxels` of ExGal and Gal)
+
+Off by default. Targets (`T` rows) compete for the spaxels their patch-table apertures share: a spaxel goes to the
+one with the smaller elliptical radius in units of its own aperture. The downstream size factors do not change who
+owns it. The whole-field row and its sources may share. Not yet applied to the class spectrum of the preparation.
+
 ## Output
 
 `<head>_gaia_sources.fits`: the stars with `detected` and `mask_radius`; header: catalogue state, release, date,
@@ -50,7 +56,7 @@ service, checksum, query, field offset, rule used, chi2 margin, largest area cut
 
 ## Not done
 
-One owner per spaxel; a mask radius from the star's contrast with the local light (the upper limit is used);
+A mask radius from the star's contrast with the local light (the upper limit is used);
 "probable stars" without significant astrometry.
 
 Tests: `tests/test_ifu_gaia.py` (no network).

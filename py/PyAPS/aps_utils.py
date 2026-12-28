@@ -2269,6 +2269,28 @@ def aperture_sky_region(ra_deg, dec_deg, a_arcsec, b_arcsec, angle_deg):
     )
 
 
+def normalised_radius(skycoords, wcs2d, aperture):
+    """elliptical radius of every position in units of the aperture (1 on its edge), in the pixel plane, with
+    the same convention as ``aperture_sky_region(...).contains``; ``aperture`` = [ra, dec, a, b, angle]"""
+    region = aperture_sky_region(*aperture).to_pixel(wcs2d)
+    x, y = skycoords.to_pixel(wcs2d)
+    theta = region.angle.to_value("rad")
+    along = (x - region.center.x) * np.cos(theta) + (y - region.center.y) * np.sin(theta)
+    across = -(x - region.center.x) * np.sin(theta) + (y - region.center.y) * np.cos(theta)
+    return np.hypot(along / (region.width / 2.0), across / (region.height / 2.0))
+
+
+def lost_to_rivals(skycoords, wcs2d, own, rivals):
+    """True for the positions that belong to a rival aperture: inside it, and at a smaller normalised radius
+    than in ``own``. Apertures are those of the patch table, so every stage finds the same owner."""
+    mine = normalised_radius(skycoords, wcs2d, own)
+    lost = np.zeros(mine.shape, bool)
+    for rival in rivals:
+        theirs = normalised_radius(skycoords, wcs2d, rival)
+        lost |= (theirs <= 1.0) & (theirs < mine)
+    return lost
+
+
 def gen_targlist(
     infile,
     mode,
@@ -2280,6 +2302,7 @@ def gen_targlist(
     mask_areas=None,
     la_out=False,
     aps_id_sum=0,
+    exclusive=None,
 ):
 
     from functools import reduce
@@ -2628,6 +2651,14 @@ def gen_targlist(
             fs_areas_unmask = np.setdiff1d(APS_ID_ALL, mask_areas_idlist)
     else:
         fs_areas_unmask = APS_ID_ALL[:]
+
+    ## one owner per spaxel (IFU): a spaxel inside another target's aperture, and nearer to that target, is left to it
+    if exclusive is not None and mode == "IFU":
+        from astropy.coordinates import SkyCoord
+
+        lost = lost_to_rivals(
+            SkyCoord(aps_info["TARGRA"], aps_info["TARGDEC"], unit="deg"), wcs_h1.dropaxis(2), *exclusive)
+        fs_areas_unmask = np.setdiff1d(fs_areas_unmask, APS_ID_ALL[np.flatnonzero(lost)])
 
     ## now we find aps_ids that are survived after all these checks on aps_ids, targsrvy and targclass, area and mask_areas
     fs_out = reduce(
@@ -3641,6 +3672,7 @@ class APSOB:
         mask_aps_ids=None,
         area=None,
         mask_areas=None,
+        exclusive=None,
         wlranges=None,
         sens_corr=True,
         crr = False,
@@ -3846,6 +3878,7 @@ class APSOB:
             area=area,
             mask_areas=mask_areas,
             la_out=False,
+            exclusive=exclusive,
             aps_id_sum=self._aps_id_sum,
         )
         self._targetlist = list()
