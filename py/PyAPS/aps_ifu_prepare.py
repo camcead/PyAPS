@@ -1566,62 +1566,69 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
     ## Loop over all targets in the patch_table (including mask targets, if any)
 
     withdrawn = []          # star masks of detections that are not clearly stars
-    for trgs in patch_table:
-        if str(trgs['type']).strip() == 'M' and float(trgs['flag']) == aps_ifu_gaia.MASK_FLAG:
-            continue
-    #     if trgs['type']=='C':
-    #         continue
+    # a second pass only when the field rule's whole-field redshift cannot be used
+    while True:
+        for trgs in patch_table:
+            if str(trgs['type']).strip() == 'M' and float(trgs['flag']) == aps_ifu_gaia.MASK_FLAG:
+                continue
+        #     if trgs['type']=='C':
+        #         continue
 
 
 
-        ## We ignore those trgs that already have redshift
-        if not np.all(np.isnan(trgs['Z'])):
-            continue
-        collapse_fname = headname+"_"+ ('P%04d' %(trgs['id']))
+            ## We ignore those trgs that already have redshift
+            if not np.all(np.isnan(trgs['Z'])):
+                continue
+            collapse_fname = headname+"_"+ ('P%04d' %(trgs['id']))
 
-        ## Here we use the minimum of A, B (both in deg, converted to arcsec) and z_rad (in arcsec) to make the Z_diam (collapse and search diametre)
-        Z_diam=np.min([trgs['A_world']*3600.0, trgs['B_world']*3600.0, z_rad *2.0 ])
+            ## Here we use the minimum of A, B (both in deg, converted to arcsec) and z_rad (in arcsec) to make the Z_diam (collapse and search diametre)
+            Z_diam=np.min([trgs['A_world']*3600.0, trgs['B_world']*3600.0, z_rad *2.0 ])
 
-        area = [trgs['RA_icrs'],trgs['DEC_icrs'],Z_diam,Z_diam,0]
-        if field_rules is not None:
-            area[0], area[1] = field_rules.class_area(trgs)
+            area = [trgs['RA_icrs'],trgs['DEC_icrs'],Z_diam,Z_diam,0]
+            if field_rules is not None:
+                area[0], area[1] = field_rules.class_area(trgs)
 
-        print('**************************************************************')
-        print('Adding class and redshift info to the patch %d' %(trgs['id']))
-        print('RA = %f DEC = %f A= %f (arcsec.) B= %f (arcsec.) theta = %f (deg.) collapse_diam = %d (arcsec) type = %s'\
-         %(trgs['RA_icrs'],trgs['DEC_icrs'], trgs['A_world']*3600.0, trgs['B_world']*3600.0,trgs['angle'] , Z_diam, trgs['type'] ))
+            print('**************************************************************')
+            print('Adding class and redshift info to the patch %d' %(trgs['id']))
+            print('RA = %f DEC = %f A= %f (arcsec.) B= %f (arcsec.) theta = %f (deg.) collapse_diam = %d (arcsec) type = %s'\
+             %(trgs['RA_icrs'],trgs['DEC_icrs'], trgs['A_world']*3600.0, trgs['B_world']*3600.0,trgs['angle'] , Z_diam, trgs['type'] ))
 
 
-        (scandata, zbest, zspec, zfitall), status, error = _patch_redshift(infiles, class_templates, aps_ids=aps_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
-            area=area, mask_areas=None, wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
-            arms_ratio=arms_ratio, join_arms=join_arms, figdir=figdir, return_outputs=True, collapse=True, collapse_fname = collapse_fname, ncpus=ncpus ,nminima=3,
-            gpu=False, max_gpuprocs = None, catdir=catdir, caldir=caldir, configdir=IFU_config_dir, archetypes=class_templates_ARC,targclass=targclass,targsrvy=targsrvy,
-            spaxel_weighted_lsf=spaxel_weighted_lsf)
+            (scandata, zbest, zspec, zfitall), status, error = _patch_redshift(infiles, class_templates, aps_ids=aps_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
+                area=area, mask_areas=None, wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
+                arms_ratio=arms_ratio, join_arms=join_arms, figdir=figdir, return_outputs=True, collapse=True, collapse_fname = collapse_fname, ncpus=ncpus ,nminima=3,
+                gpu=False, max_gpuprocs = None, catdir=catdir, caldir=caldir, configdir=IFU_config_dir, archetypes=class_templates_ARC,targclass=targclass,targsrvy=targsrvy,
+                spaxel_weighted_lsf=spaxel_weighted_lsf)
 
-        if status is not None:
-            aps_ifu_patch_status.mark_failed(trgs, status, error, patch_errors)
-            continue
+            if status is not None:
+                aps_ifu_patch_status.mark_failed(trgs, status, error, patch_errors)
+                continue
 
-        trgs['Z'] = np.array([[targz_i] for targz_i in zbest['Z']]) if zbest['Z'].ndim > 1 else np.array(zbest['Z'])
-        trgs['ZERR'] = np.array([[targz_i] for targz_i in zbest['ZERR']]) if zbest['ZERR'].ndim > 1 else np.array(zbest['ZERR'])
-        trgs['ZWARN'] = np.array([[targz_i] for targz_i in zbest['ZWARN']]) if zbest['ZWARN'].ndim > 1 else np.array(zbest['ZWARN'])
-        # for CLASS we do extra check to make sure it is not bytes type
-        trgs_class_list_dummy = np.array([[targz_i] for targz_i in zbest['CLASS']]) if zbest['CLASS'].ndim > 1 else np.array(zbest['CLASS'])
-        trgs_class_list = [clslist_i.decode() if isinstance(clslist_i, bytes) else clslist_i for clslist_i in trgs_class_list_dummy]
-        trgs['CLASS'] = np.array(trgs_class_list)
+            trgs['Z'] = np.array([[targz_i] for targz_i in zbest['Z']]) if zbest['Z'].ndim > 1 else np.array(zbest['Z'])
+            trgs['ZERR'] = np.array([[targz_i] for targz_i in zbest['ZERR']]) if zbest['ZERR'].ndim > 1 else np.array(zbest['ZERR'])
+            trgs['ZWARN'] = np.array([[targz_i] for targz_i in zbest['ZWARN']]) if zbest['ZWARN'].ndim > 1 else np.array(zbest['ZWARN'])
+            # for CLASS we do extra check to make sure it is not bytes type
+            trgs_class_list_dummy = np.array([[targz_i] for targz_i in zbest['CLASS']]) if zbest['CLASS'].ndim > 1 else np.array(zbest['CLASS'])
+            trgs_class_list = [clslist_i.decode() if isinstance(clslist_i, bytes) else clslist_i for clslist_i in trgs_class_list_dummy]
+            trgs['CLASS'] = np.array(trgs_class_list)
 
-        if field_rules is not None and field_rules.is_star(trgs):
-            chi2 = zbest['CHI2'] if 'CHI2' in zbest.colnames else None
-            keep = field_rules.keep_classes(trgs, zbest['CLASS'], chi2)
-            best = aps_ifu_gaia.class_names(zbest['CLASS'])[0]
-            if keep.all() and best not in aps_ifu_gaia.STAR_CLASSES:
-                withdrawn.append((float(trgs['RA_icrs']), float(trgs['DEC_icrs'])))
-                print('NOTE: patch %d is on a Gaia star but its best class is %s: all classes kept' % (trgs['id'], best))
-            for k in np.flatnonzero(~keep):
-                trgs['CLASS'][k] = ''
-                trgs['Z'][k] = trgs['ZERR'][k] = trgs['ZWARN'][k] = np.nan
+            if field_rules is not None and field_rules.is_star(trgs):
+                chi2 = zbest['CHI2'] if 'CHI2' in zbest.colnames else None
+                keep = field_rules.keep_classes(trgs, zbest['CLASS'], chi2)
+                best = aps_ifu_gaia.class_names(zbest['CLASS'])[0]
+                if keep.all() and best not in aps_ifu_gaia.STAR_CLASSES:
+                    withdrawn.append((float(trgs['RA_icrs']), float(trgs['DEC_icrs'])))
+                    print('NOTE: patch %d is on a Gaia star but its best class is %s: all classes kept' % (trgs['id'], best))
+                for k in np.flatnonzero(~keep):
+                    trgs['CLASS'][k] = ''
+                    trgs['Z'][k] = trgs['ZERR'][k] = trgs['ZWARN'][k] = np.nan
 
-        print('Patch info updated')
+            print('Patch info updated')
+
+        if field_rules is None or not field_rules.keep_field \
+                or field_rules.field_usable(patch_table[patch_table['type'] == 'C'][0]):
+            break
+        patch_table = field_rules.fall_back(patch_table)
 
     for ra, dec in withdrawn:
         own = [i for i, r in enumerate(patch_table) if str(r['type']).strip() == 'M'

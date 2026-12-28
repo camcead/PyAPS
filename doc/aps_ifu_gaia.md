@@ -35,6 +35,11 @@ stay and the star's mask row is withdrawn.
 2. Else, detections that are not stars cover half of the valid pixels or more: the whole-field row is kept.
 3. Else as before.
 
+A field kept by either rule is checked after classification: with no galaxy or quasar rank, or the best such rank
+beyond z = 0.1 (a galaxy that fills half a field is nearby), the field is treated as without the rule. The patch table
+is rebuilt as today, the field target and returned rows are classified, and the sidecar says `FIELDTGT = fallback`.
+The catalogue redshift is not used. A wrong redshift below 0.1 is not caught.
+
 The table can be made from SGA-2020 with `tools/make_sga_extract.py`; none is shipped.
 
 ## Line candidates of the 3D detection
