@@ -156,3 +156,28 @@ def test_a_source_on_gaps_keeps_its_place_in_the_filtered_image():
     peak = np.unravel_index(np.nanargmax(smooth), shape)
     assert abs(peak[1] - 39) <= 1 and abs(peak[0] - 46) <= 1
     assert np.isfinite(smooth[seg.field_outline(foot)]).all()
+
+
+def test_the_threshold_keeps_the_false_detections_and_finds_a_source_on_gaps():
+    rng = np.random.default_rng(3)
+    shape = (160, 160)
+    foot = lattice(shape)
+    outline = seg.field_outline(foot)
+    kernel = seg.psf_kernel(5.2)
+    element = np.pi * 2.6 ** 2
+    yy, xx = np.indices(shape)
+    source = 8.0 * np.exp(-0.5 * ((xx - 60.0) ** 2 + (yy - 90.0) ** 2) / 2.2 ** 2)
+    images = [np.where(foot, rng.normal(0.0, 1.0, shape), np.nan) for _ in range(3)]
+    white = np.where(foot, source + rng.normal(0.0, 1.0, shape), np.nan)
+    noise = seg.NoiseMap(outline, 10.4, images=images)
+    real = seg.snr_map(white, noise, kernel)
+    nulls = [seg.snr_map(i, noise, kernel) for i in images]
+    find = lambda snr, k: seg.extract(snr, k, outline, 5)
+    k = seg.calibrated_threshold(nulls, real, outline, element, find)
+    assert seg.gauss_threshold(outline, element) <= k < 8.0
+    objects, segmap = find(real, k)
+    assert len(objects) == 1
+    assert segmap[90, 60] == 1 and abs(objects["x"][0] - 60) < 1.5 and abs(objects["y"][0] - 90) < 1.5
+    assert sum(len(find(sign * n, k)[0]) for n in nulls for sign in (1, -1)) <= 3
+    assert not segmap[~outline].any()
+    assert seg.calibrated_threshold([], real, outline, element, find) == seg.gauss_threshold(outline, element)

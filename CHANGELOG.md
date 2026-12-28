@@ -19,6 +19,9 @@ All notable changes to PyAPS are documented here. The format follows
 - Step 3, noise of the filtered white image: the local rms (disc of radius 2 PSF widths) of the filtered
   exposure-difference images, fibres at FIBRERA/FIBREDEC; with one exposure the variance of the white image with the
   shared-fibre factor. The filter is gap-aware: the kernel average of the data under it.
+- Step 4, detection on the gap-aware S/N map: sep with no filter of its own, masked only outside the field outline.
+  The threshold is the lowest, not below the Gaussian value, with at most 0.5 false detections per field on the
+  exposure-difference images, counted where the real image shows no source.
 
 ### Added (IFU seg2d: patch areas grown from the data, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
-from scipy import ndimage
+from scipy import ndimage, stats
 from scipy.signal import fftconvolve
 
 HALF_FIBRE = 1.3        # arcsec: a larger median difference of the two position columns flags the observation
@@ -371,6 +371,16 @@ class NoiseMap:
         return np.where(self.outline & (squares > 1e-12) & (cover >= MIN_COVER * kernel.sum()), out, np.nan)
 
 
+def snr_map(image, noise, kernel):
+    """S/N of the gap-aware filtered image; zero outside the field or without data"""
+    value = filtered(image, kernel)
+    error = noise.of_filtered(kernel)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = value / error
+    return np.where(noise.outline & np.isfinite(out), out, 0.0)
+
+
+
 def noise_images(infiles, white, header, mask, pixscale, **apsob_flags):
     """the exposure-difference images of aps_ifu_noise with the fibres at FIBRERA/FIBREDEC, scaled to the white
     image; [] with fewer than two usable exposures"""
@@ -391,3 +401,50 @@ def noise_images(infiles, white, header, mask, pixscale, **apsob_flags):
         return []
     raw = aps_ifu_noise.signed_images(exposures, white, header, white.shape)
     return aps_ifu_noise.scale_to(raw, white, mask, pixscale)
+
+
+# ---------------------------------------------------------------- detection on an S/N map
+FALSE_PER_FIELD = 0.5       # false detections per field: the one choice of the detection; thresholds follow from it
+THRESHOLD_STEP = 0.1
+THRESHOLD_MAX = 30.0
+
+
+def extract(snr, threshold, outline, minarea, nthresh=32, cont=0.005):
+    """(objects, segmentation map) of sep on an S/N map that is already filtered; only outside the field is masked"""
+    import sep
+
+    sep.set_extract_pixstack(max(sep.get_extract_pixstack(), 3000000))
+    data = np.ascontiguousarray(snr, dtype=np.float32)
+    return sep.extract(data, threshold, minarea=int(minarea), deblend_nthresh=nthresh, deblend_cont=cont,
+                       filter_kernel=None, clean=False, mask=np.ascontiguousarray(~outline),
+                       segmentation_map=True)
+
+
+def gauss_threshold(outline, element, false=FALSE_PER_FIELD):
+    """threshold at which Gaussian noise gives `false` peaks in a field of `outline`, one per `element` pixels"""
+    return float(stats.norm.isf(false / max(outline.sum() / float(element), 1.0)))
+
+
+def calibrated_threshold(null_maps, real_snr, outline, element, find, false=FALSE_PER_FIELD):
+    """The lowest threshold, not below that of Gaussian noise, at which `find(snr, threshold)` returns at most
+    `false` detections per noise map (each map with both signs).
+
+    A detection on a noise map counts only where the real image is below the threshold somewhere inside it: on top
+    of a source it cannot make a false one (the differences of the exposures do not cancel exactly there).
+    Without noise maps the Gaussian value is returned.
+    """
+    threshold = gauss_threshold(outline, element, false)
+    if not null_maps:
+        return threshold
+    while threshold < THRESHOLD_MAX:
+        count = 0
+        for null in null_maps:
+            for signed in (null, -null):
+                objects, segmap = find(signed, threshold)
+                if len(objects):
+                    low = ndimage.minimum(real_snr, segmap, np.arange(1, len(objects) + 1))
+                    count += int(np.sum(np.asarray(low) <= threshold))
+        if count <= false * 2 * len(null_maps):
+            break
+        threshold += THRESHOLD_STEP
+    return threshold
