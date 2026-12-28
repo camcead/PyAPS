@@ -735,7 +735,7 @@ def dedupe_candidates(cands: list[Candidate], dxy: int = 3, dw: int = 4) -> list
 
 
 # line widths of the search: the instrumental width combined with these velocity widths (FWHM, km/s)
-LINE_VELOCITIES_KMS = (0.0, 200.0, 500.0)
+LINE_VELOCITIES_KMS = (0.0, 50.0, 200.0, 500.0)
 RESOLVEDNESS_MAX_FWHM_PIX = 8.0      # a broader template cannot be triggered by a single channel
 
 
@@ -747,7 +747,12 @@ def line_template_widths(cube_file: str, wave: np.ndarray) -> tuple[float, ...]:
         mode = ""
     centre, step = float(np.median(wave)), abs(float(wave[1] - wave[0]))
     instrumental = centre / (20000.0 if "HIGH" in mode else 2500.0)
-    return tuple(max(2.0, float(np.hypot(instrumental, centre * v / 299792.458)) / step) for v in LINE_VELOCITIES_KMS)
+    widths: list[float] = []
+    for v in LINE_VELOCITIES_KMS:
+        width = max(2.0, float(np.hypot(instrumental, centre * v / 299792.458)) / step)
+        if not widths or width > 1.25 * widths[-1]:              # low resolution cannot tell 50 km/s from 0
+            widths.append(width)
+    return tuple(widths)
 
 
 def bank_candidates_from_cubes(snr_cubes, fwhms_pix, wave, threshold) -> list[Candidate]:
@@ -940,13 +945,15 @@ def snr_without_strongest(terms) -> float:
     signal = np.array([t[0] for t in terms], float)
     norm = np.array([t[1] for t in terms], float)
     total_norm = norm.sum(axis=0)
-    together = np.where(total_norm > 0, signal.sum(axis=0) / np.sqrt(np.where(total_norm > 0, total_norm, 1.0)),
-                        -np.inf)
+    # only places two exposures cover can be chosen: a cosmic ray in the one fibre of one exposure must not
+    # move the trial to where it cannot be checked
+    shared = (norm > 0).sum(axis=0) >= 2
+    if not shared.any():
+        return float("nan")
+    together = np.where(shared, signal.sum(axis=0) / np.sqrt(np.where(shared, total_norm, 1.0)), -np.inf)
     best = np.unravel_index(np.argmax(together), together.shape)
     signal, norm = signal[(slice(None),) + best], norm[(slice(None),) + best]
     seen = norm > 0
-    if seen.sum() < 2:
-        return float("nan")
     signal, norm = signal[seen], norm[seen]
     strongest = int(np.argmax(signal / np.sqrt(norm)))
     return float((signal.sum() - signal[strongest]) / np.sqrt(norm.sum() - norm[strongest]))

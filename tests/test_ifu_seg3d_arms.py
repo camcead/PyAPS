@@ -244,12 +244,16 @@ def test_the_width_of_a_broad_line_is_found_in_the_exposures(tmp_path, monkeypat
     assert seg3d.snr_without_strongest(terms) > 1.3 * seg3d.snr_without_strongest(narrow)
 
 
-def test_the_templates_follow_the_instrument_and_the_line_velocity():
+def test_the_templates_follow_the_instrument_and_the_line_velocity(monkeypatch):
     wave = np.arange(5800.0, 6800.0, 0.25)
     widths = seg3d.line_template_widths("no_such_file.fit", wave)          # low resolution when not said
-    assert len(widths) == 3 and widths[0] < widths[1] < widths[2]
+    assert len(widths) == 3 and widths[0] < widths[1] < widths[2]          # 50 km/s is inside the instrument
     assert widths[0] == pytest.approx(6299.9 / 2500 / 0.25, rel=0.01)
     assert widths[2] == pytest.approx(np.hypot(6299.9 / 2500, 6299.9 * 500 / 299792.458) / 0.25, rel=0.01)
+    monkeypatch.setattr(seg3d.fits, "getheader", lambda *args: fits.Header([("MODE", "HIGHRES")]))
+    high = seg3d.line_template_widths("x.fit", wave)
+    assert len(high) == 4                                                  # high resolution sees 50 km/s
+    assert high[1] == pytest.approx(np.hypot(6299.9 / 20000, 6299.9 * 50 / 299792.458) / 0.25, rel=0.01)
 
 
 def test_a_broad_line_is_found(tmp_path, monkeypatch):
@@ -284,4 +288,14 @@ def test_the_window_of_a_wide_template_is_tried(monkeypatch):
     cand = seg3d.Candidate(ix=14, iy=12, iwave=100, wave=4900.0, snr=10.0, npix=5, template_fwhm_pix=60.0, arm=0)
     seg3d.check_exposures([cand], seg3d.WCS(header()), ["a"], [0.5], vacuum=False, pixscale_arcsec=1.0)
     assert seen and seen[0] == pytest.approx(15.0)
+
+
+def test_a_place_only_one_exposure_covers_is_not_chosen():
+    """a cosmic ray where the other exposures have no fibre is still checked"""
+    def term(values):                                    # two trial places, one width; 0 = no fibre there
+        values = np.array(values, float)[:, None]
+        return values, (values != 0).astype(float)
+    ray, other = term([0.5, 30.0]), term([0.2, 0.0])
+    assert seg3d.snr_without_strongest([ray, other]) == pytest.approx(0.2)
+    assert np.isnan(seg3d.snr_without_strongest([ray, term([0.0, 0.0])]))
 
