@@ -16,7 +16,9 @@ All notable changes to PyAPS are documented here. The format follows
   (pair Gaia stars support), CASUVERS, CASUDATE and DATE-OBS. The world coordinates of a cube are never changed, and
   positions written to products are as before.
 
-### Added (IFU seg2d: patch areas from a gap-aware detection, being built, off by default, 2026-12-28)
+### Added (IFU seg2d: detected areas, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `--seg2d_region segment` (IFU setting `seg2d_region`; default `ellipse`, today): detection and area of every
+  seg2d patch from `aps_ifu_segment`; ExGal and Gal take the area through the patch map and apply no size factor.
 - Step 1: fibres are placed on the cube by the pair of columns the cube was built with (the fix above).
 - Step 2, slit residual of the white image (blue arm). Per exposure, the sky-subtracted continuum of the sky fibres
   in per cent of the subtracted sky, smoothed along the slit, with the width chosen by leaving one sky bundle out and
@@ -36,13 +38,8 @@ All notable changes to PyAPS are documented here. The format follows
   area of the circle.
 - Step 6, compact objects: SEP with its default deblending on the image minus that median. The detection at the centre
   of a large object is part of it; every other one is an object of its own and takes its pixels.
-
-### Added (IFU seg2d: patch areas grown from the data, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
-
-- `--seg2d_region grown` (IFU setting `seg2d_region`; default `ellipse`, today): the area of every seg2d patch is grown
-  from the data (aps_ifu_region) and travels in the patch map, which is then switched on. ExGal and Gal put no size
-  factor on such a row; the row gets the ellipse with the same moments. Classification keeps its own small circle.
-  Its pass values have not all been measured yet: not to be enabled.
+- Step 7, the area: the segment joined with one PSF-wide circle, marked truncated at the edge of the field. The patch
+  map has `AREA`, `RULE` and `TRUNCATED`. The growth rules built before this and their constants are removed.
 
 ### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 

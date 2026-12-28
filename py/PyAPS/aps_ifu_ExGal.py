@@ -1314,11 +1314,11 @@ def ifu_ExGal(
 
         exclusive = exclusive_apertures(wp_table, trgs) if exclusive_spaxels and not patch_array_mode else None
 
-        region, patch_area, grown = patch_map.for_row(trgs, patch_area)
-        if grown:
-            exclusive = None     # grown areas do not overlap
+        region, patch_area, is_area = patch_map.for_row(trgs, patch_area)
+        if is_area:
+            exclusive = None     # detected areas do not overlap
         if patch_map.path is not None:
-            source = "grown area" if grown else "patch map" if region is not None else "ellipse (not in the map)"
+            source = "detected area" if is_area else "patch map" if region is not None else "ellipse (not in the map)"
             print("** ExGAL: id=%d  spaxels from the %s" % (trgs["id"], source))
 
         tasks.append({

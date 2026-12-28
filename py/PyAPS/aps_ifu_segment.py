@@ -363,6 +363,19 @@ def gauss_threshold(outline, element, false=FALSE_PER_FIELD):
     return float(stats.norm.isf(false / max(outline.sum() / float(element), 1.0)))
 
 
+def noise_on_sources(null_maps, real_snr, threshold, find):
+    """detections per noise map and sign that lie wholly on the real image above `threshold`: the calibration does not
+    count them, so the false rate says nothing about these places"""
+    count = 0
+    for null in null_maps:
+        for signed in (null, -null):
+            objects, segmap = find(signed, threshold)
+            if len(objects):
+                low = ndimage.minimum(real_snr, segmap, np.arange(1, len(objects) + 1))
+                count += int(np.sum(np.asarray(low) > threshold))
+    return count / (2.0 * len(null_maps)) if null_maps else 0.0
+
+
 def calibrated_threshold(null_maps, real_snr, outline, element, find, false=FALSE_PER_FIELD):
     """The lowest threshold, not below that of Gaussian noise, at which `find(snr, threshold)` returns at most
     `false` detections per noise map (each map with both signs).
@@ -439,9 +452,11 @@ def large_pass(image, noise, radius, sigma_sky=0.0):
         return extract(snr, threshold, outline, element, cont=1.0)
 
     snr = ratio(value)
-    threshold = calibrated_threshold([ratio(n) for n in nulls], snr, outline, element, find)
+    maps = [ratio(n) for n in nulls]
+    threshold = calibrated_threshold(maps, snr, outline, element, find)
     objects, segmap = find(snr, threshold)
-    return dict(model=np.nan_to_num(value), snr=snr, threshold=threshold, objects=objects, segmap=segmap)
+    return dict(model=np.nan_to_num(value), snr=snr, threshold=threshold, objects=objects, segmap=segmap,
+                on_sources=noise_on_sources(maps, snr, threshold, find))
 
 
 # ---------------------------------------------------------------- compact objects, and the two passes together
@@ -473,7 +488,8 @@ def compact_pass(image, noise, psf_pix, large):
     nulls = [ratio(i - np.nan_to_num(median_filtered(i, radius))) for i in noise.images]
     threshold = calibrated_threshold(nulls, snr, outline, element, find)
     objects, segmap = find(snr, threshold)
-    return dict(snr=snr, threshold=threshold, objects=objects, segmap=segmap)
+    return dict(snr=snr, threshold=threshold, objects=objects, segmap=segmap,
+                on_sources=noise_on_sources(nulls, snr, threshold, find))
 
 
 def combine_passes(large, compact, psf_pix):
@@ -499,3 +515,95 @@ def combine_passes(large, compact, psf_pix):
         objects.append(dict(x=x, y=y, rule="compact"))
         segmap[own] = len(objects)
     return objects, segmap
+
+
+# ---------------------------------------------------------------- areas
+PSF_MIN_ARCSEC = 2.6        # the fibre: nothing is sharper
+PSF_MAX_ARCSEC = 5.0        # a larger measured width is not the PSF
+OBJECT_COLUMNS = [("x", float), ("y", float), ("a", float), ("b", float), ("theta", float), ("flux", float),
+                  ("peak", float), ("flag", int), ("npix", int)]
+
+
+def areas(objects, segmap, footprint, outline, psf_pix, masked=None):
+    """(kept objects, areas, segmap of the areas) from combine_passes.
+
+    The area of an object is its segment joined with a circle of one PSF width at its centre (nothing is smaller than
+    the resolution), without the pixels of other objects, outside the field or masked. An object whose centre is
+    masked, or without data in its area, is dropped. Each area is dict(region: pixels with data, rule, truncated:
+    the area touches the edge of the field).
+    """
+    masked = np.zeros(outline.shape, bool) if masked is None else masked
+    edge = outline & ~ndimage.binary_erosion(outline)
+    yy, xx = np.indices(outline.shape)
+    out_map = np.zeros(outline.shape, np.int32)
+    taken = segmap > 0
+    kept, found = [], []
+    for k, obj in enumerate(objects):
+        row, column = int(round(obj["y"])), int(round(obj["x"]))
+        if not (0 <= row < outline.shape[0] and 0 <= column < outline.shape[1]) or masked[row, column]:
+            continue
+        circle = (xx - obj["x"]) ** 2 + (yy - obj["y"]) ** 2 <= (0.5 * psf_pix) ** 2
+        own = segmap == k + 1
+        area = (own | (circle & ~taken & (out_map == 0))) & outline & ~masked
+        if not (area & footprint).any():
+            continue
+        out_map[area] = len(kept) + 1
+        kept.append(obj)
+        found.append(dict(region=area & footprint, rule=obj["rule"], truncated=bool((area & edge).any())))
+    return kept, found, out_map
+
+
+def moments_ellipse(region, x0, y0, pixscale):
+    """(A, B, angle): full axes (arcsec) and angle (degrees, +x towards +y) of the uniform ellipse with the second
+    moments of `region` about (x0, y0), the position of the patch-table row"""
+    ys, xs = np.nonzero(region)
+    dx, dy = xs - x0, ys - y0
+    xx, yy, xy = np.mean(dx ** 2) + 1 / 12, np.mean(dy ** 2) + 1 / 12, np.mean(dx * dy)
+    half, diff = (xx + yy) / 2, np.hypot((xx - yy) / 2, xy)
+    major, minor = half + diff, max(half - diff, 1 / 12)
+    angle = 0.5 * np.degrees(np.arctan2(2 * xy, xx - yy))
+    return float(4 * np.sqrt(major) * pixscale), float(4 * np.sqrt(minor) * pixscale), float(angle)
+
+
+def object_table(objects, found, image, pixscale):
+    """the objects as the structured array of sep's that the preparation reads (a, b, theta: moments of the area)"""
+    table = np.zeros(len(objects), dtype=OBJECT_COLUMNS)
+    for k, (obj, area) in enumerate(zip(objects, found)):
+        a, b, angle = moments_ellipse(area["region"], obj["x"], obj["y"], pixscale)
+        values = image[area["region"]]
+        table[k] = (obj["x"], obj["y"], 0.25 * a / pixscale, 0.25 * b / pixscale, np.radians(angle),
+                    float(np.nansum(values)), float(np.nanmax(values)), 0, int(area["region"].sum()))
+    return table
+
+
+def segment_field(image, noise, psf_pix, pixscale, sigma_sky=0.0, masked=None):
+    """The whole detection on a sky-subtracted white image (NaN without data).
+
+    Returns (objects, segmap, areas, info): the two passes (large_pass, compact_pass), combined, and the areas; info
+    holds the thresholds, and the detections on the noise images that fall on real ones.
+    """
+    large = large_pass(image, noise, LARGE_RADIUS_PSF * psf_pix, sigma_sky)
+    compact = compact_pass(image, noise, psf_pix, large)
+    merged, segmap = combine_passes(large, compact, psf_pix)
+    kept, found, segmap = areas(merged, segmap, np.isfinite(image), noise.outline, psf_pix, masked)
+    info = dict(threshold_large=round(large["threshold"], 2), threshold_compact=round(compact["threshold"], 2),
+                noise_on_sources_large=large["on_sources"], noise_on_sources_compact=compact["on_sources"],
+                sigma_sky=float(sigma_sky), psf_arcsec=float(psf_pix * pixscale),
+                n_large=sum(a["rule"] == "large" for a in found), n_compact=sum(a["rule"] == "compact" for a in found),
+                n_truncated=sum(a["truncated"] for a in found))
+    return object_table(kept, found, image, pixscale), segmap, found, info
+
+
+def field_noise(infiles, image, header, outline, psf_pix, pixscale, maps_file, **apsob_flags):
+    """NoiseMap of a field: the difference images of its exposures; with one exposure the error map of the white
+    image (<head>_white_maps.fits) and the shared-fibre factor of the cube."""
+    window = NOISE_WINDOW_PSF * psf_pix
+    images = noise_images(infiles, image, header, None, pixscale, **apsob_flags)
+    if images:
+        return NoiseMap(outline, window, images=images)
+    from PyAPS import aps_cube_corrections
+
+    error = fits.getdata(maps_file, "ERROR").astype(float)
+    ys, xs = np.nonzero(np.isfinite(image))
+    eta = aps_cube_corrections.eta_by_size(str(infiles[0]), 1 + ys * image.shape[1] + xs)
+    return NoiseMap(outline, window, variance=np.where(np.isfinite(image), error ** 2, np.nan), eta=eta)

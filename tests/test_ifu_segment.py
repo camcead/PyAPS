@@ -2,7 +2,10 @@
 import numpy as np
 import pytest
 from astropy.io import fits
+from test_cube_corrections import write_cube
+from test_ifu_patchmap import ids, patch_table
 
+from PyAPS import aps_ifu_patchmap as pm
 from PyAPS import aps_ifu_segment as seg
 
 
@@ -205,3 +208,102 @@ def test_the_compact_pass_splits_what_sits_on_a_galaxy_and_keeps_its_centre():
     assert {on, star} == {real[1] + 1, real[2] + 1}
     assert abs(objects[on - 1]["x"] - 100) < 2 and abs(objects[star - 1]["y"] - 40) < 2
     assert not segmap[~outline].any()
+
+
+def test_the_areas_are_the_segments_with_one_psf_circle():
+    outline = np.zeros((40, 40), bool)
+    outline[2:38, 2:38] = True
+    footprint = outline & lattice((40, 40))
+    segmap = np.zeros((40, 40), np.int32)
+    segmap[10:20, 10:20] = 1
+    segmap[14, 20] = 2                                        # a one-pixel detection beside it
+    objects = [dict(x=14.5, y=14.5, rule="large"), dict(x=20.0, y=14.0, rule="compact"),
+               dict(x=37.0, y=30.0, rule="compact"), dict(x=30.0, y=8.0, rule="compact")]
+    masked = np.zeros((40, 40), bool)
+    masked[8, 30] = True
+    kept, found, out_map = seg.areas(objects, segmap, footprint, outline, 5.2, masked)
+    assert [o["rule"] for o in kept] == ["large", "compact", "compact"]           # the masked one is dropped
+    first, second, third = found
+    assert not (first["region"] & second["region"]).any()
+    assert out_map[14, 20] == 2 and out_map[14, 18] == 1                          # the circle takes only free pixels
+    assert (out_map == 2).sum() > 5 and not first["truncated"] and third["truncated"]
+    assert not out_map[~outline].any() and not (third["region"] & ~footprint).any()
+
+
+def test_a_field_gives_objects_that_the_preparation_can_read():
+    rng = np.random.default_rng(11)
+    sources = [(70, 100, 20.0, 3.0), (70, 100, 2.2, 25.0), (150, 60, 2.2, 20.0)]
+    white, images, outline = scene(rng, (200, 200), sources)
+    noise = seg.NoiseMap(outline, 10.4, images=images)
+    objects, segmap, found, info = seg.segment_field(white, noise, 5.2, 0.5)
+    assert info["n_large"] == 1 and info["n_compact"] >= 1 and info["psf_arcsec"] == pytest.approx(2.6)
+    big = int(segmap[100, 70]) - 1
+    star = int(segmap[60, 150]) - 1
+    assert found[big]["rule"] == "large" and found[star]["rule"] == "compact"
+    assert objects["npix"][big] > 10 * objects["npix"][star] and objects["flux"][big] > objects["flux"][star]
+    assert set(("x", "y", "a", "b", "theta", "flux", "flag")) <= set(objects.dtype.names)
+    a, b, angle = seg.moments_ellipse(found[big]["region"], objects["x"][big], objects["y"][big], 0.5)
+    assert objects["a"][big] * 4 * 0.5 == pytest.approx(a) and a >= b > 0
+    assert info["noise_on_sources_compact"] >= 0
+
+
+def test_an_area_row_takes_its_spaxels_without_a_size_factor(tmp_path):
+    cube = write_cube(tmp_path / "stackcube_1.fit")
+    path = tmp_path / "x_targets_mod.fits"
+    table = patch_table([("T", 0, 0, 4, 4, 0, "GALAXY")])       # one target, no field row: ExGal would take 3 x
+    table.write(path)
+    spaxels = np.arange(100, 140)
+    areas = [dict(aperture=pm.aperture_of(table[0]), spaxels=spaxels, rule="large", truncated=True)]
+    pm.write_for_tables(cube, tmp_path, "x", path, areas=areas)
+    patch_map = pm.PatchRegions(path)
+    for factor in (3.0, 0.5, 1.0):
+        aps_ids, aperture, is_area = patch_map.for_row(table[0], pm.aperture_of(table[0], factor))
+        assert is_area and aperture == pm.aperture_of(table[0]) and np.array_equal(aps_ids, spaxels + 1)
+    assert len(patch_map.apertures) == 1
+    rows = fits.getdata(tmp_path / "x_patchmap.fits", "REGIONS")
+    assert rows["AREA"][0] and rows["TRUNCATED"][0] and rows["RULE"][0] == "large"
+    pm.write_for_tables(cube, tmp_path, "x", path)
+    aps_ids, aperture, is_area = pm.PatchRegions(path).for_row(table[0], pm.aperture_of(table[0], 3.0))
+    assert not is_area and aperture == pm.aperture_of(table[0], 3.0)
+    assert np.array_equal(aps_ids, ids(cube, area=aperture))
+
+
+def test_the_preparation_takes_objects_and_areas_from_the_detection(tmp_path, monkeypatch):
+    from astropy.table import Table
+    from astropy.wcs import WCS
+
+    from PyAPS import aps_ifu_prepare
+
+    shape = (160, 160)
+    rng = np.random.default_rng(2)
+    wcs = WCS(naxis=2)
+    wcs.wcs.ctype, wcs.wcs.crval, wcs.wcs.crpix = ["RA---TAN", "DEC--TAN"], [150.0, 30.0], [80.0, 80.0]
+    wcs.wcs.cdelt = [-0.5 / 3600.0, 0.5 / 3600.0]
+    cube = tmp_path / "stackcube_1.fit"
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(np.zeros((2,) + shape, np.float32), name="RED_DATA")]).writeto(cube)
+    white, images, outline = scene(rng, shape, [(60, 80, 16.0, 3.0), (120, 40, 2.2, 25.0)])
+    fits.writeto(tmp_path / "H_white.fits", white.astype(np.float32), wcs.to_header())
+    monkeypatch.setattr(seg, "slit_correction", lambda infiles, header, size, **kw: (np.zeros(size), 0.0, []))
+    monkeypatch.setattr(seg, "field_noise",
+                        lambda infiles, image, header, edge, psf, pix, maps, **kw: seg.NoiseMap(edge, 2 * psf,
+                                                                                                images=images))
+    stage = aps_ifu_prepare.ifu_seg2d.__new__(aps_ifu_prepare.ifu_seg2d)
+    stage.infiles, stage.whiteimage, stage.white_flags = [str(cube)], str(tmp_path / "H_white.fits"), {}
+    stage._seg2d_est, stage.region = dict(fwhm_pix=5.2), "segment"
+    objects, segmap = stage._segment_extract(white, np.zeros(shape, bool), wcs)
+    assert segmap.shape == shape and len(stage.segment_areas) == len(objects) >= 2
+    assert stage.segment_info["n_large"] == 1 and stage.segment_info["psf_arcsec"] == pytest.approx(2.6)
+    table = Table(objects)
+    table["label"] = np.arange(len(table)) + 1
+    table.sort("flux", reverse=True)
+    for name, value in (("id", np.arange(len(table)) + 1), ("RA_icrs", 150.0), ("DEC_icrs", 30.0),
+                        ("A_world", 0.0), ("B_world", 0.0), ("angle", 0.0), ("type", "T")):
+        table[name] = value
+    stage._area_rows(table, 0.5 / 3600.0)
+    assert len(stage.area_regions) == len(table)
+    big = int(np.argmax([len(a["spaxels"]) for a in stage.area_regions]))
+    assert stage.area_regions[big]["rule"] == "large" and table["A_world"][big] * 3600.0 > 10
+    # a cube of another size: the ellipses stay
+    stage.infiles = [str(tmp_path / "other.fit")]
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(np.zeros((2, 8, 8), np.float32))]).writeto(stage.infiles[0])
+    assert stage._segment_extract(white, np.zeros(shape, bool), wcs) is None and stage.segment_areas == []

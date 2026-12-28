@@ -1510,7 +1510,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg3d_merge_outline = get_ifu_param(conf_json, conf, 'seg3d_merge_outline', 'False')
     # off: ExGal and Gal take the ellipses of the patch table; on: the spaxels of each patch from a patch map
     patch_map = get_ifu_param(conf_json, conf, 'patch_map', 'False')
-    # ellipse: patches are enlarged ellipses; grown: areas grown from the data, carried by the patch map
+    # ellipse: patches are enlarged ellipses; segment: the detected areas, carried by the patch map
     seg2d_region = get_ifu_param(conf_json, conf, 'seg2d_region', 'ellipse')
 
 

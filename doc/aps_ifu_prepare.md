@@ -1487,26 +1487,42 @@ ellipse: a row edited by hand, another `gal_aperture_factor`, a table without th
 ellipses as before. Classification is not changed: it extracts a small circle of its own at the patch position. The
 header of a patch product records the ellipse of the patch.
 
-### Areas grown from the data (`seg2d_region = grown`, off by default)
+### Detected areas (`seg2d_region = segment`, off by default)
 
-With `seg2d_region: "grown"` each seg2d patch is a region of spaxels that follows its light (aps_ifu_region), in place
-of an ellipse `seg2d_radii_factor` times the moments of the detection. The region never takes a spaxel of another
-detection, a star mask or a blank, and two sources are divided along the watershed of the smoothed image.
+With `seg2d_region: "segment"` the detection and the area of each seg2d patch come from aps_ifu_segment, in place of a
+SEP pass and an ellipse `seg2d_radii_factor` times the moments. It needs the APS white image (`seg2d_white_src: APS`)
+and `seg2d_mode: sep`.
 
-- Compact (no larger than 1.3 times the field PSF, or a catalogue star): the smallest area, grown from the peak in
-  order of brightness, that reaches 98% of the best S/N of the summed light, and at least one fibre with the seeing.
-- Resolved: rings one fibre wide, grown from the detection, while their mean surface brightness is at least 3 times its
-  noise; growth stops after two rings that are not. A patch that reaches the edge of the field is marked a lower limit.
-- The noise of any set of spaxels is measured on the exposure-difference images, with the uncertainty of the sky level
-  from the sky fibres; with one exposure, the shared-fibre factor of the cube and the same sky-level uncertainty.
+1. **Sky along the slit (blue arm, white image only).** Per exposure, the continuum left on the sky fibres, as a share of
+   the subtracted sky, is smoothed along the slit. It is applied only if, leaving one sky bundle out at a time, it
+   predicts the bundles better than no correction by more than the jackknife uncertainty of that gain. The error left
+   goes into the noise of large objects; a refused exposure gets the pooled value. Spectra are not changed.
+2. **Noise.** Local rms of the filtered exposure-difference images; with one exposure, the variance of the white image
+   with the shared-fibre factor. The filter is gap-aware (the kernel average of the data under it), and the only mask
+   is what lies outside the field outline.
+3. **Large objects first:** the median of the image in a circle of radius 2 PSF widths, no deblending.
+4. **Everything else:** SEP with its default deblending on the image minus that median. The detection at the centre of
+   a large object is part of it; others inside it take their own pixels.
+5. **Area:** the segment joined with one PSF-wide circle at the centre. It is marked truncated where it touches the edge
+   of the field. PSF: measured on the image, between 2.6 arcsec (the fibre) and 5.
 
-The patch map (switched on with it) carries the regions (`GROWN`, `RULE`, `FIELD_END`, `LEVEL`, `EXCLUDED` = share of
-light inside the outline that belongs to another detection, `PSF_FRAC` = share of a point source with the field PSF,
-at the detection's position, that falls inside a compact area; empty for a resolved one). The table row gets the ellipse with the same moments about
-its position. ExGal and Gal take the region and apply no size factor (neither ExGal's 3 nor Gal's 0.5) to it; rows
-without a region (the field row, seg3d rows, masks) are unchanged. Classification still extracts its own small circle.
-Not done: an atlas galaxy is not treated as resolved whatever its size; a detection inside a galaxy is left out of the
-galaxy's area whether or not it is part of it.
+Thresholds are the lowest, not below the Gaussian value, with at most 0.5 false detections per field on the
+exposure-difference images, counted where the real image shows no source: the rate says nothing about places on bright
+sources. `SEG2D_SUMMARY` records the thresholds, the detections on noise images that fall on real ones, and the gate of
+every exposure.
+
+The patch map (switched on with it) carries the areas (`AREA`, `RULE` = large or compact, `TRUNCATED`). The table row
+gets the ellipse with the same moments about its position. ExGal and Gal take the area and apply no size factor; rows
+without an area (the field row, seg3d rows, masks) are unchanged. Classification still extracts its own small circle.
+Not done: membership of what lies inside a large object (it keeps its own pixels), and light weights in the spectra.
+
+### Fibre positions on the cube
+
+A single exposure has TARGRA/TARGDEC and FIBRERA/FIBREDEC. Where they agree, nothing is done. Where they differ
+(aps_ifu_positions) the fibres are placed by the pair the cube itself was built with, the observation is reported, and
+the patch tables carry `APSPOSOF`, `APSPOSCU`, `APSPOSPL`, `APSPOSGE` (the pair the plate geometry supports),
+`APSPOSGA` (Gaia stars), `CASUVERS`, `CASUDATE` and `DATE-OBS`. The world coordinates of a cube are never changed: if
+the cube follows the wrong pair, its positions on the sky are off by `APSPOSOF`.
 
 ---
 

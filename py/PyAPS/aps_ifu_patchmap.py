@@ -15,8 +15,9 @@ Layout of the map file:
                        spaxels (0-based flat indices ``y * nx + x``). Apertures may overlap, which the single
                        OWNER layer cannot hold.
 
-With ``seg2d_region = grown`` (aps_ifu_region) the rows of the detections have GROWN set: their spaxels are the area
-grown from the data, the aperture is the ellipse with the same moments, and the stages apply no size factor to them.
+With ``seg2d_region = segment`` (aps_ifu_segment) the rows of the detections have AREA set: their spaxels are the
+detected area (RULE: 'large' or 'compact'; TRUNCATED: it touches the edge of the field), the aperture is the ellipse
+with the same moments, and the stages apply no size factor to them.
 """
 from pathlib import Path
 
@@ -42,12 +43,12 @@ def _find(apertures, aperture):
     return None
 
 
-def build_regions(infile, rows, grown=()):
+def build_regions(infile, rows, areas=()):
     """(regions, owner image, WCS of the cube) for `rows` = [(id, type, aperture), ...].
 
     The spaxels are selected by `gen_targlist`, the function the stages use, so a region is exactly what the
-    ellipse selects. A row whose aperture is that of an entry of `grown` (dict(aperture, spaxels, ...)) takes the
-    spaxels of the grown area instead.
+    ellipse selects. A row whose aperture is that of an entry of `areas` (dict(aperture, spaxels, rule, truncated))
+    takes the spaxels of the detected area instead.
     """
     from astropy.coordinates import SkyCoord
     from PyAPS.aps_utils import gen_targlist, normalised_radius
@@ -64,12 +65,11 @@ def build_regions(infile, rows, grown=()):
         apertures.append(list(aperture))
         region = dict(id=int(patch_id), type=str(kind).strip(), aperture=list(aperture),
                       spaxels=np.asarray(ids, dtype=np.int32) - 1)
-        found = _find([g["aperture"] for g in grown], aperture)
+        found = _find([a["aperture"] for a in areas], aperture)
         if found is not None:
-            area = grown[found]
-            region.update(spaxels=np.asarray(area["spaxels"], dtype=np.int32), grown=True, rule=area["rule"],
-                          field_end=bool(area["field_end"]), excluded=float(area["excluded_share"]),
-                          level=float(area["level"]), psf_fraction=float(area.get("psf_fraction", np.nan)))
+            area = areas[found]
+            region.update(spaxels=np.asarray(area["spaxels"], dtype=np.int32), area=True, rule=area["rule"],
+                          truncated=bool(area["truncated"]))
         regions.append(region)
 
     owner = np.zeros(shape if shape is not None else (0, 0), dtype=np.int32)
@@ -105,15 +105,10 @@ def write_map(path, regions, owner, wcs2d=None):
                fits.Column(name="B", format="D", unit="arcsec", array=aperture[:, 3]),
                fits.Column(name="ANGLE", format="D", unit="deg", array=aperture[:, 4]),
                fits.Column(name="NSPAX", format="J", array=np.array([len(s) for s in spaxels], dtype=np.int32)),
-               fits.Column(name="GROWN", format="L", array=np.array([r.get("grown", False) for r in regions], bool)),
+               fits.Column(name="AREA", format="L", array=np.array([r.get("area", False) for r in regions], bool)),
                fits.Column(name="RULE", format="8A", array=np.array([r.get("rule", "ellipse") for r in regions], "U8")),
-               fits.Column(name="FIELD_END", format="L",
-                           array=np.array([r.get("field_end", False) for r in regions], bool)),
-               fits.Column(name="LEVEL", format="D", array=np.array([r.get("level", np.nan) for r in regions], float)),
-               fits.Column(name="EXCLUDED", format="D",
-                           array=np.array([r.get("excluded", 0.0) for r in regions], float)),
-               fits.Column(name="PSF_FRAC", format="D",
-                           array=np.array([r.get("psf_fraction", np.nan) for r in regions], float)),
+               fits.Column(name="TRUNCATED", format="L",
+                           array=np.array([r.get("truncated", False) for r in regions], bool)),
                fits.Column(name="SPAXELS", format="PJ()", array=spaxels)]
     table = fits.BinTableHDU.from_columns(columns, name="REGIONS")
     fits.HDUList([primary, image, table]).writeto(str(path), overwrite=True, checksum=True)
@@ -132,9 +127,9 @@ def _mark(table_path, name):
     Path(str(table_path) + ".patchmap.tmp").replace(table_path)
 
 
-def stage_rows(patch_file, grown=()):
+def stage_rows(patch_file, areas=()):
     """[(id, type, aperture), ...]: every aperture the ExGal and Gal stages take from the rows of `patch_file`
-    with their default settings. Mask rows are cut with their ellipses and have no region; the rows of a grown area
+    with their default settings. Mask rows are cut with their ellipses and have no region; the rows of a detected area
     get no factor."""
     from PyAPS.aps_ifu_Gal import resolve_gal_aperture_factor
     from PyAPS.aps_ifu_size import aperture_factor, count_target_sources, isophotal_apertures
@@ -147,14 +142,14 @@ def stage_rows(patch_file, grown=()):
     rows = [row for row in table if str(row["type"]).strip().upper() != "M"]
     out = [(row["id"], row["type"], aperture_of(row)) for row in rows]          # the ellipses of the table first
     for row in rows:
-        if _find([g["aperture"] for g in grown], aperture_of(row)) is not None:
+        if _find([a["aperture"] for a in areas], aperture_of(row)) is not None:
             continue
         exgal = aperture_factor(row, n_targets, ctarg_excluded, isophotal)
         out += [(row["id"], row["type"], aperture_of(row, factor)) for factor in (exgal, gal) if factor != 1.0]
     return out
 
 
-def write_for_tables(infile, outpath, headname, patch_file, other_tables=(), grown=()):
+def write_for_tables(infile, outpath, headname, patch_file, other_tables=(), areas=()):
     """Write ``<headname>_patchmap.fits`` for the rows of `patch_file` and name it in the card of `patch_file` and
     of `other_tables`. FITS tables only. Returns the path of the map, or None."""
     tables = [Path(p) for p in (patch_file, *other_tables)]
@@ -163,7 +158,7 @@ def write_for_tables(infile, outpath, headname, patch_file, other_tables=(), gro
         print("WARNING: no patch map: the patch table is not a FITS file")
         return None
     path = Path(outpath) / (headname + SUFFIX)
-    regions, owner, wcs2d = build_regions(infile, stage_rows(patch_file, grown), grown)
+    regions, owner, wcs2d = build_regions(infile, stage_rows(patch_file, areas), areas)
     write_map(path, regions, owner, wcs2d)
     for table in tables:
         _mark(table, path.name)
@@ -183,7 +178,7 @@ class PatchRegions:
     """The regions of the map a patch table names; empty when there is none."""
 
     def __init__(self, patch_file=None):
-        self.apertures, self.spaxels, self.grown, self.path = [], [], [], None
+        self.apertures, self.spaxels, self.area, self.path = [], [], [], None
         path = Path(str(patch_file)) if patch_file is not None else None
         if path is None or path.suffix not in (".fit", ".fits") or not path.is_file():
             return
@@ -199,7 +194,7 @@ class PatchRegions:
         for row in table:
             self.apertures.append([float(row[c]) for c in ("RA", "DEC", "A", "B", "ANGLE")])
             self.spaxels.append(np.asarray(row["SPAXELS"], dtype=np.int64))
-            self.grown.append(bool(row["GROWN"]) if "GROWN" in table.colnames else False)
+            self.area.append(bool(row["AREA"]) if "AREA" in table.colnames else False)
 
     def aps_ids(self, aperture):
         """APS_IDs of the spaxels of `aperture`, or None when the map does not hold this aperture"""
@@ -208,11 +203,11 @@ class PatchRegions:
 
 
     def for_row(self, row, aperture):
-        """(APS_IDs or None, aperture, grown) for a table row whose stage would take the ellipse `aperture`: the grown
-        area of the row when it has one, without the stage's size factor; else the region of `aperture`"""
+        """(APS_IDs or None, aperture, is_area) for a table row whose stage would take the ellipse `aperture`: the
+        detected area of the row when it has one, without the stage's size factor; else the region of `aperture`"""
         own = aperture_of(row)
         index = _find(self.apertures, own)
-        if index is not None and self.grown[index]:
+        if index is not None and self.area[index]:
             return (self.spaxels[index] + 1).astype(np.int32), own, True
         return self.aps_ids(aperture), aperture, False
 

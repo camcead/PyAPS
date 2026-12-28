@@ -70,7 +70,7 @@ from PyAPS.apsPlot.region_plot import plot_region
 from PyAPS import aps_cube_corrections
 from PyAPS.apsPlot.source_detection import build_figure as _build_source_detection_figure
 from PyAPS.apsPlot.source_detection_3d import build_figure as _build_source_detection_3d_figure
-from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_membership, aps_ifu_region
+from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_membership, aps_ifu_segment
 from PyAPS import aps_ifu_gaia
 from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_seg3d
@@ -609,8 +609,8 @@ class ifu_seg2d ():
     gaia_mode = 'off'
     field_rules = None
     region = 'ellipse'
-    grown_regions = ()
-    _region_input = None
+    area_regions = ()
+    segment_areas = ()
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse'):
@@ -641,13 +641,16 @@ class ifu_seg2d ():
         self.mask_rad_arcsec = 3.0
 
         self.infiles = infiles
-        # 'ellipse' = a patch is the ellipse radii_factor x the moments of the detection; 'grown' = its area is grown
-        # from the data (aps_ifu_region), and the row gets the ellipse with the same moments
+        # 'ellipse' = a patch is the ellipse radii_factor x the moments of the detection; 'segment' = the detection
+        # and the area are those of aps_ifu_segment, and the row gets the ellipse with the same moments
         self.region = str(region or 'ellipse').strip().lower()
-        if self.region not in ('ellipse', 'grown'):
-            raise ValueError("seg2d_region must be 'ellipse' or 'grown', not %r" % region)
-        self.grown_regions = []
-        self._region_input = None      # what the extraction used: (image with NaN blanks, masked pixels, pixel noise)
+        if self.region not in ('ellipse', 'segment'):
+            raise ValueError("seg2d_region must be 'ellipse' or 'segment', not %r" % region)
+        if self.region == 'segment':
+            assert str(white_src).upper().replace(" ", "") == 'APS' and white_images is None and self.mode == 'sep', \
+                "seg2d_region = segment needs seg2d_white_src = APS and seg2d_mode = sep"
+        self.area_regions = []
+        self.segment_areas = []
         self.mask_stars = mask_stars
         self.ext_thresh = ext_thresh
         self.minarea = minarea
@@ -1025,13 +1028,19 @@ class ifu_seg2d ():
         extc_data_sub = np.where(blank_mask, np.nan, extc_data_sub)
         extc_data_ext = np.where(blank_mask, 0.0, extc_data_sub)
 
-        objects, segmap = sep.extract(extc_data_ext, ext_thresh ,minarea = minarea, deblend_nthresh= deblend_nthresh , err=extc_rms, mask=extc_mask_bool, segmentation_map=True)
+        segmented = None
+        if self.region == 'segment':
+            segmented = self._segment_extract(extc_data, extc_mask_bool & ~blank_mask, extc_wcs)
+        if segmented is None:
+            objects, segmap = sep.extract(extc_data_ext, ext_thresh ,minarea = minarea, deblend_nthresh= deblend_nthresh , err=extc_rms, mask=extc_mask_bool, segmentation_map=True)
+        else:
+            objects, segmap = segmented
 
         # seg2d_deblend_mode = auto: split blends of point sources in a crowded field (no change otherwise; any
         # failure keeps the result above -- this step is optional and must never fail the OB)
         n_parents = len(objects)
         deblend_info = dict(mode=self.deblend_mode)
-        if self.deblend_mode == 'auto':
+        if self.deblend_mode == 'auto' and segmented is None:
             try:
                 pxsc_arcsec = float(extc_wcs.proj_plane_pixel_scales()[0].value) * 3600.0
                 objects, segmap, deblend_info = aps_ifu_deblend.auto_deblend(
@@ -1059,6 +1068,11 @@ class ifu_seg2d ():
             segmap = np.where(np.isin(segmap, drop_labels), 0, segmap)
             objects = objects[keep_idx]
             n_cap_dropped = n_detected - len(objects)
+            if segmented is not None:        # the areas and the labels of the map follow the objects kept
+                self.segment_areas = [self.segment_areas[i] for i in keep_idx]
+                renumber = np.zeros(n_detected + 1, np.int32)
+                renumber[keep_idx + 1] = np.arange(len(keep_idx)) + 1
+                segmap = renumber[segmap]
             print("WARNING: seg2d found %d detections, more than seg2d_max_targets=%d: kept the %d brightest (by flux), "
                   "dropped %d. The threshold/minarea calibration probably did not hold for this field; check the "
                   "SEG2D_SUMMARY line and the figure." % (n_detected, int(self.max_targets), len(objects), n_cap_dropped))
@@ -1078,6 +1092,8 @@ class ifu_seg2d ():
             deblend_mode=self.deblend_mode, n_parents=int(n_parents),
             n_parents_split=int(deblend_info.get('n_parents_split', 0)), n_children=int(deblend_info.get('n_children', 0)),
             deblend_auto=({k: v for k, v in deblend_info.items() if k != 'mode'} if self.deblend_mode == 'auto' else None))
+        if segmented is not None:
+            summary.update(region='segment', psf_arcsec=self.segment_info['psf_arcsec'], segment=self.segment_info)
         self.seg2d_summary = summary
         try:
             import json as _json
@@ -1090,7 +1106,6 @@ class ifu_seg2d ():
 
         self.objects = objects
         self.segmap = segmap
-        self._region_input = (extc_data_sub, extc_mask_bool & ~blank_mask, extc_rms)
 
 
         if patch_table:
@@ -1173,8 +1188,6 @@ class ifu_seg2d ():
             print("WARNING: seg2d found %d detections, more than seg2d_max_targets=%d: kept the brightest"
                   % (n_detected, int(self.max_targets)))
         self.objects, self.segmap = objects, np.ascontiguousarray(segmap, dtype=np.int32)
-        self._region_input = (np.where(np.isfinite(result['white']), result['white'] - result['sky'], np.nan), None,
-                              result['rms'])
         self.thresh_rule = 'false_rate' if thresh is None else 'fixed'
         cal = result['calibration']
         # membership by velocity of what lies on or near a large object (labels only)
@@ -1225,45 +1238,63 @@ class ifu_seg2d ():
 
 
 
-    def _grow_regions(self, extc_table, pxsc):
-        """Grow the area of every detection (aps_ifu_region) and give its row the ellipse with the same moments, about
-        the row's position. ``self.grown_regions`` keeps the spaxels for the patch map. A failure leaves the ellipses."""
-        self.grown_regions = []
+    def _segment_extract(self, extc_data, masked, wcs):
+        """(objects, segmap) of aps_ifu_segment on the white image with the slit residual removed, and in
+        ``self.segment_areas`` the area of each object; None when it cannot be done (the ellipses of the usual
+        extraction are then used)."""
+        self.segment_areas = []
         try:
-            if self._region_input is None or self.segmap is None:
-                raise RuntimeError("no extraction to grow from")
-            image, masked, rms = self._region_input
             cube = fits.getheader(str(self.infiles[0]), 1)
+            image = np.array(extc_data, dtype=float)
             if image.shape != (cube['NAXIS2'], cube['NAXIS1']):
                 raise RuntimeError("the white image is not on the grid of the cube")
-            pixscale = float(pxsc) * 3600.0
+            header = fits.getheader(self.whiteimage)
+            pixscale = float(wcs.proj_plane_pixel_scales()[0].value) * 3600.0
             fwhm_pix = (self._seg2d_est or {}).get('fwhm_pix')
             if not fwhm_pix:
                 found = aps_ifu_seg3d.estimate_psf_fwhm_pix(np.nan_to_num(image))
                 fwhm_pix = found[0] if isinstance(found, tuple) else found
-            psf = float(fwhm_pix) * pixscale if fwhm_pix and np.isfinite(fwhm_pix) else aps_ifu_layered.DEFAULT_PSF_ARCSEC
-            psf = float(np.clip(psf, aps_ifu_layered.DEFAULT_PSF_ARCSEC, 5.0))     # not sharper than a fibre
-            noise = aps_ifu_region.field_noise(self.infiles, image, fits.getheader(self.whiteimage),
-                                               (self.segmap > 0) | ~np.isfinite(image), pixscale, rms,
-                                               **self.white_flags)
-            stars = self.field_rules.star_pixels() if self.field_rules is not None else ()
-            areas = aps_ifu_region.grow_regions(image, self.segmap, self.objects, noise, pixscale, psf,
-                                                masked=masked, stars_xy=stars)
+            psf = float(fwhm_pix) * pixscale if fwhm_pix and np.isfinite(fwhm_pix) else aps_ifu_segment.PSF_MIN_ARCSEC
+            psf = float(np.clip(psf, aps_ifu_segment.PSF_MIN_ARCSEC, aps_ifu_segment.PSF_MAX_ARCSEC))
+            correction, sigma_sky, slit = aps_ifu_segment.slit_correction(self.infiles, header, image.shape,
+                                                                          **self.white_flags)
+            have = np.isfinite(image)
+            image = np.where(have, image + correction, np.nan)
+            clean, _blank = aps_ifu_seg3d.prepare_white(image)
+            sky, _rms, _info = aps_ifu_seg3d.robust_background(clean, ~have | masked, bw=64, bh=64)
+            image = np.where(have, clean - sky.back(), np.nan)
+            outline = aps_ifu_segment.field_outline(have)
+            noise = aps_ifu_segment.field_noise(self.infiles, image, header, outline, psf / pixscale, pixscale,
+                                                str(self.whiteimage).replace('_white.fits', '_white_maps.fits'),
+                                                **self.white_flags)
+            objects, segmap, areas, info = aps_ifu_segment.segment_field(image, noise, psf / pixscale, pixscale,
+                                                                         sigma_sky, masked)
         except Exception as err:
-            print("WARNING: patch areas not grown, the ellipses are kept: %s: %s" % (type(err).__name__, err))
+            print("WARNING: seg2d_region = segment failed, the ellipses are used: %s: %s" % (type(err).__name__, err))
             traceback.print_exc()
-            return
+            return None
+        info['slit'] = slit
+        self.segment_areas, self.segment_info = areas, info
+        print("seg2d segment: %d large, %d compact, %d reaching the edge; thresholds %.2f (large) %.2f (compact); "
+              "sky error %.3g; PSF %.1f arcsec" % (info['n_large'], info['n_compact'], info['n_truncated'],
+                                                   info['threshold_large'], info['threshold_compact'],
+                                                   info['sigma_sky'], info['psf_arcsec']))
+        return objects, segmap
+
+    def _area_rows(self, extc_table, pxsc):
+        """Give each row the ellipse with the moments of its area, about its position; ``self.area_regions`` keeps
+        the spaxels for the patch map."""
+        pixscale = float(pxsc) * 3600.0
+        self.area_regions = []
         for row in extc_table:
-            area = areas[int(row['label']) - 1]
-            if area is None:
-                continue
-            a, b, angle = aps_ifu_region.moments_ellipse(area['region'], float(row['x']), float(row['y']), pixscale)
+            area = self.segment_areas[int(row['label']) - 1]
+            a, b, angle = aps_ifu_segment.moments_ellipse(area['region'], float(row['x']), float(row['y']), pixscale)
             row['A_world'], row['B_world'], row['angle'] = a / 3600.0, b / 3600.0, angle
-            self.grown_regions.append(dict(area, aperture=aps_ifu_patchmap.aperture_of(row),
-                                           spaxels=np.flatnonzero(area['region'])))
+            self.area_regions.append(dict(area, aperture=aps_ifu_patchmap.aperture_of(row),
+                                          spaxels=np.flatnonzero(area['region'])))
             print("INFO: patch area id=%d %s: %d spaxels, ellipse %.1f x %.1f arcsec%s" %
                   (row['id'], area['rule'], int(area['region'].sum()), a, b,
-                   ", reaches the edge of the field (lower limit)" if area['field_end'] else ""))
+                   ", reaches the edge of the field (lower limit)" if area['truncated'] else ""))
 
     def _apply_field_rules(self, patch_table, extc_table):
         """whole-field target and star mask rows (aps_ifu_gaia); the target rows are not changed"""
@@ -1339,8 +1370,8 @@ class ifu_seg2d ():
             extc_table['theta'].unit = u.radian
             extc_table.add_column('T', name='type')
 
-            if self.region == 'grown':
-                self._grow_regions(extc_table, pxsc)
+            if self.region == 'segment' and self.segment_areas:
+                self._area_rows(extc_table, pxsc)
 
             patch_table_objects = extc_table['id', 'RA_icrs', 'DEC_icrs', 'A_world', 'B_world', 'angle', 'flag', 'type']
             # "flag" of a patch table is provenance: 3 a target added by seg3d, 4 a star mask, else 0. sep has bits of
@@ -1521,12 +1552,12 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     return targets_fits
 
 
-def _patch_map(wanted, infiles, outpath, headname, patch_file, mod_patch_file, grown=()):
+def _patch_map(wanted, infiles, outpath, headname, patch_file, mod_patch_file, areas=()):
     """Write the patch map of the tables just written (``--patch_map``), or remove that of an earlier run. A map that
     cannot be written is reported and removed: the stages then use the ellipses of the table."""
     if wanted:
         try:
-            aps_ifu_patchmap.write_for_tables(infiles[0], outpath, headname, mod_patch_file, [patch_file], grown)
+            aps_ifu_patchmap.write_for_tables(infiles[0], outpath, headname, mod_patch_file, [patch_file], areas)
             return
         except Exception as err:
             print("WARNING: patch map not written: %s: %s" % (type(err).__name__, err))
@@ -1907,7 +1938,7 @@ def ifu_worker_prepare(
     # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
     patch_map=False,
     # 'ellipse' (today): a patch is an ellipse seg2d_radii_factor x the detection, enlarged again by ExGal for single
-    # targets; 'grown': its area is grown from the data (aps_ifu_region) and travels in the patch map
+    # targets; 'segment': detection and areas of aps_ifu_segment, carried by the patch map
     seg2d_region='ellipse',
     class_patch=False,
     class_templates=None,
@@ -2098,9 +2129,9 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     # 3. 2D segmentation (preparation mode only)
     # ------------------------------------------------------------------
-    grown_regions = []
-    if seg2d_region == 'grown' and not patch_map:
-        print("INFO: seg2d_region = grown needs the patch map: patch_map is switched on")
+    area_regions = []
+    if seg2d_region == 'segment' and not patch_map:
+        print("INFO: seg2d_region = segment needs the patch map: patch_map is switched on")
         patch_map = True
     field_rules = None
     if seg2d:
@@ -2132,7 +2163,7 @@ def ifu_worker_prepare(
             region=seg2d_region,
         )
         patch_file  = ifu_seg2d_out.get_targets_fname()
-        grown_regions = getattr(ifu_seg2d_out, "grown_regions", ())      # a stand-in object may not have it
+        area_regions = getattr(ifu_seg2d_out, "area_regions", ())      # a stand-in object may not have it
         field_rules = getattr(ifu_seg2d_out, "field_rules", None)
         class_patch = True   # always classify after segmentation
 
@@ -2393,7 +2424,7 @@ def ifu_worker_prepare(
         aps_ifu_positions.mark_tables(outpath, headname, [patch_file, mod,
                                                           Path(outpath) / f"{headname}_seg3d_candidates.fits"])
         if preparation_mode:
-            _patch_map(patch_map, infiles, outpath, headname, patch_file, mod, grown_regions)
+            _patch_map(patch_map, infiles, outpath, headname, patch_file, mod, area_regions)
 
     n_usable = aps_ifu_patch_status.count_usable(wp_table)
     if patch_errors:
@@ -2528,7 +2559,7 @@ def ifu_runner(options=None):
             (("--seg3d_merge_extreme_safety_margin",), dict(type=none_or_str, default=1.1)),
             (("--seg3d_merge_outline",), dict(type=str2bool, default=False)),
             (("--patch_map",), dict(type=str2bool, default=False)),
-            (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "grown"))),
+            (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment"))),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
