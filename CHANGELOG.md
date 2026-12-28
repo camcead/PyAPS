@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: a failed sky subtraction is marked on the products, 2026-12-28; doc/aps_ifu_prepare.md)
+- The sky check only logged a warning and wrote `<head>_skyqc.json`. Its flag is now in the header card `APSSKYQC` (`ok`, `suspect`, `failed`, `unknown`) of the patch tables, the seg3d candidate table and the IFU L2 primary header. No column changes and the stage does not stop. The JSON of an earlier run is removed before the check. Tests: `tests/test_ifu_sky_mark.py`.
+
 ### Fixed (IFU: a patch below the target S/N was left unbinned, 2026-12-28)
 - IFU binning: a patch that cannot reach the target S/N as a whole is one bin. PowerBin raised IndexError there, the retries at lower targets did not help, and the stage went on with no binning (every spaxel its own bin).
 

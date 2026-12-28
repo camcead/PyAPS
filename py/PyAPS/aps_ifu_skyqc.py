@@ -16,11 +16,15 @@ noise. Three numbers per exposure and arm, the first two in units of the typical
 
 A blank field has many negative object fibres with a small spread, so objneg alone is not used. Nothing is changed
 or removed: the result is a flag, a warning and a small JSON file next to the seg2d products.
+
+The flag also travels with the products in the header card ``APSSKYQC``: in the patch tables and the seg3d candidate
+table (table header) and in the IFU L2 files (primary header). No card means the check did not run.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 
 import numpy as np
 from astropy.io import fits
@@ -33,6 +37,9 @@ SPREAD_MAX = 2.0
 NEG_MAX = 0.5
 #: fewer live sky fibres than this and the exposure cannot be judged
 MIN_SKY_FIBRES = 5
+#: the header card that carries the flag, and its comment
+CARD = 'APSSKYQC'
+CARD_COMMENT = 'sky subtraction: ok, suspect, failed, unknown'
 
 
 def sky_fibre_stats(data, ivar, targuse):
@@ -96,8 +103,47 @@ def check_observation(infiles):
                 limits=dict(level=LEVEL_MAX, spread=SPREAD_MAX, objneg=NEG_MAX))
 
 
+def _json_path(outpath, headname):
+    return os.path.join(str(outpath), headname + '_skyqc.json')
+
+
+def read_flag(outpath, headname):
+    """The flag the preparation wrote for this field, or None. `headname` may be that of a patch (..._P0001)."""
+    for name in (headname, re.sub(r'_P\d{4,}$', '', headname)):
+        try:
+            with open(_json_path(outpath, name)) as fh:
+                return str(json.load(fh)['flag'])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
+def mark_tables(outpath, headname, paths):
+    """Put the flag of the field in the table header of each FITS file of `paths` that exists. Columns and rows are
+    not touched. Never raises: a file that cannot be marked is named in a warning."""
+    flag = read_flag(outpath, headname)
+    if flag is None:
+        return
+    for path in map(str, paths):
+        if not (path.endswith(('.fit', '.fits')) and os.path.isfile(path)):
+            continue
+        partial = path + '.skyqc.tmp'
+        try:
+            with fits.open(path) as hdul:
+                hdul[1].header[CARD] = (flag, CARD_COMMENT)
+                hdul.writeto(partial, overwrite=True, checksum=True)
+            os.replace(partial, path)
+        except Exception as err:
+            print('WARNING: sky quality flag not written to %s: %s: %s' % (os.path.basename(path),
+                                                                          type(err).__name__, err))
+
+
 def report(infiles, outpath, headname):
     """Run the check, print one line (and warnings) and write <headname>_skyqc.json."""
+    try:
+        os.remove(_json_path(outpath, headname))        # a check that fails must not leave the flag of an earlier run
+    except OSError:
+        pass
     result = check_observation(infiles)
     counts = {k: sum(e['state'] == k for e in result['exposures']) for k in ('failed', 'suspect', 'ok')}
     print('SKYQC flag=%s exposures=%d failed=%d suspect=%d' % (result['flag'], len(result['exposures']),
@@ -110,7 +156,7 @@ def report(infiles, outpath, headname):
                   'errors), %.0f%% of object fibres negative' % (e['file'], e['arm'], what, e['level'], e['spread'],
                                                                 100 * (e['objneg'] or 0.0)))
     try:
-        with open(os.path.join(outpath, headname + '_skyqc.json'), 'w') as fh:
+        with open(_json_path(outpath, headname), 'w') as fh:
             json.dump(result, fh, indent=1)
     except OSError as err:
         print('WARNING: sky quality file not written: %s' % err)

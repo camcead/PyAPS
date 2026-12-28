@@ -435,7 +435,12 @@ The limits come from the sky fibres of 2026 observations: low-resolution exposur
 1 in most cases and above 3 when something is wrong; a blank field has many negative object fibres with a small
 spread, so that fraction is not used alone. Over 2026: of 266 low-resolution observations 13 have a failed
 exposure and 5 are suspect; of 59 high-resolution ones none fails and 19 are suspect. The result is a flag only: a `SKYQC` line, a warning, and
-`<head>_skyqc.json`. Nothing is removed or changed.
+`<head>_skyqc.json`. Nothing is removed or changed, and the stage does not stop.
+
+The flag travels with the products in the header card `APSSKYQC` (`ok`, `suspect`, `failed`, `unknown`): in the
+table header of `<head>_targets.fits`, `<head>_targets_mod.fits` and `<head>_seg3d_candidates.fits`, and in the
+primary header of the IFU L2 files (`aps_L2merge`, which reads `<head>_skyqc.json` in the output folder). No card
+means the check did not run.
 
 ### Optional: 3D Matched-Filter Emission-Line Detection (seg3d)
 

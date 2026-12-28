@@ -2282,6 +2282,12 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     # 8. Return
     # ------------------------------------------------------------------
+    # the sky subtraction flag goes with the tables written above (and before a seg3d failure ends the step)
+    if patch_file is not None:
+        mod = Path(patch_file).with_name(Path(patch_file).stem + "_mod" + Path(patch_file).suffix)
+        aps_ifu_skyqc.mark_tables(outpath, headname, [patch_file, mod,
+                                                      Path(outpath) / f"{headname}_seg3d_candidates.fits"])
+
     n_usable = aps_ifu_patch_status.count_usable(wp_table)
     if patch_errors:
         aps_ifu_patch_status.write_status(outpath, headname, patch_errors, n_usable)

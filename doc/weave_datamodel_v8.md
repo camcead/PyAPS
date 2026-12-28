@@ -1039,6 +1039,7 @@ Additional keywords for IFU products:
 | **P_THETA** | real | deg | Patch rotation angle |
 | **CATOVER** | int | - | Catalogue override flag (1=True, 0=False) |
 | **APSZWARN** | int | - | IFU patch products: redrock ZWARN of the redshift the patch was analysed at (0 none, -1 unknown); bits 0-15 redrock warnings, 16-26 APS fallback history |
+| **APSSKYQC** | char | - | IFU patch products: result of the sky subtraction check of the observation: `ok`, `suspect`, `failed` (do not trust the products) or `unknown`; absent when the check did not run (see `aps_ifu_prepare.md`) |
 
 
 #### PATCH_TABLE (HDU#1) – Extragalactic
