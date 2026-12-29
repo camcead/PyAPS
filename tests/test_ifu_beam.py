@@ -264,3 +264,11 @@ def test_a_field_with_holes_keeps_the_ellipses(tmp_path, monkeypatch, holes, use
     stage = aps_ifu_prepare.ifu_seg2d(["cube.fit"], "s", str(tmp_path), white_src="APS", search_gaia=False,
                                       extract=False, region="parents", holes=holes)
     assert stage.region == used
+
+
+def test_a_place_on_the_slope_of_a_brighter_source_is_no_source_of_its_own():
+    y, x = np.indices((41, 61))
+    cusp = 100.0 * np.exp(-np.hypot(x - 20, y - 20) / 6.0)
+    assert not beam._dips(cusp, (20, 20), (32, 20))
+    second = cusp + 30.0 * np.exp(-0.5 * ((x - 36) ** 2 + (y - 20) ** 2) / 4.0)
+    assert beam._dips(second, (20, 20), (36, 20))

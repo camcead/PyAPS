@@ -676,11 +676,22 @@ class ArmTest:
         return bool(self.map[y, x] >= self.limit)
 
 
+def _dips(image, a, b):
+    """whether the light falls below that at `b` somewhere on the line from `b` to `a`: a peak of its own, not a
+    place on the slope of the light round `a`"""
+    steps = int(2 * np.hypot(b[0] - a[0], b[1] - a[1])) + 2
+    xs = np.clip(np.round(np.linspace(b[0], a[0], steps)).astype(int), 0, image.shape[1] - 1)
+    ys = np.clip(np.round(np.linspace(b[1], a[1], steps)).astype(int), 0, image.shape[0] - 1)
+    along = image[ys, xs]
+    return bool(np.nanmin(along) < along[0])
+
+
 def children(point, objects, segmap, areas, arms, stars=()):
     """step 5: (objects, segmap, areas) with a patch of its own for every secure source inside a parent; the parents
     keep every pixel (children only add).
 
-    A source is secure when it passes the arm test of every arm and is one FWHM or more from a secure brighter one.
+    A source is secure when it passes the arm test of every arm, is one FWHM or more from a secure brighter one, and
+    the light dips between the two (a source found on a slope, which a plane does not fit, shows no dip).
     In a parent without smooth light (its light is in small sources), or in a star cluster (CROWD_STARS catalogued
     stars or more and CROWD_DENSITY per beam area; `stars`: their (x, y)), every secure source gets a child when there
     are two or more. In a galaxy (smooth light otherwise) only a compact secure source does (its light above the light
@@ -697,7 +708,7 @@ def children(point, objects, segmap, areas, arms, stars=()):
         for source in area["peaks"]:                # brightest first
             x, y = source[0], source[1]
             if len(arms) == 2 and all(arm(x, y) for arm in arms) and \
-                    all(np.hypot(x - a[0], y - a[1]) >= point.fwhm for a in secure):
+                    all(np.hypot(x - a[0], y - a[1]) >= point.fwhm and _dips(image, a, source) for a in secure):
                 secure.append(source)
         region = area["region"]
         held = sum(bool(0 <= round(y) < region.shape[0] and 0 <= round(x) < region.shape[1]

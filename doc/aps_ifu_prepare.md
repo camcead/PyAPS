@@ -1545,7 +1545,8 @@ every pixel of the region and a margin of one fibre (the seeing, when wider). Th
 no factor of 8, 3 or 0.5 (the patch map marks the row as an area). `seg2d_max_targets` only warns here.
 
 With `seg2d_children` a source inside a parent gets a patch of its own (a **child**: a disc of one beam and the margin)
-when it has a peak in each arm and lies one beam or more from a brighter child. The parent keeps every pixel. Where the
+when it has a peak in each arm, lies one beam or more from a brighter child and the light dips between the two (a peak
+found on the slope of a galaxy is none). The parent keeps every pixel. Where the
 parent holds no smooth light, or is a star cluster (ten catalogued stars or more, and one per twenty beam areas), every
 such source is a child when there are two or more. On a galaxy only compact sources away from its middle are: stars and
 knots. A parent with a source that has no patch of its own is marked as a possible blend.
