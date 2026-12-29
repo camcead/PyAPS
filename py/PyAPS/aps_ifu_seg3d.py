@@ -95,7 +95,7 @@ from scipy import ndimage
 from PyAPS.aps_utils import APSOB, a2v, aperture_sky_region, ifu_cube
 from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
 from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_collapse, aps_ifu_positions
-from PyAPS import aps_ifu_seg3d_verify
+from PyAPS import aps_ifu_seg3d_strict, aps_ifu_seg3d_verify
 
 FWHM_SIGMA = 2.3548200450309493  # 2*sqrt(2*ln2)
 
@@ -2450,6 +2450,7 @@ def run_seg3d(
     exclude: np.ndarray | None = None,
     lsf_test: bool = False,
     psf_template: bool = False,
+    strict_outside: np.ndarray | None = None,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -2484,7 +2485,12 @@ def run_seg3d(
     touch it are left out, fibres there are left out of the verification, and the mask of bright sources of the
     search is then not used. Both write searched.fits (and excluded_waves.txt) into ``outpath``. The spectra
     are not changed.
+    ``strict_outside``: boolean image on the cube grid (the seg2d sources) turns the strict accepted list on
+    (aps_ifu_seg3d_strict; needs ``verify``): the result has ``accepted`` and places with a single line are left out
+    of the candidate and uncertain lists. The search and the sign-flipped table are unchanged.
     """
+    if strict_outside is not None and verify is None:
+        raise ValueError("seg3d_strict needs the verification on the single exposures (verify)")
     if verify is not None:
         min_exposure_snr = 0        # the exposure score replaces the test without the strongest exposure
         coincidence_min_count = None   # the table of fixed wavelengths replaces the veto on many at one wavelength
@@ -2735,11 +2741,17 @@ def run_seg3d(
         checked = _verify(cands, cands_neg, [fname for fname, _, _ in arms], dwl, arm_widths, wcs_use, objects,
                           vacuum=vacuum, pixscale_arcsec=effective_pixscale, detection_threshold=threshold,
                           config=verify, exclusions=exclusions if static_mask else None,
+                          keep_arms=strict_outside is not None,
                           outside=None if left_out is None else _at_sky(left_out, native_wcs))
         flipped_table = candidates_to_table(flag_line_only(cands_neg, objects), wcs_use,
                                             group_radius_px=group_radius_px, verify=True)
         centre = wcs_use.pixel_to_world((collapse.shape[1] - 1) / 2, (collapse.shape[0] - 1) / 2)
         checked = dict(checked, ra=float(centre.ra.deg), dec=float(centre.dec.deg))
+    accepted = None
+    if strict_outside is not None:
+        accepted = _strict(flagged, cands_neg, [f for f, _, _ in arms], dwl, checked, outline_cube, strict_outside,
+                           vacuum=vacuum, wcs=wcs_use)
+        flagged, checked = accepted.pop("flagged"), accepted.pop("checked")
     table = candidates_to_table(flagged, wcs_use, group_radius_px=group_radius_px,
                                 exposure_test=min_exposure_snr > 0, verify=verify is not None)
     if star_field is not None:                                  # columns added only, no candidate removed
@@ -2785,7 +2797,43 @@ def run_seg3d(
         spatial_bin=spatial_bin, pixscale_arcsec=effective_pixscale, group_radius_px=group_radius_px,
         lmin=min(a[1] for a in arms), lmax=max(a[2] for a in arms), headname=headname,
         verification=checked, flipped_table=flipped_table, uncertain_table=uncertain, uncertain_stamps=stamps,
+        accepted=accepted,
     )
+
+
+def _strict(flagged, cands_neg, cube_files, dwl, checked, cube, outside, *, vacuum, wcs) -> dict:
+    """The accepted list of aps_ifu_seg3d_strict from a verified run, and the candidate list without the places that
+    hold a single line. ``flagged``: (candidate, is_new) of the run; ``cube``: the joined cube."""
+    mode = checked["mode"]
+    excluded = [r for arm in static_exclusions(mode, [_native_wave_range(f) for f in cube_files]) for r in arm]
+    arms = checked["arms"]
+    checked = {key: value for key, value in checked.items() if key != "arms"}
+    ctx = aps_ifu_seg3d_strict.context(arms, cube_files, mode, outside=outside, excluded_waves=excluded,
+                                       flux_error=checked["flux_error"])
+    cands = [c for c, _ in flagged]
+    records = aps_ifu_seg3d_strict.evaluate(cands + list(cands_neg), [1] * len(cands) + [-1] * len(cands_neg), cube,
+                                            ctx, vacuum=vacuum)
+    limit = aps_ifu_seg3d_strict.flipped_limit(records, ctx)
+    sources = aps_ifu_seg3d_strict.classify(records, ctx, limit)
+
+    def place(c):
+        if c.verify and np.isfinite(c.verify.get("ra", np.nan)):
+            return c.verify["ra"], c.verify["dec"], c.verify.get("pos_error", 0.0)
+        sky = wcs.pixel_to_world(float(c.ix), float(c.iy))
+        return float(sky.ra.deg), float(sky.dec.deg), 0.0
+
+    psf = float(np.hypot(ctx["fibre"], ctx["seeing"]))
+    keep = aps_ifu_seg3d_strict.with_two_lines([place(c) for c in cands], [c.wave for c in cands],
+                                               [c.template_fwhm_pix * dwl[c.arm] for c in cands], psf,
+                                               ctx["model"].scale)
+    kept = [f for f, k in zip(flagged, keep) if k]
+    outcomes = [(c.verify or {}).get("outcome") for c, _ in kept]
+    checked = dict(checked, strict=True, n_confirmed=outcomes.count(aps_ifu_seg3d_verify.CONFIRMED),
+                   n_uncertain=outcomes.count(aps_ifu_seg3d_verify.UNCERTAIN))
+    print(f"  strict list: {len(sources)} accepted source(s), combined S/N above {max(limit, aps_ifu_seg3d_strict.PAIR_SNR_FLOOR):.1f}; "
+          f"{len(cands) - len(kept)} candidate(s) with a single line at their place left out of the lists")
+    return dict(table=aps_ifu_seg3d_strict.accepted_table(sources), sources=sources, records=records, limit=limit,
+                flagged=kept, checked=checked)
 
 
 def grow_to_bins(mask: np.ndarray, bin_factor: int, shape: tuple) -> np.ndarray:
@@ -2832,7 +2880,7 @@ def write_searched(outpath, searched, covered, wcs, mode, exclusions, tables) ->
 
 
 def _verify(cands, cands_neg, cube_files, dwl, arm_widths, wcs, objects, *, vacuum, pixscale_arcsec,
-            detection_threshold, config, exclusions=None, outside=None):
+            detection_threshold, config, exclusions=None, outside=None, keep_arms=False):
     """Exposure score of the candidates and the sign-flipped detections, the shifted exposures and the outcomes;
     the result of each candidate is set on it. Returns the summary of the field."""
     everything = list(cands) + list(cands_neg)
@@ -2868,6 +2916,8 @@ def _verify(cands, cands_neg, cube_files, dwl, arm_widths, wcs, objects, *, vacu
         candidate.verify = dict(result, outcome=verdict["outcome"], source=verdict["source"],
                                 warning=verdict["warning"], reason=verdict["reason"] or result["reason"])
     summary.update({key: checked[key] for key in ("flux_error", "n_flux_ratios", "mode")}, seed=config.seed)
+    if keep_arms:                                       # the exposures as read, for the strict list
+        summary["arms"] = checked["arms"]
     at = "none" if summary["threshold"] is None else f"{summary['threshold']:.1f}"
     print(f"  verification: flux error between exposures {summary['flux_error']:.3f} "
           f"({summary['n_flux_ratios']} flux ratios of continuum sources); threshold {at} at "

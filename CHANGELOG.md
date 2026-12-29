@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg3d: a strict accepted list, off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+- `seg3d_strict` (`--seg3d_strict`): sources with two lines seen in single exposures, above the sign-flipped copy, are
+  written to `{headname}_seg3d_accepted.fits`; places with a single line then leave the candidate and uncertain lists.
+
 ### Added (IFU seg3d: limit of what a compact patch excludes, off by default, 2026-12-29)
 - `seg3d_exclude_cap` passes `cap` to `exclude_map`; 0 (default) leaves it off.
 

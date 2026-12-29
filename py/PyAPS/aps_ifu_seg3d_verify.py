@@ -193,7 +193,9 @@ def load_single(path: str, pair: str = "FIBRE", noss: bool = True) -> dict:
         if skysub:
             out.update(wave=wave, ivar=ivar)
     ra, dec = (table[pair + "RA"], table[pair + "DEC"])
-    return dict(out, ra=ra, dec=dec, use=table["TARGUSE"] == "T")
+    fibre = np.array(sorted(row, key=row.get), int)                              # FIBREID of each row
+    exptime = float(fits.getheader(path, 0).get("EXPTIME", 0.0) or 0.0) or 1.0
+    return dict(out, ra=ra, dec=dec, use=table["TARGUSE"] == "T", fibre=fibre, exptime=exptime)
 
 
 def read_fibres(path: str, pair: str = "FIBRE") -> dict:
@@ -227,7 +229,8 @@ def read_fibres(path: str, pair: str = "FIBRE") -> dict:
         level = ndimage.median_filter(sky, size=max(3, int(round(SKY_WINDOW_A / step))), mode="nearest")
         ratio = np.where(level > 0, sky / np.where(level > 0, level, 1), 1.0)
     return dict(wave=wave, step=step, ra=ra, dec=dec, use=use, d=(data - smooth) * (ivar > 0), iv=ivar,
-                cont=cont, block=block, broad=np.nan_to_num(broad), broad_error=broad_error, sky_ratio=ratio)
+                cont=cont, block=block, broad=np.nan_to_num(broad), broad_error=broad_error, sky_ratio=ratio,
+                fibre=one.get("fibre", np.arange(len(data))), exptime=one.get("exptime", 1.0))
 
 
 def read_arm(cube_file: str) -> list[dict]:
@@ -830,7 +833,7 @@ def verify_candidates(candidates, places, air_waves, widths_A, signs, cube_files
         trials += made
     psf = float(np.hypot(2 * model.radius, seeing_arcsec(header)))
     return dict(results=results, events=events, n_trials=trials, flux_error=flux_error, n_flux_ratios=n_ratios, mode=mode,
-                windows=windows, high_resolution=high, scale=model.scale, reach=model.reach, psf=psf)
+                windows=windows, high_resolution=high, scale=model.scale, reach=model.reach, psf=psf, arms=arms)
 
 
 #: columns of the candidate table: (name, key of the result, empty value)
@@ -868,7 +871,8 @@ def write_candidates(path, out) -> None:
             ("S3NTRIAL", info["n_trials"], "shifted fits made (0: no control)"),
             ("S3SEED", info["seed"], "seed of the shifts"),
             ("S3MINTS", info["min_ts"], "chi-square a shifted event must reach"),
-            ("S3PSF", info["psf"], "arcsec, upper limit of one source")):
+            ("S3PSF", info["psf"], "arcsec, upper limit of one source"),
+            *((("S3STRICT", True, "places with a single line are not listed"),) if info.get("strict") else ())):
         value = -1 if value is None else (round(value, 4) if isinstance(value, float) else value)
         main.header[key] = (value, comment)
     flipped = fits.table_to_hdu(out["flipped_table"])

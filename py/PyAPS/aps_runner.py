@@ -1517,6 +1517,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg3d_verify_pool = get_ifu_param(conf_json, conf, 'seg3d_verify_pool', 'None')
     seg3d_verify_single_line = get_ifu_param(conf_json, conf, 'seg3d_verify_single_line', 'False')
     seg3d_static_mask = get_ifu_param(conf_json, conf, 'seg3d_static_mask', 'False')
+    seg3d_strict = get_ifu_param(conf_json, conf, 'seg3d_strict', 'False')
     seg3d_outside_seg2d = get_ifu_param(conf_json, conf, 'seg3d_outside_seg2d', 'False')
     seg3d_lsf_test = get_ifu_param(conf_json, conf, 'seg3d_lsf_test', 'False')
     seg3d_psf_template = get_ifu_param(conf_json, conf, 'seg3d_psf_template', 'False')
@@ -1611,6 +1612,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_verify_single_line ' + seg3d_verify_single_line
         + ' --seg3d_static_mask ' + seg3d_static_mask
         + ' --seg3d_outside_seg2d ' + seg3d_outside_seg2d
+        + ' --seg3d_strict ' + seg3d_strict
         + ' --seg3d_lsf_test ' + seg3d_lsf_test
         + ' --seg3d_psf_template ' + seg3d_psf_template
         + ' --seg3d_exclude_cap ' + seg3d_exclude_cap

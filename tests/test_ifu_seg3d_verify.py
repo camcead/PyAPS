@@ -506,3 +506,45 @@ def test_the_pool_file_keeps_the_events_and_the_number_of_fits(tmp_path):
     assert verify.load_pool(None, "LOWRES") is None
     with pytest.raises(ValueError):
         verify.load_pool(path, "HIGHRES")
+
+
+# ------------------------------------------------------------------ the strict accepted list through run_seg3d
+
+def add_second_line(tmp_path, cube_file, data, centre, flux, sigma):
+    """the line of the field again at another wavelength, in the single files and in the cube array"""
+    for k, dither in enumerate(DITHERS):
+        at = hex_fibres(dither)
+        with fits.open(tmp_path / f"single_{k}.fit", mode="update") as hdul:
+            share = MODEL.fraction(sigma, np.hypot(at[:, 0], at[:, 1]))
+            hdul["BLUE_DATA"].data += (flux * share[:, None] * line_profile(WAVE, centre=centre)).astype(np.float32)
+    yy, xx = np.mgrid[:NY, :NX]
+    spatial = np.exp(-0.5 * ((yy - (NY - 1) / 2) ** 2 + (xx - (NX - 1) / 2) ** 2) / 3.0 ** 2)
+    data += 3.0 * np.exp(-0.5 * ((WAVE - centre) / 1.2) ** 2)[:, None, None] * spatial
+
+
+@pytest.mark.parametrize("second", [True, False])
+def test_the_strict_list_needs_two_lines(tmp_path, monkeypatch, second):
+    cube = write_field(tmp_path, [(0.0, 0.0, 0.8, 80.0, None)])
+    cube_with_line(monkeypatch, cube)
+    if second:
+        data = seg3d.load_wavelength_range([cube], 0, 0).data
+        add_second_line(tmp_path, cube, data, 5420.0, 80.0, 0.8)
+    out = run(tmp_path, cube, verify=verify.VerifyConfig(), strict_outside=np.zeros((NY, NX), bool))
+    sources = out["accepted"]["sources"]
+    if second:
+        assert len(sources) == 1, [(r["sign"], r["wave"], r["failed"]) for r in out["accepted"]["records"]]
+        assert sorted(round(r["wave"]) for r in sources[0]["lines"]) == [5300, 5420]
+        assert len(out["accepted"]["table"]) == 2 and len(at_line(out["table"])) == 1
+    else:
+        assert sources == [] and len(at_line(out["table"])) == 0 and len(out["uncertain_table"]) == 0
+    path = tmp_path / "x_seg3d_candidates.fits"
+    verify.write_candidates(path, out)
+    with fits.open(path) as hdul:
+        assert hdul[1].header["S3STRICT"]
+
+
+def test_the_strict_list_needs_the_verification(tmp_path, monkeypatch):
+    cube = write_field(tmp_path)
+    cube_with_line(monkeypatch, cube)
+    with pytest.raises(ValueError, match="verif"):
+        run(tmp_path, cube, strict_outside=np.zeros((NY, NX), bool))

@@ -947,6 +947,23 @@ is compared with that of one channel alone, on the continuum-removed cube with t
 is dropped when the one channel wins. There is no number to tune: a line of the sky or of a source cannot be narrower
 than the line spread function.
 
+**Strict accepted list** (`seg3d_strict`, off by default; turns `seg3d_verify` on and needs `seg2d`). A filter on the
+verified run, written to `{headname}_seg3d_accepted.fits` (one row per line). Every number was fixed before the first
+run. A line passes when
+
+* two or more single exposures show it at S/N 3 on their own fibres, not the same fibre in all;
+* the fluxes of the exposures agree (chi square, p >= 0.01) and every exposure that covers the place sees it (S/N 2);
+* its narrow-band image has at least one beam (fibre and seeing) of connected spaxels at 2 sigma;
+* the line spread function, or a broader line, fits as well as any width (delta chi square <= 4);
+* it lies outside the seg2d sources, the arm ends, sky lines, the LR arm overlap and the fixed instrument wavelengths;
+* its source fit over all exposures has S/N 5.
+
+A source is accepted with two such lines at one place, more than max(5 A, template width) apart, whose images peak
+within one fibre radius, and a combined S/N above that of any sign-flipped pair passing the same (never below 8.5). No
+redshift, line list or catalogue enters. With the setting on, places with a single line are also left out of the
+candidate and uncertain lists (`S3STRICT` in the header); the sign-flipped table stays whole. A field with one exposure
+per arm accepts nothing.
+
 With `seg3d_verify_single_line` (off by default) a place with one line, at either resolution, is `confirmed` only if
 the second best exposure shows it by itself and it is not on a sky line.
 

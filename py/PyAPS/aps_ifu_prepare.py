@@ -2088,6 +2088,7 @@ def ifu_worker_prepare(
     seg3d_psf_template=False,
     seg3d_exclude_cap=0.0,
     seg3d_outside_seg2d=False,
+    seg3d_strict=False,
     # off: the ExGal and Gal stages take the ellipses of the patch table; on: the spaxels of every patch are also
     # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
     patch_map=False,
@@ -2356,6 +2357,11 @@ def ifu_worker_prepare(
         print("INFO: Running 3D matched-filter segmentation (seg3d)...")
         try:
             star_labels = {} if field_rules is None else dict(star_field=field_rules)
+            if seg3d_strict and not seg3d_verify:
+                print("INFO: seg3d_strict verifies the candidates on the single exposures (seg3d_verify)")
+                seg3d_verify = True
+            seg2d_sources = (_seg2d_exclusion(infiles, ifu_seg2d_out if seg2d else None, patch_file, seg3d_exclude_cap)
+                             if seg3d_outside_seg2d or seg3d_strict else None)
             seg3d_out = aps_ifu_seg3d.run_seg3d(
                 infiles, headname, outpath,
                 lmin=seg3d_lmin,
@@ -2379,8 +2385,8 @@ def ifu_worker_prepare(
                 static_mask=seg3d_static_mask,
                 lsf_test=seg3d_lsf_test,
                 psf_template=seg3d_psf_template,
-                exclude=(_seg2d_exclusion(infiles, ifu_seg2d_out if seg2d else None, patch_file, seg3d_exclude_cap)
-                         if seg3d_outside_seg2d else None),
+                exclude=seg2d_sources if seg3d_outside_seg2d else None,
+                strict_outside=seg2d_sources if seg3d_strict else None,
                 verify=(aps_ifu_seg3d_verify.VerifyConfig(alpha=seg3d_verify_alpha, local_zones=seg3d_verify_local_zones,
                                                          pool=seg3d_verify_pool,
                                                          single_line=seg3d_verify_single_line) if seg3d_verify else None),
@@ -2392,6 +2398,11 @@ def ifu_worker_prepare(
                 uncertain_fname = Path(outpath) / f"{headname}_seg3d_uncertain.fits"
                 aps_ifu_seg3d_verify.write_uncertain(uncertain_fname, seg3d_out["uncertain_table"],
                                                      seg3d_out["uncertain_stamps"], {"S3ALPHA": seg3d_verify_alpha})
+                if seg3d_strict:
+                    accepted_fname = Path(outpath) / f"{headname}_seg3d_accepted.fits"
+                    seg3d_out["accepted"]["table"].write(str(accepted_fname), overwrite=True)
+                    print(f"INFO: seg3d strict list written to {accepted_fname} "
+                          f"({len(seg3d_out['accepted']['sources'])} source(s))")
             else:
                 seg3d_out["table"].write(str(candidates_fname), overwrite=True)
             print(f"INFO: seg3d candidate table written to {candidates_fname} "
@@ -2768,6 +2779,9 @@ def ifu_runner(options=None):
                 help="seg3d spatial template: a point source at the header seeing seen through a fibre")),
             (("--seg3d_exclude_cap",), dict(type=float, default=0.0,
                 help="seg3d_outside_seg2d: a compact patch excludes nothing beyond this many PSF widths; 0: no limit")),
+            (("--seg3d_strict",), dict(type=str2bool, default=False,
+                help="also write a short accepted list: two lines seen in single exposures, above the flipped copy "
+                     "(turns on seg3d_verify, needs --seg2d True); places with one line leave the seg3d lists")),
             (("--seg3d_outside_seg2d",), dict(type=str2bool, default=False,
                 help="search only away from the seg2d sources (needs --seg2d True)")),
             (("--patch_map",), dict(type=str2bool, default=False)),
@@ -2908,6 +2922,7 @@ def ifu_runner(options=None):
         seg3d_psf_template=args.seg3d_psf_template,
         seg3d_exclude_cap=args.seg3d_exclude_cap,
         seg3d_outside_seg2d=args.seg3d_outside_seg2d,
+        seg3d_strict=args.seg3d_strict,
         patch_map=args.patch_map,
         seg2d_region=args.seg2d_region,
         seg2d_margin=args.seg2d_margin,
