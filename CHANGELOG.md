@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg3d: a source template from seeing and fibre size, off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+- `seg3d_psf_template` (`--seg3d_psf_template`): the search's spatial template is a point source at each exposure's
+  header seeing seen through a fibre, on the search bins.
+
 ### Added (IFU seg3d: test against the line spread function, off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 - `seg3d_lsf_test` (`--seg3d_lsf_test`): a detection whose peak one channel fits better than the calibration line spread
   function of its spaxel is dropped, for both signs and the purity lists.

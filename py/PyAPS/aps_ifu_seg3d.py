@@ -94,7 +94,7 @@ from scipy import ndimage
 
 from PyAPS.aps_utils import APSOB, a2v, aperture_sky_region, ifu_cube
 from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
-from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_positions
+from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_collapse, aps_ifu_positions
 from PyAPS import aps_ifu_seg3d_verify
 
 FWHM_SIGMA = 2.3548200450309493  # 2*sqrt(2*ln2)
@@ -657,8 +657,55 @@ def _gauss_kernel_1d(sigma_pix: float, truncate: float = 4.0) -> np.ndarray:
     return np.exp(-0.5 * (x / sigma_pix) ** 2)
 
 
+SEEING_RANGE_ARCSEC = (0.3, 4.0)       # header seeing outside this is not used
+SEEING_FALLBACK_ARCSEC = 1.0
+MOFFAT_BETA = 3.0
+KERNEL_FLOOR = 0.01                    # the source template is cut where it falls below this share of its peak
+
+
+def exposure_seeing(cube_files: list[str]) -> list[float]:
+    """SEEINGE of every single exposure behind the cubes; SEEING_FALLBACK_ARCSEC where it is missing or implausible."""
+    values = []
+    for cube_file in cube_files:
+        for path in resolve_single_exposure_files(cube_file) or []:
+            value = float(fits.getheader(path, 0).get("SEEINGE", np.nan))
+            ok = SEEING_RANGE_ARCSEC[0] <= value <= SEEING_RANGE_ARCSEC[1]
+            values.append(value if ok else SEEING_FALLBACK_ARCSEC)
+    return values or [SEEING_FALLBACK_ARCSEC]
+
+
+def point_source_kernel(seeing: list[float], fibre_radius_arcsec: float, pixscale_arcsec: float,
+                        bin_factor: int) -> np.ndarray:
+    """What a point source looks like on the binned grid of the search (odd square, peak 1, centred on a bin): the
+    seeing of each exposure (Moffat) over the face of a fibre, averaged over the exposures, sampled at the cube's
+    spaxels and averaged over each bin."""
+    cell = fibre_radius_arcsec / 26
+    g = np.arange(-26, 27) * cell
+    gx, gy = np.meshgrid(g, g)
+    face = np.hypot(gx, gy) <= fibre_radius_arcsec * 1.0000001
+    radii = np.arange(0.0, 4 * max(seeing) + 3 * fibre_radius_arcsec + 0.05, 0.1)
+    profile = np.zeros_like(radii)
+    for fwhm in seeing:
+        alpha = fwhm / (2 * np.sqrt(2 ** (1 / MOFFAT_BETA) - 1))
+        one = np.array([((1 + ((gx[face] - r) ** 2 + gy[face] ** 2) / alpha ** 2) ** -MOFFAT_BETA).sum() for r in radii])
+        profile += one / one[0]
+    profile /= len(seeing)
+    bins = max(bin_factor, 1)
+    half = int(np.ceil(radii[-1] / (bins * pixscale_arcsec)))
+    sub = (np.arange(bins) - (bins - 1) / 2) * pixscale_arcsec
+    centres = np.arange(-half, half + 1) * bins * pixscale_arcsec
+    axis = (centres[:, None] + sub[None, :]).ravel()
+    values = np.interp(np.hypot(*np.meshgrid(axis, axis)), radii, profile, right=0.0)
+    kernel = values.reshape(len(centres), bins, len(centres), bins).mean(axis=(1, 3))
+    kernel[kernel < KERNEL_FLOOR * kernel.max()] = 0.0
+    used = np.flatnonzero(kernel[half])
+    cut = half - used[0] if used.size else 0
+    return kernel[half - cut:half + cut + 1, half - cut:half + cut + 1] / kernel.max()
+
+
 def matched_filter_snr(residual: np.ndarray, ivar: np.ndarray, spatial_sigma_pix: float,
-                        spectral_sigma_pix: float, min_coverage_frac: float = 0.5) -> np.ndarray:
+                        spectral_sigma_pix: float, min_coverage_frac: float = 0.5,
+                        spatial_kernel: np.ndarray | None = None) -> np.ndarray:
     """Exact matched-filter SNR cube for a separable Gaussian(spatial) x
     Gaussian(spectral) template, ivar-weighted:
 
@@ -670,6 +717,7 @@ def matched_filter_snr(residual: np.ndarray, ivar: np.ndarray, spatial_sigma_pix
 
     A position is searched when at least min_coverage_frac of the template (weighted as in the sum above) has
     data; elsewhere the value is 0. This covers the edge of the field, fibre gaps and masked wavelengths.
+    ``spatial_kernel`` (2D, symmetric): the spatial template in place of the Gaussian of spatial_sigma_pix.
     """
     k_spec = _gauss_kernel_1d(spectral_sigma_pix)
     k_spat = _gauss_kernel_1d(spatial_sigma_pix)
@@ -680,13 +728,23 @@ def matched_filter_snr(residual: np.ndarray, ivar: np.ndarray, spatial_sigma_pix
     def conv1(arr, k, axis):
         return ndimage.convolve1d(arr, k, axis=axis, mode="constant", cval=0.0)
 
-    N = conv1(conv1(conv1(wd, k_spec, 0), k_spat, 1), k_spat, 2)
-    D = conv1(conv1(conv1(w, k_spec2, 0), k_spat2, 1), k_spat2, 2)
+    if spatial_kernel is None:
+        def spatial(arr, power):
+            k = k_spat if power == 1 else k_spat2
+            return conv1(conv1(arr, k, 1), k, 2)
+        area = k_spat2.sum() ** 2
+    else:
+        def spatial(arr, power):
+            return ndimage.convolve(arr, (spatial_kernel ** power)[None].astype(arr.dtype), mode="constant", cval=0.0)
+        area = (spatial_kernel ** 2).sum()
+
+    N = spatial(conv1(wd, k_spec, 0), 1)
+    D = spatial(conv1(w, k_spec2, 0), 2)
     D = np.clip(D, 0, None)
 
     valid = (ivar > 0).astype(N.dtype)
-    coverage = conv1(conv1(conv1(valid, k_spec2, 0), k_spat2, 1), k_spat2, 2)
-    coverage /= k_spec2.sum() * k_spat2.sum() ** 2
+    coverage = spatial(conv1(valid, k_spec2, 0), 2)
+    coverage /= k_spec2.sum() * area
     well_covered = (D > 0) & (coverage >= min_coverage_frac - 1e-6)
 
     snr = np.zeros_like(N)
@@ -2391,6 +2449,7 @@ def run_seg3d(
     static_mask: bool = False,
     exclude: np.ndarray | None = None,
     lsf_test: bool = False,
+    psf_template: bool = False,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -2417,6 +2476,8 @@ def run_seg3d(
       searched     : boolean image on the cube grid, True where a line could be found
 
     ``static_mask``: the wavelengths of static_exclusions are left out of the search and of every control.
+    ``psf_template``: the spatial template is a point source at the header seeing of the exposures seen through a
+    fibre (point_source_kernel) in place of the Gaussian of spatial_fwhm_arcsec.
     ``lsf_test``: candidates, sign-flipped detections and purity lists whose peak is narrower than the calibration
     line spread function (one channel fits better, spike_veto) are dropped; needs ``caldir``.
     ``exclude``: boolean image on the cube grid (the seg2d sources), True = not searched; whole spatial bins that
@@ -2511,6 +2572,15 @@ def run_seg3d(
         arm_widths.append([])
         loudest.append(0.0)
 
+    kernel = None
+    if psf_template:
+        mifu = aps_cube_corrections.ifu_mode(fits.getheader(arms[0][0], 0)) == "MIFU"
+        seeing = exposure_seeing([f for f, _, _ in arms])
+        fibre = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC["MIFU" if mifu else "LIFU"]
+        kernel = point_source_kernel(seeing, fibre / 2, pixscale_arcsec, spatial_bin)
+        print(f"  point source template: seeing {np.median(seeing):.2f}\" through a {fibre}\" fibre, "
+              f"{kernel.shape[0]}x{kernel.shape[0]} bins, {int((kernel > 0.5).sum())} above half of the peak")
+
     for arm in range(len(loaded)):
         cube, good_wave = loaded[arm]
         loaded[arm] = None
@@ -2550,7 +2620,8 @@ def run_seg3d(
         print("  running matched-filter width bank: FWHM " + ", ".join(f"{w:.1f}" for w in widths) + " channels")
         vetoes = dict(resolvedness_min_frac=resolvedness_min_frac, max_npix=max_npix,
                       coincidence_min_count=coincidence_min_count, min_npix=min_npix)
-        snr_pos = [matched_filter_snr(residual, ivar_use, spatial_sigma_pix, s) for s in spectral_sigmas_pix]
+        snr_pos = [matched_filter_snr(residual, ivar_use, spatial_sigma_pix, s, spatial_kernel=kernel)
+                   for s in spectral_sigmas_pix]
         searched = np.any([np.any(snr != 0, axis=0) for snr in snr_pos], axis=0)
         if not searched.any() and left_out is not None:
             nothing_left(arm, cube)

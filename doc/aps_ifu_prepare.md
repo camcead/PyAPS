@@ -934,6 +934,10 @@ and the ranges (`XWnnnn`) in the header of the candidate table. `seg3d_outside_s
 from the sources seg2d found (`aps_ifu_exclusion`); the mask of bright sources of seg3d is then not used. A field
 that those sources fill is not searched, and `SRCHAREA` is 0.
 
+**Source template** (`seg3d_psf_template`, off by default). The spatial template of the search is a point source at the
+header seeing (`SEEINGE`) of each single exposure seen through a fibre, sampled at the cube's spaxels and averaged over
+each search bin, in place of a Gaussian of 2 arcsec. The resampling weights of the cube itself are not modelled.
+
 **Peaks narrower than a line can be** (`seg3d_lsf_test`, off by default, needs `caldir`). At each detection, sign-flipped
 detection and member of the purity lists, the matched-filter S/N of the calibration line spread function of that spaxel
 is compared with that of one channel alone, on the continuum-removed cube with the same spatial weights; the detection

@@ -396,3 +396,27 @@ def test_the_width_is_that_of_the_spaxel_at_the_centre_of_the_bin():
     assert at(seg3d.Candidate(1, 1, 2, 5001.0, 9.0, 9)) == 2.5 and asked == [(6, 9, 5001.0)]
     assert seg3d.lsf_of(seg3d.Cube(None, None, None, np.array([5000.0]), None, None), 4)(
         seg3d.Candidate(0, 0, 0, 5000.0, 9.0, 9)) is None
+
+
+def test_the_point_source_template_grows_with_the_seeing_and_holds_the_fibre():
+    narrow = seg3d.point_source_kernel([0.8], 1.3, 0.5, 4)
+    wide = seg3d.point_source_kernel([2.5], 1.3, 0.5, 4)
+    for kernel in (narrow, wide):
+        centre = kernel.shape[0] // 2
+        assert kernel.shape[0] % 2 == 1 and kernel[centre, centre] == 1.0
+        np.testing.assert_allclose(kernel, kernel[::-1, ::-1])
+        np.testing.assert_allclose(kernel, kernel.T)
+    assert wide.sum() > narrow.sum() > 1.0
+    fine = seg3d.point_source_kernel([0.01], 1.3, 0.1, 1)           # no seeing: the face of the fibre
+    half = fine.shape[0] // 2
+    width = (fine[half] > 0.5).sum() * 0.1
+    assert width == pytest.approx(2.6, abs=0.2)
+
+
+def test_a_two_dimensional_template_gives_what_the_separable_one_gives():
+    rng = np.random.default_rng(1)
+    data, ivar = rng.normal(0, 1, (12, 15, 15)), np.ones((12, 15, 15))
+    k = seg3d._gauss_kernel_1d(1.2)
+    a = seg3d.matched_filter_snr(data, ivar, 1.2, 1.0)
+    b = seg3d.matched_filter_snr(data, ivar, 1.2, 1.0, spatial_kernel=np.outer(k, k))
+    np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-9)

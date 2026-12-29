@@ -1518,6 +1518,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg3d_static_mask = get_ifu_param(conf_json, conf, 'seg3d_static_mask', 'False')
     seg3d_outside_seg2d = get_ifu_param(conf_json, conf, 'seg3d_outside_seg2d', 'False')
     seg3d_lsf_test = get_ifu_param(conf_json, conf, 'seg3d_lsf_test', 'False')
+    seg3d_psf_template = get_ifu_param(conf_json, conf, 'seg3d_psf_template', 'False')
     # off: ExGal and Gal take the ellipses of the patch table; on: the spaxels of each patch from a patch map
     patch_map = get_ifu_param(conf_json, conf, 'patch_map', 'False')
     # ellipse: patches are enlarged ellipses; segment: the detected areas, carried by the patch map
@@ -1605,6 +1606,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_static_mask ' + seg3d_static_mask
         + ' --seg3d_outside_seg2d ' + seg3d_outside_seg2d
         + ' --seg3d_lsf_test ' + seg3d_lsf_test
+        + ' --seg3d_psf_template ' + seg3d_psf_template
         + ' --patch_map '          + patch_map
         + ' --seg2d_region '       + seg2d_region
         + ' --seg2d_margin '       + seg2d_margin
