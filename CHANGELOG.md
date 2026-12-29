@@ -6,13 +6,14 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
-### Changed (IFU: a LIFU observation without a complete dither is one patch, 2026-12-29)
+### Changed (IFU: LIFU fields with holes, 2026-12-29)
 
-- Segmentation and the line search run only when every stack cube is a complete dithered observation: at least 3
-  exposures at 3 or more positions, no single exposure of the same observation left out of the stack, and no gaps
-  between the fibres in the collapsed image (footprint fill 0.9 or more). Otherwise the field is one patch over the
-  whole cube and seg3d is not run; the log gives the reason. The number of exposures the observation was planned to
-  have is not in the file headers, so a pattern of more than 3 that lost its last exposure can pass.
+- The share of the field never observed (gaps between fibres inside the outline, from the collapsed image of each stack
+  cube) decides. Up to 10%: seg2d and seg3d run as before, and a seg3d candidate within one beam (fibre and seeing) of a
+  gap inside the field, more than 3 arcsec from its edge, is dropped. Above 10% (missing dither steps): seg3d is not run,
+  seg2d works on the APS white image with the gaps interpolated (`APSINTRP` in its header; a picture for finding
+  extended light, not for flux), in `sep` mode and without splitting any detection. Sources that fell into a gap are
+  missed. This replaces the one-patch rule of the same day.
 
 ### Changed (IFU: an mIFU bundle is one patch, 2026-12-28)
 
