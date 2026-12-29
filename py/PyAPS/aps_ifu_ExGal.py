@@ -1049,7 +1049,15 @@ def ifu_ExGal_prepare(
     # ==================================================================
     # LSF interpolators
     # ==================================================================
-    LSF_Data = apply_redshift_to_fwhm_corrected(targs_lsf, z_input[0])
+    # The spectra and templates are fitted in the rest frame, the calibration curves are FWHM against observed
+    # wavelength: every curve handed on is F(lambda_rest (1 + z)) / (1 + z). LSF_REST_FRAME = 0 gives the former
+    # behaviour (curves per bin not divided by 1 + z; all curves read at the rest wavelength).
+    rest_frame = bool(configs.get("LSF_REST_FRAME", 1))
+    LSF_Data = apply_redshift_to_fwhm_corrected(targs_lsf, z_input[0], rest_wavelengths=rest_frame)
+    if rest_frame:
+        aps_id_to_fwhm_func = {
+            aid: None if func is None else apply_redshift_to_fwhm_corrected(func, z_input[0], rest_wavelengths=True)
+            for aid, func in aps_id_to_fwhm_func.items()}
     LSF_raw  = np.genfromtxt(
         os.path.join(IFU_config_dir, "LSF-Config_" + configs["SSP_LIB"]),
         comments="#")

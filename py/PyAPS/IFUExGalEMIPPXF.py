@@ -503,7 +503,7 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
                     emi_start_simple = emi_start_simple[:emission_setup.get('emi_moments', 2)]
 
                 # Get bounds and bias
-                emi_bounds = get_emi_bounds(emi_start_simple, stellar_present=True)
+                emi_bounds = get_emi_bounds(emi_start_simple, stellar_present=True, sigma_min=emission_setup.get('sigma_min'))
                 # Add validation
                 if emi_bounds and len(emi_bounds) >= 2:
                     # Validate velocity bounds
@@ -604,7 +604,7 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
                         [max(30, stellar_start[1] * 0.7), stellar_start[1] * 1.5]  # Sigma bounds
                     ] + [[-0.2, 0.2]] * (len(stellar_start) - 2)
 
-                    emi_bounds = get_emi_bounds(emi_start_component, stellar_present=True)
+                    emi_bounds = get_emi_bounds(emi_start_component, stellar_present=True, sigma_min=emission_setup.get('sigma_min'))
 
                     # Validate emi bounds
                     if emi_bounds and len(emi_bounds) >= 2:
@@ -632,7 +632,7 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
                         [max(30, stellar_start[1] * 0.7), stellar_start[1] * 1.5]
                     ] + [[-0.2, 0.2]] * (len(stellar_start) - 2)
 
-                    emi_bounds = get_emi_bounds(emi_start_component, stellar_present=True)
+                    emi_bounds = get_emi_bounds(emi_start_component, stellar_present=True, sigma_min=emission_setup.get('sigma_min'))
                     multi_bounds = [stellar_bounds, emi_bounds]
 
                 bias_val = get_bias_value(log_bin_data, goodpixels, stellar_present=True)
@@ -679,7 +679,7 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
                 emi_start_simple = emi_start_simple[:emission_setup.get('emi_moments', 2)]
 
             # Get bounds and bias for emi-only fit
-            emi_bounds = get_emi_bounds(emi_start_simple, stellar_present=False)
+            emi_bounds = get_emi_bounds(emi_start_simple, stellar_present=False, sigma_min=emission_setup.get('sigma_min'))
 
             # Validate emi-only bounds
             if emi_bounds and len(emi_bounds) >= 2:
@@ -858,12 +858,12 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
                         # Multi-component case: need list of start vectors
                         mc_emi_start_multi = [emi_start_simple.copy() for _ in range(n_emi_components)]
                         mc_emi_moments_multi = [emission_setup.get('emi_moments', 2)] * n_emi_components
-                        mc_multi_bounds = [get_emi_bounds(emi_start_simple, stellar_present=(stellar_bestfit is not None)).copy() for _ in range(n_emi_components)]
+                        mc_multi_bounds = [get_emi_bounds(emi_start_simple, stellar_present=(stellar_bestfit is not None), sigma_min=emission_setup.get('sigma_min')).copy() for _ in range(n_emi_components)]
                     else:
                         # Single component case: can use simple arrays
                         mc_emi_start_multi = emi_start_simple.copy()
                         mc_emi_moments_multi = emission_setup.get('emi_moments', 2)
-                        mc_multi_bounds = get_emi_bounds(emi_start_simple, stellar_present=(stellar_bestfit is not None))
+                        mc_multi_bounds = get_emi_bounds(emi_start_simple, stellar_present=(stellar_bestfit is not None), sigma_min=emission_setup.get('sigma_min'))
 
                     mc = ppxf(emi_template_unbroadened, noisy_bestfit, log_bin_error, velscale,
                               start=mc_emi_start_multi, goodpixels=goodpixels, plot=False,
@@ -877,7 +877,7 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
                     mc = ppxf(emi_template_unbroadened, noisy_bestfit, log_bin_error, velscale,
                               start=emi_start_simple, goodpixels=goodpixels, plot=False,
                               quiet=True, moments=emission_setup.get('emi_moments', 2),
-                              bounds=get_emi_bounds(emi_start_simple, stellar_present=(stellar_bestfit is not None)),
+                              bounds=get_emi_bounds(emi_start_simple, stellar_present=(stellar_bestfit is not None), sigma_min=emission_setup.get('sigma_min')),
                               degree=-1, mdegree=-1, velscale_ratio=velscale_ratio, bias=0.0,
                               lam=lam_emi, lam_temp=lam_emi_template)
 
@@ -1094,8 +1094,14 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
         return _emi_fit_nan_result(nmoments, emission_setup, line_names, log_bin_data, goodpixels)
 
 
-def get_emi_bounds(emi_start_vals, stellar_present=False):
-    """Get proper bounds for emi kinematics to prevent extreme solutions"""
+def get_emi_bounds(emi_start_vals, stellar_present=False, sigma_min=None):
+    """Get proper bounds for emi kinematics to prevent extreme solutions.
+
+    sigma_min: lower limit of the line dispersion (km/s) when the line templates have the width of the data, so that
+    the fitted dispersion is that of the gas. None: the larger of 25 km/s and half (0.7 without a stellar fit) of the
+    start value, which is the stellar dispersion.
+    """
+    lowest = sigma_min
     bounds = []
 
     if len(emi_start_vals) >= 1:
@@ -1117,6 +1123,9 @@ def get_emi_bounds(emi_start_vals, stellar_present=False):
         else:
             sigma_min = max(25.0, sigma_start * 0.7)
             sigma_max = max(sigma_start * 2.0, 400.0)  # Changed min to max
+
+        if lowest is not None:
+            sigma_min = float(lowest)
 
         # CRITICAL: Ensure min < max
         if sigma_min >= sigma_max:
@@ -1841,8 +1850,23 @@ def apply_ppxf_emission_masking(logLam, velscale, emission_config,
 
 
 
+def scale_line_templates(factor, emi_template, emi_template_unbroadened, by_group=None, unbroadened_by_group=None,
+                         all_groups=True):
+    """
+    Multiply the emission-line templates by `factor`, in place, each array once. With resolution groups,
+    `emi_template` and `emi_template_unbroadened` are the arrays of the first group; the others must be scaled too,
+    or the line fluxes of bins in different groups differ by `factor`.
+    """
+    arrays = [emi_template, emi_template_unbroadened]
+    if all_groups:
+        arrays += list((by_group or {}).values()) + list((unbroadened_by_group or {}).values())
+    for array in {id(a): a for a in arrays}.values():
+        array *= factor
+
+
 def prepare_emission_template(logLam, line_names, line_wavelengths,
-                                    LSF_Template, LSF_Data, wl_offset=300.0, line_ties=None, debug=False):
+                                    LSF_Template, LSF_Data, wl_offset=300.0, line_ties=None, debug=False,
+                                    subtract_template_lsf=True):
     """
     FIXED VERSION: Prepare emission line template for pPXF fitting using wavelength-dependent LSF.
     This version correctly uses ppxf_util.gaussian function and returns both broadened and unbroadened templates.
@@ -1863,6 +1887,10 @@ def prepare_emission_template(logLam, line_names, line_wavelengths,
         Wavelength buffer in Å (default: 300.0, matching stellar template)
     line_ties : dict, optional
         Placeholder for future line tying functionality
+    subtract_template_lsf : bool, optional
+        True: lines of width sqrt(data^2 - template^2), as for the stellar templates. A Gaussian line has no width of
+        its own, so this leaves the template width (R 20000: 6.4 km/s) in the fitted line dispersion. False: lines
+        of the full data width.
     debug : bool, optional
         Enable detailed diagnostics (default: False)
 
@@ -2015,7 +2043,7 @@ def prepare_emission_template(logLam, line_names, line_wavelengths,
             temp_lsf_array = np.array([LSF_Template(lw) for lw in line_wavelengths_array])
 
             # Calculate FWHM difference (convolution needed) for broadened template
-            fwhm_diff_sq = data_lsf_array**2 - temp_lsf_array**2
+            fwhm_diff_sq = data_lsf_array**2 - (temp_lsf_array**2 if subtract_template_lsf else 0.0)
 
             # Handle cases where data LSF < template LSF
             problematic_mask = (fwhm_diff_sq <= 0) | ~np.isfinite(fwhm_diff_sq)
@@ -4750,6 +4778,12 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Data, LSF_Template, outdi
         'use_stellar_continuum': configs.get('USE_STELLAR_CONTINUUM', True),  # Use stellar results
         'fix_stellar_continuum': configs.get('FIX_STELLAR_CONTINUUM', False)  # Fix stellar, fit emi only
     }
+    # EMI_LSF_FULL (default): the line templates of every kind of fit have the width of the data, so SIGMA_<line> is the
+    # dispersion of the gas. 0: as before, lines of no width in the fits with a fixed or no stellar continuum (the
+    # default settings), so SIGMA_<line> holds the instrumental width too, with a lower limit of half the stellar SIGMA.
+    emi_lsf_full = bool(configs.get('EMI_LSF_FULL', 1))
+    if emi_lsf_full:
+        emission_setup['sigma_min'] = 1.0
 
 
     # Define wavelength range for emi kinematics analysis FIRST
@@ -4897,9 +4931,10 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Data, LSF_Template, outdi
             emi_tpl, emi_tpl_unbroad, logLam_emi_template = prepare_emission_template(
                 logLam_template, line_names, line_wavelengths,
                 LSF_Template, lsf_func,
-                wl_offset=0.0, line_ties=configs.get('line_ties', None), debug=debug)
+                wl_offset=0.0, line_ties=configs.get('line_ties', None), debug=debug,
+                subtract_template_lsf=not emi_lsf_full)
             emi_raw_by_bucket[bucket] = emi_tpl
-            emi_unbroad_raw_by_bucket[bucket] = emi_tpl_unbroad
+            emi_unbroad_raw_by_bucket[bucket] = emi_tpl.copy() if emi_lsf_full else emi_tpl_unbroad
 
             # Union, not per-bucket: a line judged "non-zero" in even one
             # bucket must stay a real output column for every bucket --
@@ -4939,7 +4974,10 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Data, LSF_Template, outdi
             logLam_template, line_names, line_wavelengths,
             LSF_Template, LSF_Data,  # ADD LSF_Data here
             wl_offset=0.0,  # ADD wl_offset matching stellar template
-            line_ties=configs.get('line_ties', None), debug=debug)
+            line_ties=configs.get('line_ties', None), debug=debug,
+            subtract_template_lsf=not emi_lsf_full)
+        if emi_lsf_full:
+            emi_template_unbroadened = emi_template.copy()
 
         # Find which template are actually non-zero
         non_zero_mask = np.max(np.abs(emi_template), axis=0) > 1e-10
@@ -5107,8 +5145,11 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Data, LSF_Template, outdi
         print(f"Scaling emi template by factor: {scaling_factor:.3e}")
 
     # Apply scaling
-    emi_template *= scaling_factor
-    emi_template_unbroadened *= scaling_factor
+    # (every resolution group, not only the reference one: each bin's flux is divided by the same factor.
+    # EMI_SCALE_ALL_GROUPS = 0 restores the former behaviour)
+    scale_line_templates(scaling_factor, emi_template, emi_template_unbroadened,
+                         emi_template_by_bucket, emi_template_unbroadened_by_bucket,
+                         all_groups=bool(int(configs.get('EMI_SCALE_ALL_GROUPS', 1))))
 
     # STORE the scaling factor for flux correction
     configs['EMI_TEMPLATE_SCALING'] = scaling_factor  # Add this line

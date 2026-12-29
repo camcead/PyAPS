@@ -10,6 +10,24 @@ All notable changes to PyAPS are documented here. The format follows
 
 - `requirements-lock-20261006.txt`: the versions of certifi and pillow with published critical flaws are raised.
 
+### Fixed (IFU_ExGal: line-spread function in the rest frame, 2026-12-29)
+
+- The resolution curves of the bins went into the rest-frame fits without the division by 1 + z, and were read at the
+  rest wavelength. Stellar and line dispersions of IFU_ExGal were too small, more so with redshift (none at z = 0), and
+  the line-strength broadening was wrong by the same factor. `LSF_REST_FRAME: 0` gives the former behaviour.
+- Emission-line templates of IFU_ExGal have the full width of the data in every kind of fit. With a fixed stellar
+  continuum (the default) the lines were fitted with templates of no width: `SIGMA_<line>` held the instrumental width
+  and could not go below the larger of 25 km/s and half the stellar dispersion. In the other fits the width of the
+  stellar library stayed in it. The lower limit is now 1 km/s. `SIGMA_<line>` is therefore the dispersion of the gas, no
+  longer the observed width. `EMI_LSF_FULL: 0` gives the former behaviour.
+- With several resolution groups, only the line templates of the first group were scaled, while the fluxes of all bins
+  were divided by the scale: line fluxes and amplitudes of bins in different groups differed by a constant factor.
+  `EMI_SCALE_ALL_GROUPS: 0` gives the former behaviour.
+- The fibres behind a spaxel are found from `FIBRERA`/`FIBREDEC`, the positions the cube was built from, not from the
+  requested `TARGRA`/`TARGDEC`. Where the two differ by arcseconds, spaxels got the curve of the wrong fibre or the
+  general one. `APS_LSF_FIBRE_POSITION=TARG` in the environment gives the former behaviour.
+- MOS is not changed.
+
 ### Changed (IFU: LIFU fields with holes, 2026-12-29)
 
 - The share of the field never observed (gaps between fibres inside the outline, from the collapsed image of each stack
