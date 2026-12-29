@@ -69,10 +69,13 @@ from __future__ import annotations
 
 import contextvars
 import os
+import re
 import sys
 import threading
 import time
 import uuid
+
+from PyAPS.aps_explorer_data import release_memory
 
 
 def _env_flag(name, default=False):
@@ -209,10 +212,11 @@ class SessionBundle:
     *it*.
     """
 
-    __slots__ = ("slots", "last_accessed", "_lock")
+    __slots__ = ("slots", "last_accessed", "key", "_lock")
 
     def __init__(self):
         self.slots = {}
+        self.key = None  # what end_session() takes; None for the default bundle
         self.last_accessed = time.time()
         self._lock = threading.Lock()
 
@@ -253,23 +257,60 @@ def current_bundle():
     return _current_bundle.get()
 
 
-def _sweep_locked(now):
-    stale = [sid for sid, b in _sessions.items() if now - b.last_accessed > SESSION_TTL_SECONDS]
-    for sid in stale:
-        del _sessions[sid]
+def _stale_after():
+    """Seconds without any request after which a session is gone. An open page asks for the log every few seconds (at least once a
+    minute in a background tab), and closes its own session after IDLE_TIMEOUT_MINUTES without activity; so a session that is
+    silent for a little longer than that belongs to a page that was closed."""
+    return min(SESSION_TTL_SECONDS, IDLE_TIMEOUT_MINUTES * 60 + 120)
 
 
-def end_session(sid):
-    """Immediately evict `sid`'s `SessionBundle`, freeing its (potentially
-    multi-GB — see the module docstring's own note on `AppState.targs`/
-    `.apsob`/`.fwhm_cache`) memory right away rather than waiting for the
-    next `SESSION_TTL_SECONDS` sweep. Called from aps_explorer.py's
-    idle-kill callback once a client-side inactivity timer decides a tab
-    has genuinely gone unused (see IDLE_TIMEOUT_MINUTES above) — a no-op,
-    not an error, if `sid` is already gone (already swept, or never
-    existed)."""
+def _drop_locked(sid):
+    """Forget the browser session `sid` with all its tabs."""
+    for key in [k for k in _sessions if k == sid or k.startswith(f"{sid}/")]:
+        del _sessions[key]
+
+
+def sweep(force=False):
+    """Forget the sessions of closed pages. Cheap when there is nothing to do; called with every request and by the health check,
+    so that memory comes back also when nobody uses the server any more."""
+    global _last_sweep
+    now = time.time()
     with _sessions_lock:
-        _sessions.pop(sid, None)
+        if not force and now - _last_sweep <= _SWEEP_INTERVAL_SECONDS:
+            return
+        _last_sweep = now
+        limit = _stale_after()
+        stale = [key for key, b in _sessions.items() if now - b.last_accessed > limit]
+        for key in stale:
+            _sessions.pop(key, None)
+        live = {key.partition("/")[0] for key in _sessions}
+        for user, sid in list(_sessions_by_user.items()):
+            if sid not in live:
+                del _sessions_by_user[user]
+    if stale:
+        _release_later()
+
+
+def _release_later():
+    """Hand the memory of a session that ended back to the system, a moment later and outside of any request."""
+    timer = threading.Timer(2.0, release_memory)
+    timer.daemon = True
+    timer.start()
+
+
+def end_session(key):
+    """Immediately evict one session (`key` as `bind_request` returned it: a browser session or one of its tabs) and free its
+    memory. Called when a page reports that it has not been used for IDLE_TIMEOUT_MINUTES. No error if it is already gone."""
+    with _sessions_lock:
+        known = _sessions.pop(key, None) is not None
+    if known:
+        _release_later()
+
+
+def bundles_of(sid):
+    """All bundles of one browser session: its own and those of its tabs."""
+    with _sessions_lock:
+        return [b for key, b in _sessions.items() if key == sid or key.startswith(f"{sid}/")]
 
 
 def claim_session_for_user(user, sid):
@@ -301,15 +342,26 @@ def claim_session_for_user(user, sid):
     with _sessions_lock:
         old_sid = _sessions_by_user.get(user)
         if old_sid and old_sid != sid:
-            _sessions.pop(old_sid, None)
+            _drop_locked(old_sid)
         _sessions_by_user[user] = sid
 
 
-def bind_request(cookie_sid):
+_TAB_ID = re.compile(r"[A-Za-z0-9-]{8,40}")
+MAX_TABS = 8  # per browser session; beyond that the one not used for longest is forgotten
+
+
+def bind_request(cookie_sid, tab=None):
     """Look up (or create) the `SessionBundle` for `cookie_sid` — the
     value of the `pyaps_sid` cookie on the incoming request, or `None`
     if it wasn't set (first visit, or cookies cleared) — and make it the
     current one for this thread until `unbind_request()` is called.
+
+    `tab` is the id the page has given to its browser tab. Every tab has
+    a bundle of its own, so two datasets can be open side by side; before,
+    the second one replaced the first one on the server while the first
+    tab went on showing it, and a click there gave the spectrum of the
+    same number in the *other* dataset. A tab id only has a meaning
+    together with the cookie of the browser that chose it.
 
     Gating on `MULTI_SESSION` is the caller's job (`aps_explorer.py`'s
     `before_request` hook), not this function's — this always does a
@@ -317,20 +369,28 @@ def bind_request(cookie_sid):
     own mode flag.
 
     Returns `(bundle, sid, token)`: `sid` is the id to send back as the
-    cookie (echoing `cookie_sid` if it matched a live session, otherwise
-    a freshly minted one); `token` is what `unbind_request()` needs.
+    cookie — `cookie_sid` if that is a live session, otherwise a new one:
+    an id this server has not issued is never accepted. `token` is what
+    `unbind_request()` needs.
     """
-    global _last_sweep
+    sweep()
     now = time.time()
     with _sessions_lock:
-        if now - _last_sweep > _SWEEP_INTERVAL_SECONDS:
-            _sweep_locked(now)
-            _last_sweep = now
-        sid = cookie_sid if cookie_sid in _sessions else (cookie_sid or uuid.uuid4().hex)
-        if sid not in _sessions:
-            _sessions[sid] = SessionBundle()
-        bundle = _sessions[sid]
+        sid = cookie_sid if cookie_sid and "/" not in cookie_sid and cookie_sid in _sessions else uuid.uuid4().hex
+        bundle = _sessions.setdefault(sid, SessionBundle())
         bundle.last_accessed = now
+        if tab and _TAB_ID.fullmatch(tab):
+            key = f"{sid}/{tab}"
+            if key not in _sessions:
+                tabs = sorted((b.last_accessed, k) for k, b in _sessions.items() if k.startswith(f"{sid}/"))
+                for _, old in tabs[:max(0, len(tabs) - MAX_TABS + 1)]:
+                    del _sessions[old]
+                _sessions[key] = SessionBundle()
+            bundle = _sessions[key]
+            bundle.last_accessed = now
+            bundle.key = key
+        else:
+            bundle.key = sid
     token = _current_bundle.set(bundle)
     return bundle, sid, token
 

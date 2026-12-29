@@ -17,6 +17,8 @@ be only by selecting from the xy coordinate as it is now."
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import plotly.graph_objects as go
 
@@ -214,7 +216,166 @@ def _auto_square_radius_deg(ra, dec, cos_dec, fallback=None):
     return span / 60.0
 
 
-def flux_cube_figure(ra, dec, wave, flux_matrix, items, *, fibre_radius_deg=None,
+@dataclass
+class CubeBins:
+    """What the 3D view draws: one row of `binned` (flux summed per wavelength bin) for every column of the cube."""
+    ra: np.ndarray
+    dec: np.ndarray
+    items: np.ndarray        # the ID a click on the column selects
+    binned: np.ndarray
+    wave_edges: np.ndarray
+    n_all: int               # fibres or spaxels in the data
+    block: int = 1           # spaxels per side that are averaged into one column
+    half_side: float | None = None  # degrees, for averaged spaxels
+    member_items: np.ndarray | None = None  # every ID of the data and the column it went into
+    member_column: np.ndarray | None = None
+
+    @property
+    def bin_centres(self):
+        return (self.wave_edges[:-1] + self.wave_edges[1:]) / 2.0
+
+    def column_of(self, item):
+        """The column in which `item` is, or None."""
+        ids = self.items if self.member_items is None else self.member_items
+        found = np.flatnonzero(ids == item)
+        if not found.size:
+            return None
+        return int(found[0]) if self.member_column is None else int(self.member_column[found[0]])
+
+
+def reduce_cube(ra, dec, wave, flux_rows, items, *, shape="circle", n_wave_bins=DEFAULT_N_WAVE_BINS,
+                wave_bin_width_angstrom=None, wave_min=None, wave_max=None, max_items=MAX_ITEMS):
+    """Sum the flux of every item in wavelength bins and bring the number of columns below `max_items`. Returns `CubeBins`, or None
+    if there is nothing to show. The parameters are those of `flux_cube_figure`; `flux_rows` is the flux matrix, a `FluxRows`
+    or a function that returns the rows of the given indices, so that the whole matrix (3 GB for a stacked cube) never has to exist.
+
+    Too many fibres (`shape="circle"`) are thinned evenly. Too many spaxels are averaged in blocks of 2x2, 3x3, ...: the blocks
+    cover the field without gaps and every spaxel counts, whereas thinning leaves out most of them and with them any source smaller
+    than the gaps. A click on a block selects its brightest spaxel."""
+    ra, dec = np.asarray(ra, dtype=np.float64), np.asarray(dec, dtype=np.float64)
+    wave = np.asarray(wave, dtype=np.float64)
+    # IDs straight from a FITS table are big-endian, which Plotly's JSON writer refuses
+    items = np.asarray(items).astype(np.int64)
+    rows = flux_rows if callable(flux_rows) else (flux_rows if hasattr(flux_rows, "shape") else np.asarray(flux_rows)).__getitem__
+
+    use = np.flatnonzero(np.isfinite(ra) & np.isfinite(dec))
+    n_all = len(use)
+    # A range is a selection of samples before the binning, not a crop of the display: a narrow one is binned finely.
+    samples = np.ones(len(wave), dtype=bool)
+    if wave_min is not None or wave_max is not None:
+        lo, hi = sorted((wave_min if wave_min is not None else -np.inf, wave_max if wave_max is not None else np.inf))
+        samples = (wave >= lo) & (wave <= hi)
+        wave = wave[samples]
+    if not n_all or not len(wave):
+        return None
+
+    n_wave = len(wave)
+    if wave_bin_width_angstrom is not None and wave_bin_width_angstrom > 0 and n_wave >= 2:
+        n_wave_bins = max(1, min(MAX_WAVE_BINS, round(float(wave[-1] - wave[0]) / wave_bin_width_angstrom)))
+    # Bins of an equal number of samples; WEAVE's sampling is close enough to linear for these to be of nearly equal width too.
+    edges = np.unique(np.linspace(0, n_wave, max(1, min(n_wave_bins, n_wave)) + 1).round().astype(int))
+    wave_edges = wave[np.minimum(edges, n_wave - 1)].copy()
+    if n_wave >= 2:
+        wave_edges[-1] = wave[-1] + (wave[-1] - wave[-2])  # the end of the last sample, not its position
+
+    block, half_side, column, columns = 1, None, None, None
+    if n_all > max_items:
+        if shape == "square":
+            cos_dec = np.cos(np.radians(dec[use].mean())) or 1.0
+            half = _auto_square_radius_deg(ra[use], dec[use], cos_dec)
+            block = int(np.ceil(np.sqrt(n_all / max_items)))
+            side = 2 * half * block
+            x0, y0 = ra[use].min() - half / cos_dec, dec[use].min() - half
+            ix = np.floor((ra[use] - x0) * cos_dec / side + 1e-6).astype(np.int64)
+            iy = np.floor((dec[use] - y0) / side + 1e-6).astype(np.int64)
+            columns, column = np.unique(ix * (iy.max() + 1) + iy, return_inverse=True)
+            cx, cy = np.divmod(columns, iy.max() + 1)
+            half_side = side / 2
+        else:
+            use = use[np.linspace(0, n_all - 1, max_items).round().astype(int)]
+
+    def summed(k):
+        flux = np.asarray(rows(k))
+        unknown = np.isnan(flux)
+        if unknown.any():
+            flux = np.where(unknown, 0, flux)
+        return np.add.reduceat(flux if samples.all() else flux[:, samples], edges[:-1], axis=1, dtype=np.float64)
+
+    # small steps: 128 spectra fit into the processor cache
+    spectrum_of = getattr(flux_rows, "spectrum_of", None)
+    if spectrum_of is None:
+        def binned_rows(k):
+            return np.concatenate([summed(k[i:i + 128]) for i in range(0, len(k), 128)])
+    else:
+        _, first, same = np.unique(np.asarray(spectrum_of)[use], return_index=True, return_inverse=True)
+        distinct = np.concatenate([summed(use[first[i:i + 128]]) for i in range(0, len(first), 128)])
+        row_of = np.full(len(ra), -1)
+        row_of[use] = same
+
+        def binned_rows(k):
+            return distinct[row_of[k]]
+
+    if column is None:
+        return CubeBins(ra[use], dec[use], items[use], binned_rows(use), wave_edges, n_all)
+
+    total = np.zeros((len(columns), len(edges) - 1))
+    brightest, best = np.zeros(len(columns), dtype=np.int64), np.full(len(columns), -np.inf)
+    for k in range(0, len(use), 512):
+        part, where = binned_rows(use[k:k + 512]), column[k:k + 512]
+        np.add.at(total, where, part)
+        for j, (c, light) in enumerate(zip(where.tolist(), np.nan_to_num(part.sum(axis=1), nan=-np.inf).tolist())):
+            if light > best[c]:
+                best[c], brightest[c] = light, use[k + j]
+    total /= np.bincount(column)[:, None]
+    return CubeBins(x0 + (cx + 0.5) * side / cos_dec, y0 + (cy + 0.5) * side, items[brightest], total, wave_edges, n_all,
+                    block, half_side, items[use], column)
+
+
+def selected_marker(cube, selected_item, outline):
+    """The coordinates of the markers around the column of the selected item, one outline per wavelength bin. `outline` holds the
+    offsets (dra, ddec) of the corners or ring points. Empty lists if nothing is selected."""
+    column = cube.column_of(selected_item) if selected_item is not None else None
+    if column is None:
+        return dict(x=[], y=[], z=[])
+    z = cube.bin_centres
+    return dict(x=np.tile(cube.ra[column] + outline[0], len(z)), y=np.tile(cube.dec[column] + outline[1], len(z)),
+                z=np.repeat(z, len(outline[0])))
+
+
+def cube_outline(cube, shape, fibre_radius_deg=None):
+    """(half side or radius in degrees, corner offsets in RA, in Dec) of one column."""
+    cos_dec = np.cos(np.radians(float(cube.dec.mean()))) or 1.0
+    r = cube.half_side or _auto_square_radius_deg(cube.ra, cube.dec, cos_dec, fallback=fibre_radius_deg)
+    if shape == "square":
+        return r, np.array([-1.0, 1.0, 1.0, -1.0]) * r / cos_dec, np.array([-1.0, -1.0, 1.0, 1.0]) * r
+    theta = np.linspace(0, 2 * np.pi, _RING_POINTS, endpoint=False)
+    return r, r * np.cos(theta) / cos_dec, r * np.sin(theta)
+
+
+def _solid(dx, dy, shape, depth_mode):
+    """The mesh of one cell of the cube: offsets of its vertices, whether each belongs to the upper face, and the triangles (vertex
+    numbers). `dx`, `dy` is the outline of a column. "slice": a flat plate or disc at the centre of the wavelength bin; "cube": a
+    box or cylinder from one edge of the bin to the other."""
+    n = len(dx)
+    k = np.arange(n)
+    following = (k + 1) % n
+    if shape == "square":
+        if depth_mode == "cube":
+            tri = ([0, 0, 4, 4, 0, 0, 1, 1, 2, 2, 3, 3], [2, 3, 5, 6, 1, 5, 2, 6, 3, 7, 0, 4], [1, 2, 6, 7, 5, 4, 6, 5, 7, 6, 4, 7])
+            return np.tile(dx, 2), np.tile(dy, 2), np.repeat([False, True], n), np.array(tri).T
+        return dx, dy, np.zeros(n, dtype=bool), np.array(([0, 0], [1, 2], [2, 3])).T
+    if depth_mode == "cube":
+        bottom, top = 2 * n, 2 * n + 1  # the centres of the two faces
+        tri = np.concatenate([
+            np.column_stack([np.full(n, bottom), following, k]), np.column_stack([np.full(n, top), n + k, n + following]),
+            np.column_stack([k, following, n + following]), np.column_stack([k, n + following, n + k])])
+        return (np.concatenate([dx, dx, [0.0, 0.0]]), np.concatenate([dy, dy, [0.0, 0.0]]),
+                np.concatenate([np.repeat([False, True], n), [False, True]]), tri)
+    return (np.append(dx, 0.0), np.append(dy, 0.0), np.zeros(n + 1, dtype=bool),
+            np.column_stack([np.full(n, n), k, following]))
+
+
+def flux_cube_figure(ra=None, dec=None, wave=None, flux_matrix=None, items=None, *, cube=None, keep_marker=False, fibre_radius_deg=None,
                       n_wave_bins=DEFAULT_N_WAVE_BINS, wave_bin_width_angstrom=None,
                       wave_min=None, wave_max=None,
                       colorscale="Jet", shape="circle", depth_mode="slice",
@@ -224,6 +385,11 @@ def flux_cube_figure(ra, dec, wave, flux_matrix, items, *, fibre_radius_deg=None
 
     Parameters
     ----------
+    cube : CubeBins, optional
+        The result of `reduce_cube`, if the caller has it already (binning is most of the work, and does not depend on colours or
+        on the selection); the data arguments and those of the binning are then ignored.
+    keep_marker : bool
+        Add the trace of the selected item even if nothing is selected, so that it is always `data[1]` and can be moved.
     ra, dec : array, shape (n_items,)
         Sky position per item (fibre/target/bin) — the same x/y the 2D
         Aladin overlay itself uses, in degrees.
@@ -440,109 +606,18 @@ def flux_cube_figure(ra, dec, wave, flux_matrix, items, *, fibre_radius_deg=None
     -------
     plotly.graph_objects.Figure
     """
-    ra = np.asarray(ra, dtype=np.float64)
-    dec = np.asarray(dec, dtype=np.float64)
-    wave = np.asarray(wave, dtype=np.float64)
-    flux_matrix = np.asarray(flux_matrix, dtype=np.float64)
-    # FITS-derived integer columns (BIN_ID/APS_ID straight off
-    # fits.getdata()) are commonly big-endian, same well-established
-    # gotcha as flux/wave above (both already fixed via the explicit
-    # dtype=np.float64 casts, which — like this one — produce native
-    # byte order because no explicit endianness character was given) —
-    # orjson (Plotly's JSON backend) refuses to serialize a non-native
-    # array at all ("numpy array is not native-endianness"), caught
-    # directly against a real 20,161-item IFU dataset before this ever
-    # reached a test.
-    items = np.asarray(items).astype(np.int64)
-
-    finite_items = np.isfinite(ra) & np.isfinite(dec)
-    ra, dec, flux_matrix, items = ra[finite_items], dec[finite_items], flux_matrix[finite_items], items[finite_items]
-    n_items = len(ra)
-
-    # A real sub-range *selection*, not just a display crop — samples
-    # outside [wave_min, wave_max] are dropped before binning even sees
-    # them, so a narrow range genuinely produces a few finely-binned
-    # slices spanning just that window rather than the same coarse bins
-    # as the full range with everything outside faded out. Explicit
-    # request: "scroll through the wavelength range and select a start
-    # and end" — see aps_explorer.py's own flux-cube-wave-min/-max
-    # Inputs for where these come from; `None` (either or both, the
-    # default) leaves that end of the range wide open, i.e. the full
-    # native coverage, unchanged from before this was added.
-    if len(wave) and (wave_min is not None or wave_max is not None):
-        lo = wave_min if wave_min is not None else -np.inf
-        hi = wave_max if wave_max is not None else np.inf
-        if lo > hi:
-            lo, hi = hi, lo
-        wave_mask = (wave >= lo) & (wave <= hi)
-        wave = wave[wave_mask]
-        flux_matrix = flux_matrix[:, wave_mask]
-
+    if cube is None:
+        cube = reduce_cube(ra, dec, wave, flux_matrix, items, shape=shape, n_wave_bins=n_wave_bins,
+                           wave_bin_width_angstrom=wave_bin_width_angstrom, wave_min=wave_min, wave_max=wave_max,
+                           max_items=max_items)
     fig = go.Figure()
-    if n_items == 0 or flux_matrix.shape[1] == 0:
+    if cube is None:
         fig.update_layout(**style.BASE_LAYOUT, height=height,
                            title="No data available for the flux cube.")
         return fig
-
-    # Evenly subsample items (not the wavelength axis) if there are more
-    # than max_items — a real thinning, not a truncation to "the first
-    # N," so the subsample still spans the whole field.
-    n_finite_items = n_items
-    if n_items > max_items:
-        keep = np.linspace(0, n_items - 1, max_items).round().astype(int)
-        ra, dec, flux_matrix, items = ra[keep], dec[keep], flux_matrix[keep], items[keep]
-        n_items = len(ra)
-        subsampled = True
-    else:
-        subsampled = False
-
-    n_wave = len(wave)
-    # A real, positive bin *width* (Å) overrides the raw bin count —
-    # see wave_bin_width_angstrom's own docstring. Derived count is
-    # clamped to MAX_WAVE_BINS (a defensive cap independent of the
-    # count-based path's own implicit n_wave cap just below) so an
-    # unreasonably small requested width can't blow up vertex count.
-    if wave_bin_width_angstrom is not None and wave_bin_width_angstrom > 0 and n_wave >= 2:
-        wave_span = float(wave[-1] - wave[0])
-        n_wave_bins = max(1, min(MAX_WAVE_BINS, round(wave_span / wave_bin_width_angstrom)))
-    n_bins = max(1, min(n_wave_bins, n_wave))
-    # Bin by native-sample index (np.array_split), not by physical
-    # wavelength value — for a "fun," visually-cubic exploration tool,
-    # equal-*sample-count* bins are simpler and cheap to compute
-    # (np.add.reduceat) and are close enough to equal-width in practice
-    # (WEAVE's own wavelength sampling is close to linear already).
-    edges = np.linspace(0, n_wave, n_bins + 1).round().astype(int)
-    edges = np.unique(edges)
-    n_bins = len(edges) - 1
-    # Real wavelength as the z-axis throughout (both shapes) — explicit
-    # request for the square/voxel case specifically ("z [should be] the
-    # high[t] of each cubic spaxel from the wavelength cut you apply"),
-    # applied uniformly to circle too for one consistent z convention:
-    # Plotly's own default numeric tick generation now works directly
-    # (no tickvals/ticktext translation needed the way a bare bin index
-    # required), and both shapes' "selected item" highlight/default-
-    # camera logic share the same z values.
-    # `edges` are sample *indices* 0..n_wave inclusive (`np.linspace`'s
-    # own endpoint is always exactly n_wave) — `wave` only has valid
-    # indices 0..n_wave-1, so the final edge can't be used to index it
-    # directly (an out-of-bounds IndexError, caught directly against
-    # real data before this ever reached a test). Clip for indexing, then
-    # extrapolate the true upper boundary one sample-spacing past the
-    # last real sample, rather than silently under-sizing the final bin
-    # to stop exactly on it.
-    wave_edges = wave[np.minimum(edges, n_wave - 1)].astype(np.float64)
-    if n_wave >= 2:
-        wave_edges[-1] = wave[-1] + (wave[-1] - wave[-2])
-    bin_centers_wave = (wave_edges[:-1] + wave_edges[1:]) / 2.0
-    # np.nansum per bin, vectorized across every item at once via
-    # np.add.reduceat on a nan-zeroed copy (nansum itself has no
-    # reduceat equivalent).
-    flux_zeroed = np.nan_to_num(flux_matrix, nan=0.0)
-    binned = np.add.reduceat(flux_zeroed, edges[:-1], axis=1)
-    # add.reduceat's last segment runs to the array's end regardless of
-    # the true final edge whenever that edge already equals n_wave (the
-    # common case here) — harmless (the true last bin's own edges[-1]
-    # already *is* n_wave), so no extra correction needed.
+    ra, dec, items, binned, wave_edges = cube.ra, cube.dec, cube.items, cube.binned, cube.wave_edges
+    n_items, n_bins = binned.shape
+    bin_centers_wave = cube.bin_centres
 
     dec0 = float(np.nanmean(dec)) if n_items else 0.0
     cos_dec = np.cos(np.radians(dec0)) or 1.0
@@ -597,411 +672,53 @@ def flux_cube_figure(ra, dec, wave, flux_matrix, items, *, fibre_radius_deg=None
     colorbar = dict(title=dict(text="Flux/bin", side="top"), orientation="h",
                      thickness=14, len=0.8, x=0.5, xanchor="center", y=-0.08, yanchor="top")
 
-    if shape == "square":
-        # Real, filled, connected flat *plates* — one per (item,
-        # wavelength bin), sitting at that bin's own real centre
-        # wavelength, not an extruded solid box. Originally a solid
-        # cuboid (explicit follow-up request: "is it possible tha[t] for
-        # 3d data... we have cubic[] spa[x]els instead of circular? You
-        # can get the x y size of the cube from the data based on the
-        # sampling and also the z as the high[t] of each cubic spaxel
-        # from the wavelength cut you apply"), replaced after live
-        # testing per explicit follow-up: "I do not like the making a
-        # cube out of x and y and z... instead of cubes we just have a
-        # plate along x and y (ra and dec) and for z, then when for
-        # example you stack data from 3000 to 3100 then we have a plane
-        # representing that slice at the middle of 3000-3100 which is
-        # 3050." A genuine `go.Mesh3d` (Plotly's own solid-surface 3D
-        # trace — the ring-of-points trick used for "circle" only ever
-        # *looked* cylindrical from a distance; there's no equivalent
-        # illusion for a literal filled sheet), one flat quad per (item,
-        # wavelength bin): x/y half-width = the item's own real angular
-        # pixel/spaxel size (when two items are genuinely adjacent WCS
-        # pixels this half-width is exactly half their spacing, so
-        # neighbouring plates' edges coincide with no gap or overlap),
-        # z = `bin_centers_wave[b]` (that bin's own real centre
-        # wavelength, shared with the circle branch's own ring-placement
-        # convention below) — consecutive bins' plates naturally don't
-        # touch (nothing to explicitly shrink; a flat sheet has no
-        # z-extent to shrink in the first place), giving the requested
-        # "slice" reading automatically. "Unless masked/decimated" is
-        # automatic, not a special case: a plate is only ever drawn for
-        # an (item, bin) combination that actually exists in the input
-        # arrays, so a masked-out area (fewer items) or the item-count
-        # subsampling above (fewer items than the real field has) both
-        # show up as real gaps, exactly as expected, with no extra logic
-        # needed.
-        #
-        # Mesh3d.opacity turned out to be scalar-only too (confirmed
-        # directly, the same limitation already found for Scatter3d.
-        # marker.opacity) — `intensity` (numeric, fast — see _MIN_ALPHA's
-        # own comment for why a *string* array would be a serious
-        # performance trap here, confirmed directly against a real mesh
-        # before this was ever written this way) + the same alpha-
-        # blended colourscale stops mechanism already established for
-        # the line/marker cases sidesteps it the same way.
-        #
-        # x/y half-width measured directly from the actual loaded item
-        # positions — see _auto_square_radius_deg's own docstring for
-        # why this replaced trusting `fibre_radius_deg` directly (a real,
-        # confirmed overlap bug for stacked L1 cubes).
-        r = _auto_square_radius_deg(ra, dec, cos_dec, fallback=fibre_radius_deg)
-        # Flat-quad corner order: counter-clockwise viewed from +z (same
-        # winding convention the old cuboid's own bottom/top faces used),
-        # all four at the *same* z — nothing "top"/"bottom" about it any
-        # more, see the fixed triangle-index table below.
-        dx4 = np.array([-1.0, 1.0, 1.0, -1.0]) * r / cos_dec
-        dy4 = np.array([-1.0, -1.0, 1.0, 1.0]) * r
-
-        if depth_mode == "cube":
-            # The extruded-cuboid geometry described (but no longer
-            # present in code) by this branch's own docstring history —
-            # rebuilt as an opt-in `depth_mode`, not a reversion of the
-            # flat-plate default. See `depth_mode`'s own top-of-function
-            # docstring for the exact request. 8 vertices/12 triangles
-            # per (item, bin), the same count the historical flat-plate
-            # switch's own commit message cited as what it *halved* —
-            # confirms this reconstruction matches the original design,
-            # not just a plausible guess at one.
-            z_lo_arr = wave_edges[:-1]
-            z_hi_arr = wave_edges[1:]
-            dx8 = np.concatenate([dx4, dx4])
-            dy8 = np.concatenate([dy4, dy4])
-            full_shape8 = (n_items, n_bins, 8)
-            box_x = np.broadcast_to(ra[:, None, None] + dx8[None, None, :], full_shape8)
-            box_y = np.broadcast_to(dec[:, None, None] + dy8[None, None, :], full_shape8)
-            z8 = np.concatenate([
-                np.broadcast_to(z_lo_arr[:, None], (n_bins, 4)),
-                np.broadcast_to(z_hi_arr[:, None], (n_bins, 4)),
-            ], axis=1)
-            box_z = np.broadcast_to(z8[None, :, :], full_shape8)
-            color_grid = np.broadcast_to(binned[:, :, None], full_shape8)
-            item_grid = np.broadcast_to(items[:, None, None], full_shape8)
-
-            x_flat = box_x.ravel()
-            y_flat = box_y.ravel()
-            z_flat = box_z.ravel()
-            color_flat = color_grid.ravel()
-            item_flat = item_grid.ravel()
-            text = [f"{c:.3g}" for c in color_flat]
-
-            n_plates = n_items * n_bins
-            # Local vertex indices 0-3 = bottom face (z_lo, same
-            # dx4/dy4 corner order as the flat-plate case above), 4-7 =
-            # top face (z_hi, same corner order). Bottom face wound
-            # opposite the top face (mirrors the flat plate's own CCW-
-            # from-+z convention) so each face's normal points away from
-            # the box's interior; the 4 side walls each get their own
-            # outward-facing pair.
-            tri_i = np.array([0, 0, 4, 4, 0, 0, 1, 1, 2, 2, 3, 3])
-            tri_j = np.array([2, 3, 5, 6, 1, 5, 2, 6, 3, 7, 0, 4])
-            tri_k = np.array([1, 2, 6, 7, 5, 4, 6, 5, 7, 6, 4, 7])
-            plate_offset = (np.arange(n_plates) * 8)[:, None]
-            i_idx = (plate_offset + tri_i[None, :]).ravel()
-            j_idx = (plate_offset + tri_j[None, :]).ravel()
-            k_idx = (plate_offset + tri_k[None, :]).ravel()
-        else:
-            full_shape = (n_items, n_bins, 4)
-            plate_x = np.broadcast_to(ra[:, None, None] + dx4[None, None, :], full_shape)
-            plate_y = np.broadcast_to(dec[:, None, None] + dy4[None, None, :], full_shape)
-            plate_z = np.broadcast_to(bin_centers_wave[None, :, None], full_shape)
-            color_grid = np.broadcast_to(binned[:, :, None], full_shape)
-            item_grid = np.broadcast_to(items[:, None, None], full_shape)
-
-            x_flat = plate_x.ravel()
-            y_flat = plate_y.ravel()
-            z_flat = plate_z.ravel()
-            color_flat = color_grid.ravel()
-            item_flat = item_grid.ravel()
-            text = [f"{c:.3g}" for c in color_flat]
-
-            n_plates = n_items * n_bins
-            # 2 triangles per flat quad, local vertex indices into that one
-            # plate's own 4 corners (see the dx4/dy4 comment above for the
-            # corner-order convention this relies on).
-            tri_i = np.array([0, 0])
-            tri_j = np.array([1, 2])
-            tri_k = np.array([2, 3])
-            plate_offset = (np.arange(n_plates) * 4)[:, None]
-            i_idx = (plate_offset + tri_i[None, :]).ravel()
-            j_idx = (plate_offset + tri_j[None, :]).ravel()
-            k_idx = (plate_offset + tri_k[None, :]).ravel()
-
-        fig.add_trace(go.Mesh3d(
-            x=x_flat, y=y_flat, z=z_flat, i=i_idx, j=j_idx, k=k_idx,
-            intensity=color_flat, cmin=vmin, cmax=vmax, colorscale=alpha_colorscale,
-            # A flat 1D array (one scalar per vertex) — same convention
-            # as the circle branch/this module's original marker design;
-            # see aps_explorer.py's own clientside click-handling comment
-            # for why click can't just be `Input("flux-cube-graph",
-            # "clickData")` the way every other click-driven selection in
-            # this app is.
-            customdata=item_flat,
-            hovertemplate="Item=%{customdata}<br>Flux/bin=%{text}<extra></extra>",
-            text=text,
-            colorbar=colorbar, name="flux cube",
+    r, dx, dy = cube_outline(cube, shape, fibre_radius_deg)
+    vdx, vdy, upper, triangles = _solid(dx, dy, shape, depth_mode)
+    grid = (n_items, n_bins, len(vdx))
+    z_of_bin = np.where(upper, wave_edges[1:, None], wave_edges[:-1, None]) if depth_mode == "cube" else np.repeat(
+        bin_centers_wave[:, None], len(vdx), axis=1)
+    corners = triangles[None] + (np.arange(n_items * n_bins) * len(vdx))[:, None, None]
+    # Single precision is what the graphics card gets anyway, and half the size on the way to the browser.
+    fig.add_trace(go.Mesh3d(
+        x=np.broadcast_to(ra[:, None, None] + vdx, grid).ravel().astype(np.float32),
+        y=np.broadcast_to(dec[:, None, None] + vdy, grid).ravel().astype(np.float32),
+        z=np.broadcast_to(z_of_bin[None], grid).ravel().astype(np.float32),
+        i=corners[..., 0].ravel().astype(np.int32), j=corners[..., 1].ravel().astype(np.int32),
+        k=corners[..., 2].ravel().astype(np.int32),
+        intensity=np.broadcast_to(binned[:, :, None], grid).ravel().astype(np.float32),
+        customdata=np.broadcast_to(items[:, None, None], grid).ravel().astype(np.int32),
+        cmin=vmin, cmax=vmax, colorscale=alpha_colorscale,
+        hovertemplate="Item=%{customdata}<br>Flux/bin=%{intensity:.3g}<extra></extra>",
+        colorbar=colorbar, name="flux cube",
+    ))
+    marker = selected_marker(cube, selected_item, (dx, dy))
+    if len(marker["x"]) or keep_marker:
+        fig.add_trace(go.Scatter3d(
+            **marker, mode="markers",
+            marker=dict(size=_SELECTED_MARKER_SIZE, color="red", opacity=1.0, line=dict(width=1, color="white")),
+            hoverinfo="skip", showlegend=False, name="selected",
         ))
-
-        if selected_item is not None:
-            sel_mask = items == selected_item
-            if sel_mask.any():
-                si = int(np.flatnonzero(sel_mask)[0])
-                sel_x = np.tile(ra[si] + dx4, n_bins)
-                sel_y = np.tile(dec[si] + dy4, n_bins)
-                sel_z = np.repeat(bin_centers_wave, 4)
-                fig.add_trace(go.Scatter3d(
-                    x=sel_x, y=sel_y, z=sel_z, mode="markers",
-                    marker=dict(size=_SELECTED_MARKER_SIZE, color="red", opacity=1.0,
-                                line=dict(width=1, color="white")),
-                    hoverinfo="skip", showlegend=False, name="selected",
-                ))
-    else:
-        # "circle" — a real *filled* disc per (item, bin), a `go.Mesh3d`
-        # fan-triangulated from a ring plus its own centre vertex (same
-        # "real, solid surface, not a disconnected-points illusion"
-        # reasoning "square" mode's own Mesh3d already uses) — explicit
-        # follow-up request: "instead of showing circles as fibre[s] in
-        # 3d view I want filled circles with the same filling as they
-        # are already in their circular borders... fill up the
-        # circles... it makes more sense." Superseded design, for
-        # context: originally a scattered ring of disconnected points
-        # ("it should be a connected circle not a set of points forming
-        # a circle"), then a connected but hollow ring outline
-        # (`go.Scatter3d(mode="lines")`) — this replaces that
-        # outline-only trace outright, not just adds a fill on top.
-        #
-        # Deliberately NOT drawn at the real, literal `fibre_radius_deg`
-        # — confirmed directly (a scratch render at the true MOS fibre
-        # radius against real data) that a real WEAVE fibre footprint is
-        # roughly 1/10,000th of a typical multi-object field's own
-        # on-sky span, meaning a *filled* disc at that true size is
-        # genuinely sub-pixel and invisible at any normal zoom (a bare
-        # outline stayed visible purely because Plotly's `line.width` is
-        # a fixed *screen*-pixel width, independent of data-space scale
-        # — filling loses that free visibility, since a Mesh3d surface's
-        # on-screen size is purely a function of its real data-space
-        # extent). Same tension this app's own 2D Aladin view already
-        # solves for "true fibre/spaxel size" (default off, a larger
-        # fixed symbol used instead, since true-size markers there are
-        # similarly too small to see/click at normal zoom) — the same
-        # `_auto_square_radius_deg` "square" mode already uses (real
-        # median nearest-neighbour spacing across the actual loaded
-        # items, robust to the occasional close/duplicate pair) gives a
-        # visually sensible, always-on-screen-visible size here too,
-        # falling back to the real `fibre_radius_deg` only when too few
-        # items exist to measure a spacing from at all.
-        r = _auto_square_radius_deg(ra, dec, cos_dec, fallback=fibre_radius_deg)
-        theta = np.linspace(0, 2 * np.pi, _RING_POINTS, endpoint=False)
-        ring_dra = (r * np.cos(theta)) / cos_dec
-        ring_ddec = r * np.sin(theta)
-
-        if depth_mode == "cube":
-            # Real filled cylinder per (item, bin) — the "circle" shape's
-            # own counterpart to "square"'s extruded box above, same
-            # `depth_mode` request. Vertex layout: `_RING_POINTS` ring
-            # points at z_lo (local 0..N-1), the same ring again at z_hi
-            # (local N..2N-1), then the bottom centre (2N) and top centre
-            # (2N+1) — bottom cap + top cap (each a fan, same convention
-            # the flat disc below already uses, bottom's winding mirrored
-            # so its normal points down) + a side wall (2 triangles per
-            # ring segment) closes it into a real solid.
-            n = _RING_POINTS
-            z_lo_arr = wave_edges[:-1]
-            z_hi_arr = wave_edges[1:]
-            n_verts_per_cyl = 2 * n + 2
-            dra_ring2 = np.concatenate([ring_dra, ring_dra])
-            ddec_ring2 = np.concatenate([ring_ddec, ring_ddec])
-            dra_full = np.concatenate([dra_ring2, [0.0, 0.0]])
-            ddec_full = np.concatenate([ddec_ring2, [0.0, 0.0]])
-
-            full_shape = (n_items, n_bins, n_verts_per_cyl)
-            cyl_ra = np.broadcast_to(ra[:, None, None] + dra_full[None, None, :], full_shape)
-            cyl_dec = np.broadcast_to(dec[:, None, None] + ddec_full[None, None, :], full_shape)
-            z_ring2 = np.concatenate([
-                np.broadcast_to(z_lo_arr[:, None], (n_bins, n)),
-                np.broadcast_to(z_hi_arr[:, None], (n_bins, n)),
-            ], axis=1)
-            z_centres = np.stack([z_lo_arr, z_hi_arr], axis=1)  # (n_bins, 2)
-            z_per_bin = np.concatenate([z_ring2, z_centres], axis=1)  # (n_bins, 2n+2)
-            cyl_z = np.broadcast_to(z_per_bin[None, :, :], full_shape)
-            color_grid = np.broadcast_to(binned[:, :, None], full_shape)
-            item_grid = np.broadcast_to(items[:, None, None], full_shape)
-
-            x_flat = cyl_ra.ravel()
-            y_flat = cyl_dec.ravel()
-            z_flat = cyl_z.ravel()
-            color_flat = color_grid.ravel()
-            item_flat = item_grid.ravel()
-            text = [f"{c:.3g}" for c in color_flat]
-
-            n_cyls = n_items * n_bins
-            k_range = np.arange(n)
-            k_next = (k_range + 1) % n
-            bottom_centre, top_centre = 2 * n, 2 * n + 1
-            tri_i = np.concatenate([
-                np.full(n, bottom_centre), np.full(n, top_centre), k_range, k_range,
-            ])
-            tri_j = np.concatenate([
-                k_next, n + k_range, k_next, n + k_next,
-            ])
-            tri_k = np.concatenate([
-                k_range, n + k_next, n + k_next, n + k_range,
-            ])
-            cyl_offset = (np.arange(n_cyls) * n_verts_per_cyl)[:, None]
-            i_idx = (cyl_offset + tri_i[None, :]).ravel()
-            j_idx = (cyl_offset + tri_j[None, :]).ravel()
-            k_idx = (cyl_offset + tri_k[None, :]).ravel()
-        else:
-            n_verts_per_disc = _RING_POINTS + 1  # ring points + centre
-            dra_full = np.concatenate([ring_dra, [0.0]])
-            ddec_full = np.concatenate([ring_ddec, [0.0]])
-
-            full_shape = (n_items, n_bins, n_verts_per_disc)
-            disc_ra = np.broadcast_to(ra[:, None, None] + dra_full[None, None, :], full_shape)
-            disc_dec = np.broadcast_to(dec[:, None, None] + ddec_full[None, None, :], full_shape)
-            z_grid = np.broadcast_to(bin_centers_wave[None, :, None], full_shape)
-            color_grid = np.broadcast_to(binned[:, :, None], full_shape)
-            item_grid = np.broadcast_to(items[:, None, None], full_shape)
-
-            x_flat = disc_ra.ravel()
-            y_flat = disc_dec.ravel()
-            z_flat = z_grid.ravel()
-            color_flat = color_grid.ravel()
-            item_flat = item_grid.ravel()
-            text = [f"{c:.3g}" for c in color_flat]
-
-            n_discs = n_items * n_bins
-            # Fan triangulation: RING_POINTS triangles per disc, each
-            # (centre, ring[k], ring[k+1 wrapped]) — same fixed local
-            # -vertex-index-table-plus-per-element-offset construction
-            # "square" mode's own quad triangulation already uses, just a
-            # fan instead of a pair.
-            center_local_idx = _RING_POINTS
-            tri_i = np.full(_RING_POINTS, center_local_idx)
-            tri_j = np.arange(_RING_POINTS)
-            tri_k = (np.arange(_RING_POINTS) + 1) % _RING_POINTS
-            disc_offset = (np.arange(n_discs) * n_verts_per_disc)[:, None]
-            i_idx = (disc_offset + tri_i[None, :]).ravel()
-            j_idx = (disc_offset + tri_j[None, :]).ravel()
-            k_idx = (disc_offset + tri_k[None, :]).ravel()
-
-        fig.add_trace(go.Mesh3d(
-            x=x_flat, y=y_flat, z=z_flat, i=i_idx, j=j_idx, k=k_idx,
-            intensity=color_flat, cmin=vmin, cmax=vmax, colorscale=alpha_colorscale,
-            # A flat 1D array (one scalar per vertex, including the
-            # centre vertex — its own item id is real and reachable,
-            # unlike the old outline design's unreachable break/closing
-            # vertices) — see aps_explorer.py's own clientside click
-            # -handling comment for why click can't just be
-            # `Input("flux-cube-graph", "clickData")` the way every
-            # other click-driven selection in this app is.
-            customdata=item_flat,
-            hovertemplate="Item=%{customdata}<br>Flux/bin=%{text}<extra></extra>",
-            text=text,
-            colorbar=colorbar, name="flux cube",
-        ))
-
-        if selected_item is not None:
-            sel_mask = items == selected_item
-            if sel_mask.any():
-                si = int(np.flatnonzero(sel_mask)[0])
-                sel_ra = ra[si] + ring_dra
-                sel_dec = dec[si] + ring_ddec
-                sel_x = np.tile(sel_ra, n_bins)
-                sel_y = np.tile(sel_dec, n_bins)
-                sel_z = np.repeat(bin_centers_wave, _RING_POINTS)
-                fig.add_trace(go.Scatter3d(
-                    x=sel_x, y=sel_y, z=sel_z, mode="markers",
-                    marker=dict(size=_SELECTED_MARKER_SIZE, color="red", opacity=1.0,
-                                line=dict(width=1, color="white")),
-                    hoverinfo="skip", showlegend=False, name="selected",
-                ))
 
     title = "3D flux cube — drag to rotate, scroll to zoom, right-drag to pan"
-    if subsampled:
-        title += f" (showing {n_items:,} of {n_finite_items:,} items)"
-    # Explicit request: "add the width of the z axis bin in angstrom to
-    # the top of the 3d panel so users can set it[,] but give a default
-    # one" — the input control itself lives in aps_explorer.py's own UI
-    # (above this graph); this echoes back the *realized* bin width
-    # (rounding a requested width to an integer bin count means the two
-    # can differ slightly) so what's actually plotted is never ambiguous.
-    # A real line break (Plotly title text accepts a little HTML, `<br>`
-    # among it) before this clause, not just another " — " continuation
-    # — explicit follow-up: "font size for the 3d titke is good but as
-    # it is very long better if you break it from where you say for
-    # exmapk 55 X 100 A wavelenght bins..and centre align it." Two
-    # shorter centred lines read far better than one very long one at
-    # this figure's fairly narrow top margin.
-    if n_bins >= 1 and n_wave >= 2:
-        realized_width = float(wave[-1] - wave[0]) / n_bins
-        title += f"<br>{n_bins} × ~{realized_width:.0f} Å wavelength bins"
-    # BASE_LAYOUT's own margin/hovermode are both 2D-axis-oriented
-    # (hovermode="x unified" has no meaning for a 3D scene) — everything
-    # else (template/font) still applies fine to a 3D figure.
-    # A fixed z-axis (wavelength) range, spanning this call's own full
-    # bin-centre extent with a little padding — explicit reports: "3d
-    # plot when I want to play with the scrol through wavelenght range
-    # reset the camera to along z mode...I want it does not change or
-    # reload the plot and ust scrol through z using the same camera fov
-    # I am in" and "When I play with wavelenght range in 3d view, first
-    # it reset the camera view... if I am zoom in along z, and change
-    # the range, we may lost that slice in the view as the cammera may
-    # be outer or inner that one." The *camera itself* was already
-    # confirmed correctly preserved across every server rebuild (see
-    # `camera`'s own docstring/mechanism above) — the actual cause is
-    # one level deeper: the live wavelength-range *scroll* is a purely
-    # client-side operation (aps_explorer.py's own clientside callback
-    # NaNs out whichever vertices fall outside [Start, End] via
-    # Plotly.restyle(), never rebuilding this figure at all — see that
-    # callback's own docstring), and with no explicit zaxis range set
-    # here, Plotly re-autoranges the z axis to whatever subset of data
-    # is still visible after every one of those restyle calls. Camera
-    # `eye`/`up`/`center` are defined in the scene's own *normalized*
-    # unit-cube coordinates, not real data units, so even an unchanged
-    # camera ends up framing a genuinely different apparent view once
-    # the axis it's normalized against has silently shifted underneath
-    # it — reading exactly like "the camera reset" or "lost the slice
-    # I was looking at," even though nothing about the camera itself
-    # ever actually changed. Pinning the range once, here, to this
-    # call's own full bin-centre span (always the dataset's true full
-    # native coverage in the live app — see update_map_mode's own
-    # docstring for why it never passes wave_min/wave_max to this
-    # function at all, only the purely-client-side filter does) keeps
-    # that coordinate frame stable regardless of how much of the cube a
-    # later client-side filter hides.
-    if n_bins >= 1:
-        z_lo = float(bin_centers_wave.min())
-        z_hi = float(bin_centers_wave.max())
-        z_pad = max((z_hi - z_lo) * 0.04, 1.0)
-        zaxis_range = [z_lo - z_pad, z_hi + z_pad]
-    else:
-        zaxis_range = None
+    if cube.block > 1:
+        title += f" ({cube.n_all:,} spaxels, averaged {cube.block}×{cube.block})"
+    elif n_items < cube.n_all:
+        title += f" (showing {n_items:,} of {cube.n_all:,} items)"
+    # the bin width that was realised: a requested width is rounded to a whole number of bins
+    title += f"<br>{n_bins} × ~{float(wave_edges[-1] - wave_edges[0]) / n_bins:.0f} Å wavelength bins"
 
-    # x/y (RA/Dec) get the identical treatment, for the identical reason
-    # — explicit follow-up report: "when I use the start end for
-    # wavelenght range, it keep the view angle of camera as I want but
-    # the zoom reset to the default zoom...I want the zoom also stuck to
-    # what it is." The wavelength-range client-side filter (see zaxis_
-    # range's own comment above) NaNs out a hidden vertex's x/y *and* z
-    # together, not just z (aps_explorer.py's own restyle callback sets
-    # all three to NaN in the same branch) — so narrowing the range can
-    # shrink the x/y extent Plotly autoranges against too, whenever the
-    # surviving subset of vertices happens to span less sky than the
-    # full item set does, which combined with the fixed aspectratio
-    # below reads as a real zoom/scale change even though the camera's
-    # own eye/up/center genuinely never moved (confirmed directly,
-    # unrelated to this). `r` is whichever shape branch above actually
-    # ran (`_auto_square_radius_deg`'s own result, in scope here either
-    # way) — the real angular half-width already used to place every
-    # element's own edge, so the padded bounding box matches exactly
-    # how far a full-range render already extends.
-    if n_items > 0:
-        xaxis_range = [float(np.nanmin(ra)) - r / cos_dec, float(np.nanmax(ra)) + r / cos_dec]
-        yaxis_range = [float(np.nanmin(dec)) - r, float(np.nanmax(dec)) + r]
-    else:
-        xaxis_range = None
-        yaxis_range = None
+    # The ranges are fixed. The page hides the part of the cube outside the chosen wavelengths, and with automatic ranges the axes
+    # would shrink to what is left, which looks as if the camera had moved.
+    z_lo, z_hi = float(bin_centers_wave.min()), float(bin_centers_wave.max())
+    z_pad = max((z_hi - z_lo) * 0.04, 1.0)
+    zaxis_range = [z_lo - z_pad, z_hi + z_pad]
+    # As on the sky map: east (larger RA) on the left, and one arcsecond as long in Dec as in RA.
+    xaxis_range = [float(np.nanmax(ra)) + r / cos_dec, float(np.nanmin(ra)) - r / cos_dec]
+    yaxis_range = [float(np.nanmin(dec)) - r, float(np.nanmax(dec)) + r]
+    width_ra, width_dec = (xaxis_range[0] - xaxis_range[1]) * cos_dec, yaxis_range[1] - yaxis_range[0]
+    longest = max(width_ra, width_dec)
+    # a very elongated field is not squeezed beyond 1:4, or nothing could be picked in it
+    aspect_x, aspect_y = max(width_ra / longest, 0.25), max(width_dec / longest, 0.25)
 
     base_layout = {k: v for k, v in style.BASE_LAYOUT.items() if k not in ("margin", "hovermode")}
     fig.update_layout(
@@ -1036,15 +753,15 @@ def flux_cube_figure(ra, dec, wave, flux_matrix, items, *, fibre_radius_deg=None
             # the same call would collide over which one actually defines
             # `scene.xaxis`/`scene.yaxis`. See xaxis_range/yaxis_range's
             # own comment above for why this needs to be fixed at all.
-            xaxis=dict(title="RA (deg)", range=xaxis_range, autorange=xaxis_range is None),
-            yaxis=dict(title="Dec (deg)", range=yaxis_range, autorange=yaxis_range is None),
-            zaxis=dict(title="Wavelength (Å)", range=zaxis_range, autorange=zaxis_range is None),
+            xaxis=dict(title="RA (deg)", range=xaxis_range, autorange=False),
+            yaxis=dict(title="Dec (deg)", range=yaxis_range, autorange=False),
+            zaxis=dict(title="Wavelength (Å)", range=zaxis_range, autorange=False),
             # See _Z_ASPECT_STRETCH's own comment — a non-cubic bounding
             # box, z drawn longer than x/y, rather than the previous
             # "cube" aspect (RA/Dec degrees and wavelength Angstrom have
             # no shared unit to compare 1:1 in the first place).
             aspectmode="manual",
-            aspectratio=dict(x=1, y=1, z=_Z_ASPECT_STRETCH),
+            aspectratio=dict(x=aspect_x, y=aspect_y, z=_Z_ASPECT_STRETCH),
             # Explicit request: "change the default orientation to the
             # case we see x and y and line of sight along z like a 2d
             # map, and we can rotate then" — looking straight down the

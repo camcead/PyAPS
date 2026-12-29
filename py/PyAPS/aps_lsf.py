@@ -1199,17 +1199,12 @@ class LSFInterpolator:
                 bspl = fiber_data['bspline']
                 wave_min, wave_max = fiber_data['wave_range']
 
-                fwhm_vals = np.zeros(len(self.wave_grid), dtype=float)
-                first_val = float(bspl(wave_min))
-                last_val = float(bspl(wave_max))
-
-                for j, w in enumerate(self.wave_grid):
-                    if w < wave_min:
-                        fwhm_vals[j] = first_val
-                    elif w > wave_max:
-                        fwhm_vals[j] = last_val
-                    else:
-                        fwhm_vals[j] = float(bspl(w))
+                # The whole grid in one call: the same numbers as one call per wavelength, which for 900 fibres and 3000
+                # wavelengths took most of the time of opening an exposure.
+                grid = np.asarray(self.wave_grid, dtype=float)
+                fwhm_vals = np.asarray(bspl(grid), dtype=float)
+                fwhm_vals = np.where(grid < wave_min, float(bspl(wave_min)), fwhm_vals)
+                fwhm_vals = np.where(grid > wave_max, float(bspl(wave_max)), fwhm_vals)
 
                 fiber_fwhm_matrix[i, :] = fwhm_vals
                 n_success += 1

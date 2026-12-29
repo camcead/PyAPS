@@ -285,7 +285,7 @@ def test_url_prefix_wires_into_dash_app_and_stays_off_by_default():
     # in this suite that assumes an unprefixed app.
     out = _probe(None)
     assert "PREFIX='/'" in out
-    assert "EXEMPT=('/assets/', '/_dash-component-suites/', '/_favicon')" in out
+    assert "EXEMPT=('/assets/', '/_dash-component-suites/', '/_favicon', '/_static/')" in out
     assert "HEALTHZ=True" in out
 
     # Set: Dash's own routes, and this app's session-exempt matching,
@@ -293,7 +293,7 @@ def test_url_prefix_wires_into_dash_app_and_stays_off_by_default():
     # one) deliberately does not.
     out = _probe("/weave/")
     assert "PREFIX='/weave/'" in out
-    assert "EXEMPT=('/weave/assets/', '/weave/_dash-component-suites/', '/weave/_favicon')" in out
+    assert "EXEMPT=('/weave/assets/', '/weave/_dash-component-suites/', '/weave/_favicon', '/weave/_static/')" in out
     assert "HEALTHZ=True" in out
 
 

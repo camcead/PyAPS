@@ -61,6 +61,21 @@ COLOR_SCALE_OPTIONS = {
 }
 
 
+_DIVERGING = ("RdBu_r",)
+
+
+def auto_range(values, vmin=None, vmax=None, colorscale=None):
+    """The colour range of a map: the user's own limits, else the 1st to 99th percentile. A quantity with a diverging colour scale
+    (a velocity, h3, h4) gets a range symmetric about zero, so that the neutral colour means zero in every map of it."""
+    values = np.asarray(values, dtype=np.float64)
+    known = values[np.isfinite(values)]
+    lo, hi = np.percentile(known, [1, 99]) if known.size else (0.0, 1.0)
+    if vmin is None and vmax is None and colorscale in _DIVERGING and lo < 0 < hi:
+        hi = max(-lo, hi)
+        lo = -hi
+    return float(lo if vmin is None else vmin), float(hi if vmax is None else vmax)
+
+
 def apply_color_scale(frac, scale):
     """Re-maps an already-vmin/vmax-normalized, [0,1]-clipped fraction
     array through the chosen stretch — applied to the *normalized*
@@ -120,6 +135,16 @@ def stretch_for_marker_color(data, vmin, vmax, scale):
     frac = np.clip((np.asarray(data, dtype=np.float64) - vmin) / span, 0.0, 1.0)
     return apply_color_scale(frac, scale), 0.0, 1.0
 
+
+def map_colorbar(label, vmin, vmax, scale):
+    """The colour bar of a map. With a stretched scale the numbers beside it are still those of the quantity."""
+    bar = dict(title=label, thickness=12)
+    if scale not in ("linear", None):
+        ticks = np.linspace(vmin, vmax, 6)
+        bar.update(tickvals=stretch_for_marker_color(ticks, vmin, vmax, scale)[0], ticktext=[f"{t:.3g}" for t in ticks])
+    return bar
+
+
 # Plotly dcc.Graph `config` prop, shared by every spectra/fit/map plot
 # across L1/IFU/MOS (aps_l1_preview.py, aps_IFUviewer.py, aps_MOSviewer.py)
 # — per explicit user request ("we had many options to deal with spectra
@@ -151,6 +176,14 @@ GRAPH_CONFIG = {
     # (see fill_container_width below) already happens without this, but
     # this keeps it correct afterwards too.
     "responsive": True,
+}
+
+
+# The small maps have no room for the drawing tools: only what a map needs.
+MAP_GRAPH_CONFIG = {
+    "scrollZoom": True, "displayModeBar": True, "displaylogo": False, "doubleClick": "reset+autosize", "responsive": True,
+    "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d"],
+    "toImageButtonOptions": {"format": "png", "scale": 2},
 }
 
 
