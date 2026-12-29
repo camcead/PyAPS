@@ -1,6 +1,5 @@
-"""Touching detections (seg2d_touching = dip) and the beam filter, on synthetic images."""
+"""Touching detections (seg2d_touching = dip), on synthetic images."""
 import numpy as np
-import sep
 
 from PyAPS import aps_ifu_touch as touch
 
@@ -37,10 +36,3 @@ def test_a_companion_keeps_its_own_light_and_not_the_halo():
     out, _new, own = touch.resolve(image, segmap, objects, image, 1.0)
     assert len(out) == 2 and list(own) == [1]
     assert own[1][50, 70] and own[1].sum() < (segmap == 2).sum()
-
-
-def test_the_beam_kernel_is_one_beam_wide_and_sums_to_one():
-    kernel = touch.beam_kernel(6.0)
-    assert kernel.shape[0] >= 9 and np.isclose(kernel.sum(), 1.0)
-    image = np.ascontiguousarray(blob(50, 50, 3.0, 20.0), dtype=np.float32)
-    assert len(sep.extract(image, 2.5, err=1.0, filter_kernel=kernel, filter_type="conv")) == 1

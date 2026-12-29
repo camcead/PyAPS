@@ -1731,9 +1731,10 @@ small ones: inside a large object each is a child, which takes no pixel from it.
 exposure differences the noise is measured on. The settings (`aps_ifu_coldhot.PARAMS`) are placeholders: they are not
 tuned and nothing is measured with them.
 
-## Touching detections and the detection filter
+## Touching detections and the light of stars
 
 | Setting | Default | What it does |
 |---|---|---|
-| `--seg2d_touching` | `off` | `dip`: two touching detections are joined unless the smoothed light dips between them by more than 0.2 of the fainter peak and 3 times the noise. A fainter one that stays apart gets the smallest ellipse round its own pixels above the dip, plus a margin. |
-| `--seg2d_detect_filter` | `sep` | `beam`: the detection filter has the width of a fibre and the seeing of the header. It changes which pixels are detected, not any spectrum. |
+| `--seg2d_star_radius` | `light` | A star is masked only where its own point-like light shows on the white image, out to where it falls below the scatter round it. `catalog`: radius from magnitude and seeing. |
+| `--seg2d_lines` | `True` | The summed emission lines (no line list, no redshift) are searched at 0.5 false detections per field. A region that overlaps no detection of the white image is added as a patch. |
+| `--seg2d_touching` | `dip` | `dip`: two touching detections are joined unless the smoothed light dips between them by more than 0.2 of the fainter peak and 3 times the noise. A fainter one that stays apart gets the smallest ellipse round its own pixels above the dip, plus a margin. |

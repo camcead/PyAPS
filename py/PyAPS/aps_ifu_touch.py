@@ -1,5 +1,4 @@
-"""Detections of the IFU white image that touch each other (seg2d_touching = dip), and the beam filter of the
-detection (seg2d_detect_filter = beam). See doc/aps_ifu_prepare.md.
+"""Detections of the IFU white image that touch each other (seg2d_touching = dip). See doc/aps_ifu_prepare.md.
 
 The deblending of SEP can cut one object in two (a planetary nebula, a galaxy with bright arms) and can give a small
 companion a crescent of its neighbour's halo, whose moments make a huge ellipse. Here, for pieces that touch:
@@ -18,15 +17,6 @@ from PyAPS import aps_ifu_segment as seg
 
 DIP_FRACTION = 0.2
 DIP_SIGMA = 3.0
-
-
-def beam_kernel(fwhm_pix):
-    """a Gaussian of the FWHM of the beam, for sep's filter (sum 1)"""
-    sigma = fwhm_pix / seg.FWHM_SIGMA
-    r = max(int(np.ceil(2.0 * sigma)), 1)
-    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
-    kernel = np.exp(-0.5 * (xx ** 2 + yy ** 2) / sigma ** 2)
-    return (kernel / kernel.sum()).astype(np.float32)
 
 
 def measure(data, region):
@@ -109,3 +99,4 @@ def resolve(data, segmap, objects, light, rms, fraction=DIP_FRACTION, sigma=DIP_
         if labels[y, x]:
             own[index] = labels == labels[y, x]
     return merged, out, own
+

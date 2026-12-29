@@ -81,6 +81,8 @@ from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_starmask
 from PyAPS import aps_ifu_coldhot
 from PyAPS import aps_ifu_touch
+from PyAPS import aps_ifu_starlight
+from PyAPS import aps_ifu_lines
 from PyAPS import aps_ifu_seg3d
 
 # for photutils <=1.5
@@ -627,14 +629,14 @@ class ifu_seg2d ():
     star_holes = ()     # (x, y, radius) in white-image pixels of the discs filled before sizing
     star_discs = ()     # (x, y, radius, bit of aps_ifu_starmask) of every star on the field
     keep_star_pixels = whole_field = False
-    detect_filter, touching, touch_own = 'sep', 'off', {}
+    touching, touch_own, star_radius, lines = 'off', {}, 'catalog', False
     whole_field_share, whole_field_sources, holes, map_extra = 0.5, True, 0.0, None
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse', exposure_scale=False,
                  margin=False, star_patches=False, children=False, holes=0.0, star_mask=False,
                  keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True,
-                 detect_filter='sep', touching='off'):
+                 touching='off', star_radius='catalog', lines=False):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -787,11 +789,14 @@ class ifu_seg2d ():
 
         # a sidecar of an earlier run would describe a run other than this one
         Path(self.outpath).joinpath(self.headname + '_gaia_sources.fits').unlink(missing_ok=True)
-        self.detect_filter = str(detect_filter or 'sep').strip().lower()
         self.touching = str(touching or 'off').strip().lower()
-        if self.detect_filter not in ('sep', 'beam') or self.touching not in ('off', 'dip'):
-            raise ValueError("seg2d_detect_filter must be 'sep' or 'beam' and seg2d_touching 'off' or 'dip'")
+        if self.touching not in ('off', 'dip'):
+            raise ValueError("seg2d_touching must be 'off' or 'dip'")
+        self.lines = bool(lines)
         self.touch_own = {}
+        self.star_radius = str(star_radius or 'catalog').strip().lower()
+        if self.star_radius not in ('catalog', 'light'):
+            raise ValueError("seg2d_star_radius must be 'catalog' or 'light'")
         self.keep_star_pixels, self.holes = bool(keep_star_pixels), float(holes)
         self.whole_field, self.whole_field_sources = bool(whole_field), bool(whole_field_sources)
         self.whole_field_share = float(whole_field_share)
@@ -1122,15 +1127,12 @@ class ifu_seg2d ():
         elif self.region == 'coldhot':
             segmented = self._segment_extract(extc_data, extc_mask_bool & ~blank_mask, extc_wcs, coldhot=True)
         beam_pix = None
-        if self.detect_filter == 'beam' or self.touching == 'dip':      # the beam: fibre and seeing of the header
+        if self.touching == 'dip':      # the beam: fibre and seeing of the header
             beam_pix = aps_ifu_starmask.beam_arcsec(aps_cube_corrections.reference_cube(self.infiles)) \
                 / aps_ifu_gaia.pixel_scale(extc_wcs)
         if segmented is None:
-            found_with = {}
-            if self.detect_filter == 'beam':       # for finding and for the pixels of a detection, not for its light
-                found_with = dict(filter_kernel=aps_ifu_touch.beam_kernel(beam_pix), filter_type='conv')
-            objects, segmap = sep.extract(extc_data_ext, ext_thresh ,minarea = minarea, deblend_nthresh= deblend_nthresh , err=extc_rms, mask=extc_mask_bool, segmentation_map=True,
-                                          deblend_cont=1.0 if self.holey else 0.005, **found_with)
+            objects, segmap = self._detect(extc_data_ext, extc_rms, extc_mask_bool, ext_thresh, minarea,
+                                           deblend_nthresh)
         else:
             objects, segmap = segmented
 
@@ -1163,6 +1165,9 @@ class ifu_seg2d ():
             objects, segmap, self.touch_own = aps_ifu_touch.resolve(extc_data_ext, segmap, objects, light, extc_rms)
             print("seg2d touching: %d detections, %d after joining pieces the light does not dip between; %d sized "
                   "by their own light above the dip" % (before, len(objects), len(self.touch_own)))
+
+        if self.lines and segmented is None and str(self.whiteimage).endswith('_white.fits'):
+            objects, segmap = self._add_line_sources(objects, segmap, extc_wcs)
 
         if unscaled is not None and len(objects) and 'flux' in (objects.dtype.names or ()):
             # fluxes are measured on the image as observed, not on the detection copy
@@ -1480,11 +1485,15 @@ class ifu_seg2d ():
             return data
         x, y, seen = aps_ifu_starmask.place(stars, image, wcs)
         radii = aps_ifu_starmask.radii_arcsec(stars, fwhm)
+        masked = np.ones(len(x), bool)
+        if self.star_radius == 'light':
+            x, y, seen, radii, masked = self._star_light(image, wcs, x, y, seen, radii, scale)
         discs = aps_ifu_starmask.discs(x, y, radii / scale, image.shape)
         all_filled = aps_ifu_starmask.fill(image, aps_ifu_starmask.union(discs, range(len(discs)), image.shape))
         segmap, extended = self._extended_sources(all_filled, wcs, ext_thresh, minarea, fwhm / scale)
         wing = [i for i in range(len(x)) if rules.where[i] == "wing"]
-        over = [i for i in aps_ifu_starmask.overlapping(segmap, extended, discs, x, y, radii / scale) if i not in wing]
+        over = [i for i in aps_ifu_starmask.overlapping(segmap, extended, discs, x, y, radii / scale)
+                if i not in wing and masked[i]]
         ra, dec = wcs.pixel_to_world_values(x, y)
         stars['ra'], stars['dec'] = np.atleast_1d(ra).astype(float), np.atleast_1d(dec).astype(float)
         holes = sorted(over + wing)
@@ -1499,6 +1508,82 @@ class ifu_seg2d ():
               % (inside, len(over), inside - len(over), len(wing)))
         sizing = aps_ifu_starmask.fill(image, aps_ifu_starmask.union(discs, holes, image.shape))
         return np.where(np.isnan(sizing), data, sizing)
+
+    def _star_light(self, image, wcs, x, y, seen, radii, scale):
+        """seg2d_star_radius = light: a star is masked only where its own point-like light shows on the white image,
+        out to where that light falls below the scatter round it (aps_ifu_starlight). Where there is too little data
+        to tell, and for a bright star outside the field, the catalogue radius stays."""
+        rules = self.field_rules
+        stars = rules.stars
+        cube = aps_cube_corrections.reference_cube(self.infiles)
+        fwhm = aps_ifu_starlight.image_fwhm(fits.getheader(cube, 0))
+        every = [(a, b) for a, b in zip(x, y)]
+        others = stars.get('others')
+        if others is not None and len(others['ra']):
+            ox, oy = wcs.world_to_pixel_values(others['ra'], others['dec'])
+            every += list(zip(np.atleast_1d(ox), np.atleast_1d(oy)))
+        x, y, seen, radii = x.copy(), y.copy(), seen.copy(), np.array(radii, float)
+        masked = np.ones(len(x), bool)
+        for i in range(len(x)):
+            if rules.where[i] == 'wing':
+                continue
+            found = aps_ifu_starlight.measure(image, x[i], y[i], scale, fwhm,
+                                              others=[at for k, at in enumerate(every) if k != i])
+            if found is None:
+                continue
+            if found['visible'] and found['point_like']:
+                x[i], y[i], radii[i], seen[i] = found['x'], found['y'], found['radius'], True
+            else:
+                masked[i], radii[i] = False, 0.0
+        print("seg2d star light: %d of %d stars show as a point source" % (int(masked.sum()), len(x)))
+        return x, y, seen, radii, masked
+
+    def _add_line_sources(self, objects, segmap, wcs):
+        """seg2d_lines: what the summed emission lines show (aps_ifu_lines) and the white image does not. A line
+        region that overlaps no detection is one more patch, sized by its own pixels; one that does adds nothing."""
+        observed = self.observed
+        stars = np.zeros(observed.shape, bool)
+        yy, xx = np.indices(observed.shape)
+        for x, y, radius in getattr(self, 'star_holes', None) or []:
+            stars |= np.hypot(xx - x, yy - y) <= radius
+        found = aps_ifu_lines.line_image(self.infiles, mask=stars, **self.white_flags)
+        self.line_summary = dict(lines=[float(l['wave']) for l in found['lines']], n_flipped=int(found['n_flipped']),
+                                 n_added=0)
+        if found['snr'] is None:
+            print("seg2d lines: no line image (%d features, %d in the flipped control)"
+                  % (len(found['lines']), found['n_flipped']))
+            return objects, segmap
+        scale = aps_ifu_gaia.pixel_scale(wcs)
+        area = np.pi * (aps_ifu_starmask.beam_arcsec(aps_cube_corrections.reference_cube(self.infiles))
+                        / scale / 2.0) ** 2
+        outline = aps_ifu_segment.field_outline(observed)
+        snr = np.where(np.isfinite(found['snr']), found['snr'], 0.0)
+        _objects, regions = aps_ifu_segment.extract(snr, aps_ifu_segment.gauss_threshold(outline, area), outline,
+                                                    int(round(area)))
+        segmap = segmap.copy()
+        added = []
+        for label in range(1, int(regions.max()) + 1):
+            region = regions == label
+            if not region.any() or segmap[region].any() or stars[region].any():
+                continue
+            row = np.zeros(1, dtype=objects.dtype)
+            for name, value in aps_ifu_touch.measure(np.where(region, snr, 0.0), region).items():
+                if name in row.dtype.names:
+                    row[name] = value
+            objects = np.concatenate([objects, row])
+            segmap[region] = len(objects)
+            self.touch_own[len(objects) - 1] = region          # its row is the ellipse round these pixels
+            added.append(label)
+        self.line_summary['n_added'] = len(added)
+        print("seg2d lines: %d features, %d patch(es) added where the white image shows no source"
+              % (len(found['lines']), len(added)))
+        return objects, segmap
+
+    def _detect(self, data, rms, mask, threshold, minarea, nthresh):
+        """(objects, segmentation map) of the sources of the white image: the one place the detection is made. Stars,
+        exposure levels, touching pieces, line sources and the patch list are handled round it."""
+        return sep.extract(data, threshold, minarea=minarea, deblend_nthresh=nthresh, err=rms, mask=mask,
+                           segmentation_map=True, deblend_cont=1.0 if self.holey else 0.005)
 
     def _whole_field(self, patch_table, wcs, footprint):
         """What the patch map records beside the rows: the pixels left out, by reason, and for a patch whose ellipse
@@ -2307,8 +2392,9 @@ def ifu_worker_prepare(
     seg2d_whole_field=True,
     seg2d_whole_field_share=0.5,
     seg2d_whole_field_sources=True,
-    seg2d_detect_filter="sep",
-    seg2d_touching="off",
+    seg2d_touching="dip",
+    seg2d_star_radius="light",
+    seg2d_lines=True,
     seg2d_field_target="current",
     seg2d_galaxy_table=None,
     seg2d_star_chi2_margin=9.0,
@@ -2652,8 +2738,9 @@ def ifu_worker_prepare(
             whole_field=seg2d_whole_field,
             whole_field_share=seg2d_whole_field_share,
             whole_field_sources=seg2d_whole_field_sources,
-            detect_filter=seg2d_detect_filter,
             touching=seg2d_touching,
+            star_radius=seg2d_star_radius,
+            lines=seg2d_lines,
             field_target=seg2d_field_target,
             galaxy_table=seg2d_galaxy_table,
             star_chi2_margin=seg2d_star_chi2_margin,
@@ -3047,11 +3134,13 @@ def ifu_runner(options=None):
             (("--seg2d_star_mask",), dict(type=str2bool, default=True,
                 help="LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an "
                      "extended source is excluded from every spectrum (doc/aps_ifu_gaia.md)")),
-            (("--seg2d_detect_filter",), dict(type=str, default="sep", choices=("sep", "beam"),
-                help="'beam': find sources with a filter of the fibre and seeing width (their light is not filtered)")),
-            (("--seg2d_touching",), dict(type=str, default="off", choices=("off", "dip"),
+            (("--seg2d_touching",), dict(type=str, default="dip", choices=("off", "dip"),
                 help="'dip': join touching detections the light hardly dips between, and size a fainter one that "
                      "stays apart by its own light above the dip")),
+            (("--seg2d_star_radius",), dict(type=str, default="light", choices=("light", "catalog"),
+                help="'light': mask a star only where its point-like light shows, as far as it shows")),
+            (("--seg2d_lines",), dict(type=str2bool, default=True,
+                help="add a patch where the emission lines show a source the white image does not")),
             (("--seg2d_keep_star_pixels",), dict(type=str2bool, default=False,
                 help="keep the pixels of the masked stars in ExGal and Gal (never in sizing or classification)")),
             (("--seg2d_whole_field",), dict(type=str2bool, default=True,
@@ -3204,8 +3293,9 @@ def ifu_runner(options=None):
         seg2d_whole_field=args.seg2d_whole_field,
         seg2d_whole_field_share=args.seg2d_whole_field_share,
         seg2d_whole_field_sources=args.seg2d_whole_field_sources,
-        seg2d_detect_filter=args.seg2d_detect_filter,
         seg2d_touching=args.seg2d_touching,
+        seg2d_star_radius=args.seg2d_star_radius,
+        seg2d_lines=args.seg2d_lines,
         seg2d_field_target=args.seg2d_field_target,
         seg2d_galaxy_table=args.seg2d_galaxy_table,
         seg2d_star_chi2_margin=args.seg2d_star_chi2_margin,

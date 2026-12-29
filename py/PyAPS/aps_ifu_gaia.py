@@ -674,7 +674,7 @@ class FieldRules:
         for key, name in (("GAIAREL", "release"), ("GAIADATE", "date"), ("GAIASRV", "service"),
                           ("GAIASUM", "sha256"), ("GAIAQRY", "query"), ("GAIAERR", "error")):
             if name in provenance:
-                header[key] = str(provenance[name]).encode("ascii", "replace").decode()[:1000]
+                header[key] = " ".join(str(provenance[name]).split()).encode("ascii", "replace").decode()[:1000]
         if self.offset is not None:
             header["GAIADE"], header["GAIADN"] = self.offset
         if self.peak is not None:
