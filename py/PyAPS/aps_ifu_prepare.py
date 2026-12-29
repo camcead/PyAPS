@@ -1257,8 +1257,10 @@ class ifu_seg2d ():
         patch_table['id'] = [0]
         patch_table['RA_icrs'] = [self.icrs_param['RA_CENT']] * u.degree
         patch_table['DEC_icrs'] = [self.icrs_param['DEC_CENT']] * u.degree
-        patch_table['A_world'] = [self.icrs_param['RA_WIDTH']] * u.degree
-        patch_table['B_world'] = [self.icrs_param['DEC_WIDTH']] * u.degree
+        width, height = whole_field_axes(getattr(self, 'infiles', None),
+                                         self.icrs_param['RA_WIDTH'], self.icrs_param['DEC_WIDTH'])
+        patch_table['A_world'] = [width] * u.degree
+        patch_table['B_world'] = [height] * u.degree
         patch_table['angle'] = [0.0] * u.degree
         patch_table['flag'] = [0.0]
         patch_table['type'] = ['C'] # type M:mask, T: Target, C: Centre
@@ -1414,6 +1416,16 @@ def str_to_array(s):
     return np.array([float(value) for value in s.split(',')])
 
 
+def whole_field_axes(infiles, width, height):
+    """Axes of the whole-field patch. An mIFU bundle is one patch: its ellipse goes through the corners of the cube,
+    so that no fibre is cut off. A LIFU keeps the ellipse inside the cube."""
+    if not infiles:
+        return width, height
+    header = fits.getheader(aps_cube_corrections.reference_cube(infiles), 0)
+    grow = np.sqrt(2.0) if aps_cube_corrections.ifu_mode(header) == "MIFU" else 1.0
+    return width * grow, height * grow
+
+
 def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     """
     Create a minimal single-target patch file from the IFU field centre.
@@ -1446,6 +1458,7 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     patch_table['id']       = [0]
     patch_table['RA_icrs']  = [ra_cent]  * u.degree
     patch_table['DEC_icrs'] = [dec_cent] * u.degree
+    ra_width, dec_width = whole_field_axes(infiles, ra_width, dec_width)
     patch_table['A_world']  = [ra_width]  * u.degree
     patch_table['B_world']  = [dec_width] * u.degree
     patch_table['angle']    = [0.0]      * u.degree

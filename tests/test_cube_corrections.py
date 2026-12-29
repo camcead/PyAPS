@@ -1,4 +1,7 @@
 """Corrections for CPS IFU cubes: flux per spaxel, WCS position, errors of bins that share fibres."""
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -322,14 +325,14 @@ def test_monte_carlo_errors_repeat_for_the_same_data():
     assert callable(lsindex_spec.lsindex)
 
 
-def _arm(path, camera, shape, crpix):
+def _arm(path, camera, shape, crpix, mode="LIFU"):
     """a cube file with the headers the grid functions read"""
     header = fits.Header()
     header.update(CTYPE1="RA---TAN", CTYPE2="DEC--TAN", CRVAL1=150.0, CRVAL2=60.0, CRPIX1=crpix[0], CRPIX2=crpix[1],
                   CD1_1=-0.5 / 3600, CD1_2=0.0, CD2_1=0.0, CD2_2=0.5 / 3600, CUNIT1="deg", CUNIT2="deg",
                   APSWCSFX=True)
     primary = fits.PrimaryHDU()
-    primary.header.update(CAMERA=camera, OBSMODE="LIFU")
+    primary.header.update(CAMERA=camera, OBSMODE=mode)
     hdus = [primary] + [fits.ImageHDU(np.zeros(shape, np.float32), header) for _ in range(6)]
     fits.HDUList(hdus).writeto(path)
     return str(path)
@@ -372,3 +375,21 @@ def test_a_plane_of_one_arm_is_moved_to_the_reference_grid_without_interpolation
     assert cc.on_reference_grid(blue, blue, moved) is moved
     common = cc.common_footprint(blue, [blue, red])
     assert common.shape == (20, 18) and common[:, 2:].all() and not common[:, :2].any()
+
+
+def test_an_mifu_is_one_patch_that_holds_the_whole_cube(tmp_path):
+    from PyAPS.aps_ifu_prepare import whole_field_axes
+
+    mifu = _arm(tmp_path / "m.fit", "WEAVEBLUE", (20, 16), (8.0, 10.0), mode="MIFU")
+    lifu = _arm(tmp_path / "l.fit", "WEAVEBLUE", (20, 16), (8.0, 10.0))
+    assert whole_field_axes([lifu], 2.0, 4.0) == (2.0, 4.0)
+    a, b = whole_field_axes([mifu], 2.0, 4.0)
+    assert (1.0 / (a / 2)) ** 2 + (2.0 / (b / 2)) ** 2 == pytest.approx(1.0)        # through the corners
+
+
+def test_shipped_mifu_configs_do_not_segment():
+    root = Path(__file__).resolve().parents[1] / "configs" / "ExGal_configs"
+    for name in ("LR11", "LR21", "LR41", "HR11", "HR21", "HR41"):
+        flat = json.dumps(json.loads((root / f"MIFU{name}.json").read_text()))
+        for key in ("seg2d_extract", "seg2d_exclude_ctarg", "seg3d", "seg3d_merge"):
+            assert f'"{key}": "False"' in flat

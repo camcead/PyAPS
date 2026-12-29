@@ -6,6 +6,13 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU: an mIFU bundle is one patch, 2026-12-28)
+
+- The MIFU settings have `seg2d_extract` and `seg2d_exclude_ctarg` "False": no source extraction, the whole bundle is
+  one patch, classified and analysed as a LIFU patch. Until now the runner asked for this but the settings files had
+  priority and switched extraction on. To segment mIFU later, change these keys.
+- The whole-field patch of an mIFU is the ellipse through the corners of the cube, so no fibre is outside it.
+
 ### Fixed (IFU: arm cubes of one observation that differ in size, 2026-12-28)
 
 - CPS can write the two arm cubes of one observation with different widths or heights (same pixel scale). An APS
