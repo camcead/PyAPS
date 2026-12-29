@@ -985,7 +985,7 @@ import sys
 import numpy as np
 
 import PyAPS
-from PyAPS import aps_constants
+from PyAPS import aps_constants, aps_ferre_pca, aps_ferre_regrid
 from PyAPS.aps_utils import l1_fileinfo, none_or_str, print_args, str2bool
 from PyAPS.aps_common_args import build_common_parser, resolve_common_args
 
@@ -1013,6 +1013,10 @@ def gal_runner(options=None):
             (("--IFU_params",), dict(type=none_or_str, default=None)),
             (("--ferre_exe",), dict(type=none_or_str, default=None)),
             (("--ferre_templates",), dict(type=none_or_str, default=None)),
+            (("--pca_templates",), dict(type=none_or_str, default=None,
+                help="folder of the PCA-compressed FERRE grids (aps_ferre_pca); default: off, full grids")),
+            (("--regrid",), dict(type=none_or_str, default=None,
+                help="True: spectra on the pixels of the FERRE grid, no interpolation of every model (aps_ferre_regrid); default: off")),
             (("--ferre_grid_ids",), dict(type=none_or_str, default=None)),
             (("--ferre_grid_prefix",), dict(type=none_or_str, default=None)),
             (("--rvs_config",), dict(type=none_or_str, default=None)),
@@ -1063,6 +1067,9 @@ def gal_runner(options=None):
     wlranges, arms_ratio = resolved.wlranges, resolved.arms_ratio
     aps_ids, targsrvy, targclass, mask_aps_ids = (
         resolved.aps_ids, resolved.targsrvy, resolved.targclass, resolved.mask_aps_ids)
+
+    aps_ferre_regrid.enable(args.regrid)
+    aps_ferre_pca.enable(args.pca_templates)       # the patch and bin workers inherit it
 
     ferre_grid_ids = (
         [x.strip() for x in args.ferre_grid_ids.split(",")]

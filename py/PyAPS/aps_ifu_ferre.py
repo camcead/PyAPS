@@ -402,6 +402,7 @@ def mknml_ifu(synthfiles, path, pixel, grid_id, order, nthreads=1):
         FERRE control parameters
     """
     from PyAPS.aps_ferre import head_synth
+    from PyAPS.aps_ferre_pca import synthfiles_for_run
     
     root = os.path.join(path, pixel)
     header = head_synth(synthfiles[0])
@@ -413,6 +414,7 @@ def mknml_ifu(synthfiles, path, pixel, grid_id, order, nthreads=1):
     nml['INDV'] = ' '.join(map(str, np.arange(ndim) + 1))
     
     # Add all synthfiles - these should be full paths to template files, not joined with path
+    synthfiles = synthfiles_for_run(synthfiles)          # unchanged unless --pca_templates
     for i in range(len(synthfiles)):
         nml['SYNTHFILE(' + str(i + 1) + ')'] = "'" + synthfiles[i] + "'"
     
@@ -446,13 +448,16 @@ class FerreTimeout(RuntimeError):
 
 def _grid_file(ferre_templates, grid_prefix, grid_id, targs_mode, setup):
     """the grid header of one grid and setup, as run_ferre_on_bin chooses it (None when there is none)"""
+    from PyAPS.aps_ferre import mos_grid_for_mifu
     names = [f'{grid_prefix}_rweave{grid_id}.hdr']
     if setup:
         names = [f'{grid_prefix}_rweave{grid_id}-{targs_mode.replace(" ", "")}_{setup}.hdr',
                  f'{grid_prefix}_rweave{grid_id}-{setup}.hdr'] + names
-    for name in names:
+    for i, name in enumerate(names):
         if os.path.exists(os.path.join(ferre_templates, name)):
             return os.path.join(ferre_templates, name)
+        if setup and i == 0 and mos_grid_for_mifu(os.path.join(ferre_templates, name)):
+            return mos_grid_for_mifu(os.path.join(ferre_templates, name))       # mIFU without its own grid
     return None
 
 
@@ -536,7 +541,9 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
         return None
     
     # Import required functions from original aps_ferre
-    from PyAPS.aps_ferre import FERRE_TIMEOUT_CODE, ferre_exe_worker, opfmerge
+    from PyAPS import aps_ferre_regrid
+    from PyAPS.aps_constants import large_error
+    from PyAPS.aps_ferre import FERRE_TIMEOUT_CODE, ferre_exe_worker, lambda_synth, mos_grid_for_mifu, opfmerge
     
     # Extract info from configs_gal
     orig_setups = configs_gal.get('orig_setups', [''])
@@ -559,6 +566,7 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
     
     # Prepare FERRE control files for each grid
     cmdstr_list = []
+    regrid_jobs = {}
     
     for grid_id in grid_ids:
         # Build synthfile list for this grid
@@ -576,7 +584,9 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
                 gridfile = os.path.join(ferre_templates,
                                        f'{grid_prefix}_rweave{grid_id}-{targs_mode.replace(" ","")}_{setup}.hdr')
             
-            # Check if this specific template exists
+            # Check if this specific template exists (mIFU without its own grid: the MOS one)
+            if not os.path.exists(gridfile):
+                gridfile = mos_grid_for_mifu(gridfile) or gridfile
             if not os.path.exists(gridfile):
                 # Try without the mode prefix (e.g., n_rweave1-BLUEL11.hdr)
                 gridfile_alt = os.path.join(ferre_templates,
@@ -603,6 +613,15 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
         nml = mknml_ifu(synthfiles, work_dir, pixel, grid_id, 
                        maxorder[grid_id], nthreads=1)
         
+        # --regrid: the spectrum on the pixels of this grid, so that ferre.x does not interpolate every model
+        nmlfile = f'{pixel}.nml{grid_id}'
+        if aps_ferre_regrid.enabled():
+            root = os.path.join(work_dir, pixel)
+            regrid_jobs[os.path.join(work_dir, nmlfile)] = aps_ferre_regrid.prepare(
+                nml, root, grid_id, [bin_id], *[np.loadtxt(f'{root}.{ext}') for ext in ('wav', 'frd', 'err')],
+                [np.loadtxt(f'{root}-{setup}.wav').size for setup in orig_setups], [lambda_synth(s) for s in synthfiles],
+                large_error)
+
         # Write control file
         nmlfile = f'{pixel}.nml{grid_id}'       # one control file per bin AND grid: bins run side by side in one directory (a shared input.nml_<grid> would be overwritten by the next bin)
         writenml(nml, nmlfile=nmlfile, path=work_dir)
@@ -632,6 +651,8 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
             # Check if output files exist even if FERRE returned exit code 1
             # (IEEE underflow warnings cause exit code 1 but results are valid)
             opf_file = os.path.join(work_dir, f'{pixel}.opf{grid_id}')
+            if cmdstr[0] in regrid_jobs and os.path.exists(opf_file):
+                aps_ferre_regrid.finish(regrid_jobs[cmdstr[0]])     # model and chi^2 back on the observed pixels
             
             if success or os.path.exists(opf_file):
                 # Either clean success or output file exists despite warnings

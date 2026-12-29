@@ -6,6 +6,14 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (FERRE: PCA-compressed grids, 2026-12-29)
+
+- `pca_grids_FR` / `templates_FR_PCA` (`--pca_templates` of `aps_ferre` and `aps_ifu_Gal`), off by default: FERRE reads
+  compressed versions of the grids. Built with `tools/ferre_pca` (doc/aps_ferre.md, 4.4).
+- `regrid_FR` (`--regrid`), off by default: the spectra are put on the pixels of the FERRE grid once, instead of every model on
+  the observed pixels; much less CPU time with the same `ferre.x` (doc/aps_ferre.md, 4.5).
+- FERRE on mIFU data uses the MOS grids when there is no mIFU grid, and says so in the log (4.6).
+
 ### Security (lock file: certifi 2026.11.20, pillow 13.0.0, 2026-12-29)
 
 - `requirements-lock-20261006.txt`: the versions of certifi and pillow with published critical flaws are raised.

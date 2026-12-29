@@ -132,6 +132,8 @@ giant and main-sequence stars at low resolution.
 **PCA-compressed grids** store synthetic spectra in principal component form to
 reduce disk space and memory footprint. FERRE handles the decompression internally.
 
+See 4.4 for the switch and the limits.
+
 ### 4.3 Grid file naming
 
 Grid files follow the convention:
@@ -146,6 +148,45 @@ Example: `GKgiant_LR-MOS_BLUEL11.hdr` for blue-arm LR MOS data.
 For single-arm runs the arm suffix is omitted; for multi-arm runs each arm gets its
 own matching grid file. FERRE reads all arm grids simultaneously and fits the
 concatenated spectrum.
+
+### 4.4 PCA-compressed grids (`pca_grids_FR`, `--pca_templates`)
+
+Off by default. With `pca_grids_FR: 'True'` the MOS FR and the IFU_Gal stages give FERRE the compressed version of a grid
+from `templates_FR_PCA`, if there is one; otherwise the full grid. Nothing else changes: the grid prefix (`m`, `n`), the
+wavelengths, limits, FWHM and LSF files still come from the headers of the full grids, which must stay in `templates_FR`.
+The old prefix `p` is a different, unused name and is not needed.
+
+- **LSF.** FERRE interpolates the coefficients, expands them to the pixels of the full grid and then convolves with the
+  LSF of the target (`LSF=14`). The grids are compressed at their own resolution, without any extra convolution.
+- **File.** `NPCA` holds the number of pixels of each section; `NPIX` is the number of coefficients. All sections have the
+  same number of components (a condition of FERRE). FERRE cannot read two PCA files in one run, so the two arms are in one
+  file, `<grid>-<MODE>_<ARM1>+<ARM2>`, with one namelist block (`MULTI`) per arm.
+- **Basis.** No mean is subtracted and the coefficients scale with the flux, so interpolating coefficients is the same as
+  interpolating fluxes, up to the truncation.
+- **Accuracy.** Section widths and components are chosen so that the truncation moves the parameters by less than 0.3 of
+  the noise error (rms over the grid) at S/N 100 per pixel in LR and 50 in HR.
+- **Build.** `tools/ferre_pca/build_all.sh <templates_FR> <templates_FR_PCA> m "1 2 3 4 5" "LIFU MOS"`. The full grids are
+  only read. `<name>.json` beside each file records the choice and the comparison of every spectrum with the full grid.
+
+### 4.5 Spectra on the grid pixels (`regrid_FR`, `--regrid`)
+
+Off by default; works with full and PCA grids. `ferre.x` interpolates every trial model to the observed wavelengths
+(`WINTER=2`) and searches the grid pixels from the first one each time: about 90% of its CPU time. With this option each
+spectrum is put once on the pixels of the grid (`aps_ferre_regrid`), `ferre.x` compares pixel by pixel (`WINTER=0`), and
+the model is put back on the observed pixels, so the later steps find the usual files. `ferre.x` itself is unchanged.
+
+- **Accuracy.** `WINTER=2` interpolates linearly, which smooths each model a little. The regridded spectrum is interpolated
+  with a cubic, so the result is not identical to that of `WINTER=2`: at S/N 100 the difference can exceed the quoted
+  error, and tests with synthetic spectra that favour neither method show a smaller bias with this option.
+- **Edges.** Where the grid goes on beyond the data, the running mean (`NCONT`) of the model uses pixels that the data do
+  not have. The outer `NCONT / 2` pixels of each arm are therefore masked (about 13 Angstrom in LR, 30 Angstrom in HR).
+- **Continuum.** `NCONT` is scaled so that it spans the same number of Angstrom on the grid.
+- **chi^2.** `LOG(chi^2)` in `.opf` is computed again on the observed pixels, so grids are compared as before.
+
+### 4.6 mIFU
+
+mIFU has the resolution of MOS and no grids of its own. If the grid `<prefix>_rweave<id>-MIFU_<setup>` does not exist, the MOS
+grid is used (full and PCA), with one line per grid in the log. An mIFU grid is preferred if there is one.
 
 ---
 

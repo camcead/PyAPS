@@ -23,6 +23,8 @@ import PyAPS
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class,l1_fileinfo, gen_targlist, overlap_finder, add_extra_columns, index_in_class, check_and_fix_overlap, vectorized_snr_calculation
 from PyAPS.aps_common_args import build_common_parser, resolve_common_args
 from PyAPS import aps_constants
+from PyAPS import aps_ferre_pca
+from PyAPS import aps_ferre_regrid
 from PyAPS import aps_stellar_err_cal
 from PyAPS.apsPlot.ferre import make_fr_plot
 import shutil
@@ -134,6 +136,31 @@ def _flag_fr(names, params, errors, snr, lchi, limits=None, merge_failed=False):
 
 #################################################
 
+_mifu_reported = set()
+
+
+def mos_grid_for_mifu(synthfile):
+    """
+    The MOS grid that stands for a missing MIFU grid (`<grid>-MIFU_<setup>.hdr`), or None.
+
+    mIFU fibres are MOS fibres and have the MOS resolution, so they share the grids. A MIFU grid, if one is ever made, is
+    found before this is asked. The binned setups (L21, L41, H21, H41) use the unbinned grid, as in find_template_file.
+    The substitution is printed once per grid.
+    """
+    folder, name = os.path.split(synthfile)
+    if '-MIFU_' not in name:
+        return None
+    mos = name.replace('-MIFU_', '-MOS_')
+    for candidate in (mos, re.sub(r'([LH])(21|41)', r'\g<1>11', mos)):
+        path = os.path.join(folder, candidate)
+        if os.path.exists(path):
+            if synthfile not in _mifu_reported:
+                _mifu_reported.add(synthfile)
+                print(f'FERRE: no mIFU grid {name}, the MOS grid {candidate} is used (same fibres and resolution)', flush=True)
+            return path
+    return None
+
+
 def find_template_file(synthfile: str) -> str:
     """
     Find template file with fallback to alternative resolution versions.
@@ -168,6 +195,11 @@ def find_template_file(synthfile: str) -> str:
     # Check if fallback is different from original and if it exists
     if fallback_file != synthfile and os.path.exists(fallback_file):
         return fallback_file
+
+    # mIFU: same fibres and resolution as MOS, so the MOS grid serves when there is no MIFU grid
+    mos_file = mos_grid_for_mifu(synthfile)
+    if mos_file:
+        return mos_file
 
     # Neither file exists - raise original error
     raise FileNotFoundError(
@@ -549,6 +581,7 @@ def mknml(synthfiles, path, pixel, k, order, nthreads=1, setups=None):
     nml['NDIM']=ndim
     nml['NOV']=ndim
     nml['INDV']=' '.join(map(str,np.arange(ndim)+1))
+    synthfiles = aps_ferre_pca.synthfiles_for_run([os.path.join(path, s) for s in synthfiles])   # unchanged unless --pca_templates
     for i in range(len(synthfiles)): nml['SYNTHFILE('+str(i+1)+')'] = "'"+os.path.join(path,synthfiles[i])+"'"
     nml['PFILE'] = "'"+root+".vrd"+"'"
     nml['FFILE'] = "'"+root+".frd"+"'"
@@ -2261,6 +2294,7 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
     print('--> Preparing FERRE control files (input.nml_[seq]) and grids...')
 
     cmdstr_list = []
+    regrid_jobs = {}
     for grid_k, grid in enumerate(grids):
         grid_id_k = grid_ids[grid_k]
 
@@ -2342,6 +2376,12 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
         # Prepare ferre control file
         nml = mknml(synthfiles, path, pixel, grid_id_k, maxorder[grid_id_k], nthreads=ferre_threads_per_process(nthreads, len(grid_ids)), setups=setups_original)
 
+        # --regrid: the spectra on the pixels of this grid, so that ferre.x does not interpolate every model
+        if aps_ferre_regrid.enabled():
+            regrid_jobs[grid_id_k] = aps_ferre_regrid.prepare(
+                nml, os.path.join(path, pixel), grid_id_k, ids, xx, yy, eyy, [len(np.array(w)) for w in targs_wavelist],
+                [grid_wave_map[grid_id_k][s] for s in targs_setups], aps_constants.large_error)
+
         nmlfile = 'input.nml_' + str(grid_id_k)
         writenml(nml, nmlfile=nmlfile, path=path)
         writenml(nml, path=path)
@@ -2384,6 +2424,12 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
     print('--- Waiting for all jobs to be finished. Please be patient ;)')
     mpprocs.close()
     mpprocs.join()
+
+    for grid_id, job in regrid_jobs.items():      # models and chi^2 back on the observed pixels
+        try:
+            aps_ferre_regrid.finish(job)
+        except Exception as e:                    # the grid then has no model file and is left out below
+            print(f"WARNING: grid {grid_id}: results could not be put back on the observed pixels: {e}")
 
     # Check results
     print("\n" + "="*80)
@@ -2511,6 +2557,11 @@ def ferre_weave(options=None):
                                    help="The input fits file, contains the Radial velocities table")),
             (("--templates",), dict(type=none_or_str, default=None, required=True,
                                      help="The full path of templates for PyFERRE")),
+            (("--pca_templates",), dict(type=none_or_str, default=None, required=False,
+                                         help="Folder of the PCA-compressed grids (aps_ferre_pca); default: off, full grids")),
+            (("--regrid",), dict(type=none_or_str, default=None, required=False,
+                                  help="True: each spectrum is put once on the pixels of the grid and ferre.x does not "
+                                       "interpolate every model (aps_ferre_regrid); default: off")),
             (("--grid_ids",), dict(type=none_or_str, default=None, required=False,
                                     help="comma-separated list of grid IDs")),
             (("--outspec",), dict(type=str2bool, default=False, required=False,
@@ -2626,6 +2677,10 @@ def ferre_weave(options=None):
     if not os.path.isfile(args.ferre_exe):
         sys.exit('No FERRE executable file found')
 
+
+    aps_ferre_regrid.enable(args.regrid)
+    if aps_ferre_pca.enable(args.pca_templates):
+        print('FERRE: PCA-compressed grids from %s' % (args.pca_templates))
 
     if not os.path.exists(args.templates):
         sys.exit('TEMPLATES directory: %s does not exist'%(args.templates))
