@@ -355,7 +355,7 @@ def write_detection(infiles, headname, outpath, arms, aps_ids, shape, header, we
     outfile = Path(outpath) / f"{headname}_white_det.fits"
     outfile.unlink(missing_ok=True)
     result = aps_ifu_expscale.exposure_scale(infiles, **apsob_flags)
-    record = {key: result[key] for key in ("gain", "error", "applied", "note")}
+    record = {key: result[key] for key in ("gain", "error", "applied", "note", "weights")}
     (Path(outpath) / f"{headname}_expscale.json").write_text(json.dumps(record))
     if not any(any(a) for a in result["applied"]):
         return None
@@ -376,6 +376,7 @@ def write_detection(infiles, headname, outpath, arms, aps_ids, shape, header, we
     image = np.where(good, total / np.maximum(weight, 1e-6), image)
     hdr = header.copy()
     hdr["APSDET"] = (True, "detection only: exposures scaled and smoothed")
+    hdr["APSDETW"] = (result["weights"], "CPS overlap weights used: old or fixed")
     hdr["APSDETSM"] = (float(smooth), "arcsec, Gaussian sigma of the smoothing")
     for k, (gain, applied) in enumerate(zip(result["gain"], result["applied"])):
         for e, (g, used) in enumerate(zip(gain, applied)):

@@ -42,3 +42,16 @@ def test_spaxel_factor_undoes_the_mix():
     x1 = np.array([10.0, 13.0]); y1 = np.array([10.0, 10.0]); exposure = np.array([0, 1])
     factor = expscale.spaxel_factor(x1, y1, exposure, [1.0, 2.0], (20, 24), 2.6, 1.0)
     assert factor[9, 8] == pytest.approx(1.0) and factor[9, 14] == pytest.approx(0.5) and factor[0, 0] == 1.0
+
+
+def test_cps_weights_choice_is_explicit(monkeypatch):
+    from PyAPS import aps_cube_corrections as corr
+
+    monkeypatch.delenv("APS_CPS_WEIGHTS", raising=False)
+    assert corr.cps_weights_choice() == "old"
+    x, y = np.array([10.0]), np.array([10.0])          # a fibre on the centre of pixel (9, 9), 0-based
+    for choice, centre in (("fixed", (9.0, 9.0)), ("old", (10.0, 10.0))):
+        w = corr.cps_weight_matrix(x, y, 20, 20, 2.6, choice).toarray().reshape(20, 20)
+        rows, cols = np.indices(w.shape)
+        found = ((rows * w).sum() / w.sum(), (cols * w).sum() / w.sum())
+        assert np.allclose(found, centre, atol=0.35)

@@ -107,11 +107,11 @@ def fit_gains(x, y, value, error, exposure, diameter):
     return gain, sigma
 
 
-def spaxel_factor(x1, y1, exposure, gains, shape, radius_pix, scale):
+def spaxel_factor(x1, y1, exposure, gains, shape, radius_pix, scale, weights_choice=None):
     """(ny, nx) factor scale / sum_e share_e g_e from the CPS overlap weights; 1 where no fibre reaches.
     x1, y1: 1-based positions on the grid CPS built."""
     ny, nx = shape
-    weights = aps_cube_corrections.cps_weight_matrix(x1, y1, nx, ny, radius_pix)
+    weights = aps_cube_corrections.cps_weight_matrix(x1, y1, nx, ny, radius_pix, weights_choice)
     total = np.asarray(weights @ np.ones(len(exposure))).ravel()
     mixed = np.asarray(weights @ np.asarray(gains, float)[exposure]).ravel()
     out = np.ones(nx * ny)
@@ -131,17 +131,20 @@ def _arm_fibres(single, header, apsob_flags):
     return x, y, light.image[ok] - (np.median(sky) if sky.size >= 5 else 0.0), light.error[ok]
 
 
-def exposure_scale(infiles, nsigma=NSIGMA, **apsob_flags):
+def exposure_scale(infiles, nsigma=NSIGMA, weights=None, **apsob_flags):
     """Per-arm, per-spaxel factor that brings the exposures behind the cube(s) `infiles` to one level.
 
     Returns a dict: "factor" list of (ny, nx) arrays on the grid of the cube (aps_ifu_collapse.cube_grid), one per
     arm in wavelength order; "gain", "error" per arm and exposure (relative); "applied" per arm (bool per exposure);
     "note" (str). All factors are 1 when the exposures agree or cannot be compared, and when the single exposures
-    are missing, which the note says. `apsob_flags` are those of aps_ifu_collapse.load_arms."""
+    are missing, which the note says. `weights`: "old" (default) or "fixed", the CPS that built the cubes
+    (aps_cube_corrections.cps_weights_choice), returned as "weights". `apsob_flags` are those of
+    aps_ifu_collapse.load_arms."""
+    weights = aps_cube_corrections.cps_weights_choice(weights)
     infiles = [str(f) for f in infiles]
     shape, _header = aps_ifu_collapse.cube_grid(infiles)
     order = sorted(infiles, key=lambda f: float(fits.getheader(f, 1).get("CRVAL3", 0.0)))
-    out = dict(factor=[np.ones(shape) for _ in order], gain=[], error=[], applied=[], note="")
+    out = dict(factor=[np.ones(shape) for _ in order], gain=[], error=[], applied=[], note="", weights=weights)
     reference = aps_cube_corrections.reference_cube(infiles)
     grid = fits.getheader(reference, 1)                         # the grid CPS built, not the corrected one
     primary = fits.getheader(reference, 0)
@@ -169,13 +172,15 @@ def exposure_scale(infiles, nsigma=NSIGMA, **apsob_flags):
         if applied.any() and light.sum() > 0 and (light / gains).sum() > 0:
             scale = float(light.sum() / (light / gains).sum())
         if applied.any():
-            out["factor"][k] = spaxel_factor(x, y, exposure, gains, shape, 0.5 * diameter / pixel, scale)
+            out["factor"][k] = spaxel_factor(x, y, exposure, gains, shape, 0.5 * diameter / pixel, scale, weights)
         if not np.isfinite(sigma).all():
             notes.append(f"arm {k}: too little common light to compare every exposure; those kept")
         out["gain"].append([float(v) for v in np.exp(log_gain)])
         out["error"].append([float(v) for v in np.exp(log_gain) * sigma])
         out["applied"].append([bool(v) for v in applied])
     out["note"] = "; ".join(notes)
+    print("exposure scale: CPS overlap weights '%s' (no header says which CPS built a cube; APS_CPS_WEIGHTS=fixed "
+          "for cubes of the fixed one)" % weights)
     for k in range(len(order)):
         print("exposure scale arm %d: gain %s +- %s applied %s" % (
             k, np.round(out["gain"][k], 3).tolist(), np.round(out["error"][k], 3).tolist(), out["applied"][k]))
