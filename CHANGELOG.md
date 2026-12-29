@@ -6,6 +6,11 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU seg3d verification reads the single exposures through APSOB, 2026-12-29)
+- The verification of seg3d candidates reads fibres through `APSOB` and takes their positions from the columns
+  `aps_ifu_positions.placement_column` names, as the rest of PyAPS does. APSOB masks more pixels than a direct read of
+  the file; the values of the pixels both keep are the same.
+
 ### Added (IFU seg3d searches only outside the seg2d sources, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `seg3d_outside_seg2d`: the map of `aps_ifu_exclusion` is what the line search and its controls leave alone.
 

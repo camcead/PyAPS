@@ -29,8 +29,9 @@ from astropy.io import fits
 from astropy.table import Table, vstack
 from scipy import ndimage, stats
 
-from PyAPS import aps_cube_corrections
-from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
+from PyAPS import aps_cube_corrections, aps_ifu_positions
+from PyAPS.aps_ifu_spaxel_contrib import fibre_columns, resolve_single_exposure_files
+from PyAPS.aps_utils import APSOB
 
 FWHM_SIGMA = 2.3548200450309493
 LIGHT_KMS = 299792.458
@@ -171,25 +172,41 @@ def is_absorption(sign, cont_sigma, line_to_cont) -> bool:
 # The single exposures
 # ----------------------------------------------------------------------
 
-def read_fibres(path: str) -> dict:
+def load_single(path: str, pair: str = "FIBRE") -> dict:
+    """The fibres of one single L1 file as PyAPS reads them (APSOB: CCD gaps and bad regions carry no weight; counts,
+    air wavelengths), in the order of the FIBTABLE and placed by the column pair ``pair`` ("FIBRE" or "TARG", the one
+    the cube was built with). noss: the spectra before sky subtraction."""
+    flags = dict(sens_corr=False, mask_gaps=True, safe_mask_gaps=True, tellurics=False, vacuum=False, arms_ratio=None,
+                 join_arms=False, collapse=False, normalize_ivar=False)
+    table = fibre_columns(path)
+    row = {int(n): i for i, n in enumerate(fits.getdata(path, "FIBTABLE")["FIBREID"])}   # APSOB numbers fibres by it
+    out = {}
+    for name, skysub in (("data", True), ("noss", False)):
+        ob = APSOB([path], skysub=skysub, **flags)
+        wave = np.asarray(ob.wavelist()[0], float)
+        flux = np.zeros((len(row), len(wave)), np.float32)
+        ivar = np.zeros_like(flux)
+        for target in ob.data():
+            i = row[int(target.aps_id)]
+            flux[i], ivar[i] = np.nan_to_num(target.spectra[0].flux), np.nan_to_num(target.spectra[0].ivar)
+        out[name] = flux
+        if skysub:
+            out.update(wave=wave, ivar=ivar)
+    ra, dec = (table[pair + "RA"], table[pair + "DEC"])
+    return dict(out, ra=ra, dec=dec, use=table["TARGUSE"] == "T")
+
+
+def read_fibres(path: str, pair: str = "FIBRE") -> dict:
     """One single L1 file: wavelengths (air), fibre positions, target fibres, spectra with the continuum of every
     fibre removed (``d``), inverse variance, the block continuum (``cont``) and the broad-band level per fibre."""
-    with fits.open(path) as hdul:
-        arm = hdul[1].name.split("_")[0]
-        header = hdul[arm + "_DATA"].header
-        step = float(header.get("CD1_1", header.get("CDELT1")))
-        wave = header["CRVAL1"] + (np.arange(header["NAXIS1"]) + 1 - header.get("CRPIX1", 1)) * step
-        data = np.nan_to_num(np.asarray(hdul[arm + "_DATA"].data, np.float32))
-        ivar = np.nan_to_num(np.asarray(hdul[arm + "_IVAR"].data, np.float32))
-        table = hdul["FIBTABLE"].data
-        ra, dec = np.asarray(table["FIBRERA"], float), np.asarray(table["FIBREDEC"], float)
-        use = np.array([str(x).strip() for x in table["TARGUSE"]]) == "T"
-        sky = None
-        if arm + "_DATA_NOSS" in hdul:                        # before sky subtraction, minus after it
-            noss = np.nan_to_num(np.asarray(hdul[arm + "_DATA_NOSS"].data, np.float32))
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                sky = np.nan_to_num(np.nanmedian(np.where((data != 0) & (noss != 0), noss - data, np.nan), axis=0))
+    one = load_single(path, pair)
+    wave, data, ivar, ra, dec, use, noss = (one[k] for k in ("wave", "data", "ivar", "ra", "dec", "use", "noss"))
+    step = float(wave[1] - wave[0])
+    sky = None
+    if noss is not None:                                   # before sky subtraction, minus after it
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            sky = np.nan_to_num(np.nanmedian(np.where((data != 0) & (noss != 0), noss - data, np.nan), axis=0))
     ivar = np.where((ivar > 0) & np.isfinite(ivar), ivar, 0)
     masked = np.where(ivar > 0, data, np.nan)
     block = max(1, int(round(CONTINUUM_BLOCK_A / step)))
@@ -215,7 +232,9 @@ def read_fibres(path: str) -> dict:
 
 def read_arm(cube_file: str) -> list[dict]:
     """The single exposures behind one cube (empty when they cannot be found)."""
-    return [read_fibres(path) for path in resolve_single_exposure_files(cube_file) or []]
+    paths = resolve_single_exposure_files(cube_file) or []
+    pair = aps_ifu_positions.placement_column([cube_file]) if paths else "FIBRE"
+    return [read_fibres(path, pair) for path in paths]
 
 
 def leave_out(exposure: dict, ranges, left_out=None) -> dict:

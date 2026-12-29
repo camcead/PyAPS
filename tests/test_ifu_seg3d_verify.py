@@ -33,6 +33,24 @@ def line_profile(wave_A, centre=LINE, fwhm=WIDTH):
     return np.exp(-0.5 * ((wave_A - centre) / sigma) ** 2) * STEP / (np.sqrt(2 * np.pi) * sigma)
 
 
+def load_synthetic(path, pair="FIBRE"):
+    """the synthetic single files of these tests (APSOB reads real L1 headers, which they lack)"""
+    with fits.open(path) as hdul:
+        arm = hdul[1].name.split("_")[0]
+        header = hdul[arm + "_DATA"].header
+        table = hdul["FIBTABLE"].data
+        return dict(wave=header["CRVAL1"] + np.arange(header["NAXIS1"]) * header["CD1_1"], noss=None,
+                    data=np.asarray(hdul[arm + "_DATA"].data, np.float32), ivar=np.asarray(hdul[arm + "_IVAR"].data, np.float32),
+                    ra=np.asarray(table["FIBRERA"], float), dec=np.asarray(table["FIBREDEC"], float),
+                    use=np.array([str(x).strip() for x in table["TARGUSE"]]) == "T")
+
+
+@pytest.fixture(autouse=True)
+def synthetic_reader(monkeypatch):
+    monkeypatch.setattr(verify, "load_single", load_synthetic)
+    monkeypatch.setattr(verify.aps_ifu_positions, "placement_column", lambda cubes: "FIBRE")
+
+
 def write_field(path, sources=(), *, spikes=(), gap=None, dithers=DITHERS, seed=1, continuum=()):
     """A cube file and its single exposures on disk.
 
