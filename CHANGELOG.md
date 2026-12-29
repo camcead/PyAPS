@@ -6,6 +6,19 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: a patch for every star that is cut, off by default, 2026-12-29; doc/aps_ifu_gaia.md)
+
+- `seg2d_star_patches` (`--seg2d_star_patches`, with `seg2d_gaia_mode = catalog`): a point-like star is cut only from
+  an extended patch that holds it and is not centred on it; every star that is cut and was not detected gets a patch
+  (`flag = 5`), which does not count for the x3 aperture factor. Star positions follow the cube's pair of fibre
+  positions when the two pairs differ, and, with fewer than three detected stars, the light of two or more stars
+  that agree on an offset.
+
+### Fixed (IFU: a star's mask row emptied the star's own patch, 2026-12-29)
+
+- ExGal applied every mask row to every row. The mask of a star (`flag = 4`) is no longer applied to the patch
+  centred on that star.
+
 ### Added (IFU: margin round the seg2d patches, and what is left to the line search, off by default, 2026-12-28)
 
 - IFU: the exclusion map measures the noise of the whole-field row from the exposure differences when given.

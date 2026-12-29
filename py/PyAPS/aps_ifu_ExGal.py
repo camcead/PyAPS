@@ -58,7 +58,7 @@ from PyAPS.aps_ifu_utils import (
 from PyAPS.aps_L2merge import ifuExGalL2merge
 from PyAPS.aps_utils import APSOB, apply_redshift_to_fwhm_corrected, gen_targlist
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
-from PyAPS.aps_ifu_size import aperture_factor, count_target_sources, isophotal_apertures
+from PyAPS.aps_ifu_size import aperture_factor, count_target_sources, isophotal_apertures, mask_rows_of
 from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap
 from PyAPS import IFUExGalEMIPPXF, IFUExGalLS, IFUExGalPPXF
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
@@ -1290,7 +1290,7 @@ def ifu_ExGal(
         # Mask areas from type=M rows (skip in patch_array mode)
         mask_patch_area = None
         if not patch_array_mode:
-            mask_rows = wp_table[wp_table["type"] == "M"]
+            mask_rows = mask_rows_of(trgs, wp_table)
             if len(mask_rows) > 0:
                 mask_patch_area = [
                     [float(m["RA_icrs"]), float(m["DEC_icrs"]),

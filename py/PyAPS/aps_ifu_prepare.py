@@ -616,7 +616,7 @@ class ifu_seg2d ():
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
-                 margin=False):
+                 margin=False, star_patches=False):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -768,7 +768,7 @@ class ifu_seg2d ():
                 aps_cube_corrections.reference_cube(infiles), WCS(header), (header['NAXIS2'], header['NAXIS1']),
                 self.outpath, self.headname,
                 use_gaia=self.gaia_mode == 'catalog', field_target=self.field_target,
-                galaxy_table=galaxy_table, chi2_margin=star_chi2_margin)
+                galaxy_table=galaxy_table, chi2_margin=star_chi2_margin, star_patches=star_patches)
 
         ## check if search_gaia starts is requested
         if search_gaia:
@@ -1358,8 +1358,8 @@ class ifu_seg2d ():
         labels = {int(i): int(k) for i, k in zip(extc_table['id'], extc_table['label'])}
         enlarged, added = 0, np.zeros(outline.shape, bool)
         for k, row in enumerate(patch_table):
-            if str(row['type']) != 'T':
-                continue
+            if str(row['type']) != 'T' or float(row['flag']) == aps_ifu_gaia.STAR_PATCH_FLAG:
+                continue        # a patch made for a cut star is its mask disc, taken as it is
             area = areas.get(tuple(aps_ifu_patchmap.aperture_of(row)))
             if area is not None:
                 region = area['region']
@@ -2038,6 +2038,7 @@ def ifu_worker_prepare(
     # targets; 'segment': detection and areas of aps_ifu_segment, carried by the patch map
     seg2d_region='ellipse',
     seg2d_margin=False,
+    seg2d_star_patches=False,
     class_patch=False,
     class_templates=None,
     class_templates_ARC=None,
@@ -2260,6 +2261,7 @@ def ifu_worker_prepare(
             star_chi2_margin=seg2d_star_chi2_margin,
             region=seg2d_region,
             margin=seg2d_margin,
+            star_patches=seg2d_star_patches,
         )
         patch_file  = ifu_seg2d_out.get_targets_fname()
         area_regions = getattr(ifu_seg2d_out, "area_regions", ())      # a stand-in object may not have it
@@ -2660,6 +2662,9 @@ def ifu_runner(options=None):
             (("--patch_map",), dict(type=str2bool, default=False)),
             (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment"))),
             (("--seg2d_margin",), dict(type=str2bool, default=False)),
+            (("--seg2d_star_patches",), dict(type=str2bool, default=False,
+                help="with seg2d_gaia_mode=catalog: cut a point-like star only from an extended patch that holds it, "
+                     "and give every star that is cut a patch of its own")),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
@@ -2780,6 +2785,7 @@ def ifu_runner(options=None):
         patch_map=args.patch_map,
         seg2d_region=args.seg2d_region,
         seg2d_margin=args.seg2d_margin,
+        seg2d_star_patches=args.seg2d_star_patches,
         class_patch=args.class_patch,
         class_templates=args.class_templates,
         class_templates_ARC=args.class_templates_ARC,

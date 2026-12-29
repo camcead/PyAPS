@@ -20,6 +20,28 @@ Both are off by default. With the shipped settings the preparation behaves as be
   (`type = M`, `flag = 4`), which the extragalactic route cuts out. Where the discs would take more than 25% of an
   aperture, only those of highest contrast are kept. Mask rows are not classified and are numbered after the targets.
 
+### A patch for every star that is cut (`seg2d_star_patches`, off by default)
+
+Meant for foreground stars in front of galaxies. With `catalog` and `--seg2d_star_patches True`:
+
+* A star is cut from a patch only if it is point-like in Gaia (RUWE below the limit, in neither the galaxy nor the
+  quasar candidates) and lies inside an extended patch that is not centred on it (further than the PSF width, or 1.5"
+  when larger, from the patch centre). Extended: the half-peak diameter of the light is more than 1.5 PSF widths; the
+  whole-field row counts as extended. No class of the source is used. So a star is never cut from another point
+  source's patch, and a galaxy nucleus is not cut.
+* Every star that is cut and has no detection gets a patch of its own: a `T` row on the star, of the diameter of its
+  mask disc, with `flag = 5`. Such rows do not count as targets for the x3 aperture factor and get none themselves.
+  The sidecar column `own_patch_added` marks them.
+* ExGal does not apply a star's mask row to the patch centred on the star (this holds also without the setting).
+  Gal applies no mask rows.
+* Where the two pairs of fibre positions of the exposures differ (`aps_ifu_positions`) and the pair the cube was built
+  from is not the one the Gaia stars, or else the plate geometry, support, the star positions are moved into the frame
+  of the cube (sidecar header `GAIAMVE`, `GAIAMVN`, arcsec).
+* With fewer than three detected stars no field offset is fitted, and a cube can sit a few arcsec off the catalogue.
+  Then the light peak of each star inside the field is looked for within 6"; if two stars or more have a clear peak
+  and their offsets agree within 1.5", all stars are moved by the median (sidecar header `GAIAPKE`, `GAIAPKN`). With
+  one star nothing is moved.
+
 ## Class of a star
 
 Redrock's galaxy and quasar ranks of a detection on a star are dropped only when STAR is its best class, or its
