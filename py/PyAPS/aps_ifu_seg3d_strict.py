@@ -157,8 +157,9 @@ def width_fit(wave, flux, variance, centre, lsf_A, tolerance_A, sign=1.0):
 
 def extent_area(top, weight, searched, x, y, pixscale):
     """arcsec2 of the connected spaxels of a narrow-band image (flux x weight, weight) at >= EXTENT_SIGMA that peak
-    next to (x, y), inside the searched spaxels; also the region. The noise is the scatter in a ring round the place."""
-    covered = (weight > 0) & searched
+    next to (x, y), inside the searched spaxels; also the region. The noise is the scatter of all spaxels with data in
+    a ring round the place, searched or not."""
+    covered = weight > 0
     value = np.where(covered, top / np.sqrt(np.where(covered, weight, 1)), 0.0)
     yy, xx = np.indices(top.shape)
     radius = np.hypot(xx - x, yy - y) * pixscale
@@ -170,7 +171,7 @@ def extent_area(top, weight, searched, x, y, pixscale):
     scatter = 1.4826 * np.median(np.abs(value[ring] - centre))
     if not scatter > 0:
         return 0.0, empty
-    snr = np.where(covered, (value - centre) / scatter, 0.0)
+    snr = np.where(covered & searched, (value - centre) / scatter, 0.0)
     labels, _ = ndimage.label(snr >= EXTENT_SIGMA, structure=np.ones((3, 3)))
     near = (radius <= PEAK_REACH_ARCSEC) & (labels > 0)
     if not near.any():
@@ -246,6 +247,8 @@ def line_record(ctx, cube, fit, sign, air_wave, cube_wave, cube_snr):
     searched = np.ones(top.shape, bool) if ctx["outside"] is None else ~ctx["outside"]
     area, region = extent_area(sign * top, weight, searched, x, y, pixscale)
     peak = image_peak(sign * top, weight, region, pixscale)
+    area_all, region_all = extent_area(sign * top, weight, np.ones(top.shape, bool), x, y, pixscale)    # kept for
+    peak_all = image_peak(sign * top, weight, region_all, pixscale)                        # reports, no condition
     iy, ix = int(round(y)), int(round(x))
     in_source = (not (0 <= iy < top.shape[0] and 0 <= ix < top.shape[1])
                  or (ctx["outside"] is not None and bool(ctx["outside"][iy, ix])))
@@ -274,7 +277,7 @@ def line_record(ctx, cube, fit, sign, air_wave, cube_wave, cube_snr):
                 cube_snr=float(cube_snr), flux=float(fit["amp"]) / max(float(np.mean(exptimes)), 1e-9),
                 exp_snr=[float(s) for s, _, _, _ in each], fibres=[f for _, _, f, _ in each], n_seen=len(seen),
                 p_agree=float(p_agree), lsf=float(lsf), width_factor=float(factor), beams=float(area / ctx["beam"]),
-                peak=peak, failed=", ".join(failed))
+                peak=peak, beams_all=float(area_all / ctx["beam"]), peak_all=peak_all, failed=", ".join(failed))
 
 
 # ----------------------------------------------------------------------

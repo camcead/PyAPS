@@ -92,3 +92,12 @@ def test_extent_is_the_connected_area():
     assert strict.image_peak(top, weight, region, 0.5) == pytest.approx((25.0, 25.0), abs=1.0)
     searched = np.hypot(xx - 50, yy - 50) > 6
     assert strict.extent_area(top, weight, searched, 50, 50, 0.5)[0] == 0.0
+
+
+def test_the_noise_of_the_image_is_measured_where_nothing_is_searched_too():
+    top = np.random.default_rng(3).standard_normal((101, 101)) * 0.3
+    yy, xx = np.indices(top.shape)
+    top[np.hypot(xx - 50, yy - 50) <= 4] += 5.0
+    searched = np.hypot(xx - 50, yy - 50) <= 7                        # all of the noise ring is excluded
+    area, _ = strict.extent_area(top, np.ones_like(top), searched, 50, 50, 0.5)
+    assert area == pytest.approx(np.pi * 4, rel=0.25)
