@@ -768,7 +768,9 @@ def fill_holes(fibres, holes):
                 use = ring
             design = np.column_stack([np.ones(use.sum()), fibres.x[use] - x, fibres.y[use] - y])
             c = np.linalg.lstsq(design, original[use], rcond=None)[0]
-            fibres.value[inside] = c[0] + c[1] * (fibres.x[inside] - x) + c[2] * (fibres.y[inside] - y)
+            # a disc at the edge of the field has a ring on one side only: the plane must not run away from its values
+            fibres.value[inside] = np.clip(c[0] + c[1] * (fibres.x[inside] - x) + c[2] * (fibres.y[inside] - y),
+                                           original[use].min(), original[use].max())
 
 
 def segment(infiles, with_children=False, stars=(), holes=(), **apsob_flags):

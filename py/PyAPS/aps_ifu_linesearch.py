@@ -316,8 +316,8 @@ def search(F, nnull=2):
     # two heights. `chance`: what Gaussian noise reaches FALSE times per field over all places and channels. `alone`:
     # what the noise search reaches, with its coincidences of two cosmic rays (exponential tail through its peaks), and
     # the highest peak of the turned spectra. A peak between the two counts when a second one, independent of it,
-    # supports it: another place at the same wavelength, or another line at the same place. Places with a bright continuum
-    # have an `alone` of their own: the bands of one cool star must not hide a faint line elsewhere
+    # supports it: another place at the same wavelength, or another line at the same place. Places with a bright
+    # continuum have an `alone` of their own: the bands of one cool star must not hide a faint line elsewhere
     trials = len(at) / 4.0 * sum(a["live"].sum() / w * 2 for a in arms for w in WIDTHS)
     chance = float(norm.isf(FALSE / trials))
 
@@ -396,6 +396,44 @@ def line_field(F, info):
     peaks = [dict(x=float(at[q[3]][0]), y=float(at[q[3]][1]), arm=q[0], channel=q[1], width=q[2], sn=q[4], bright=q[5])
              for q in thin(s["peaks"], at, reach)]
     return values @ weight, peaks
+
+
+def knots_under_stars(F, info, holes, draws=80):
+    """indices of `holes` (x, y, radius) whose middle is brighter in the lines of the field than what is round them:
+    a moving star has no emission line, so a bright knot lies under it. The error is that of the same sum at wrong
+    wavelengths in the same fibres, so the bands of the star are in it; no exposure may make it alone"""
+    lines, weight, exposures = info.get("lines") or [], info.get("weight"), np.unique(F.e)
+    if not lines or weight is None or not len(holes):
+        return []
+    limit, rng, out = float(norm.isf(src.FALSE / len(holes))), np.random.default_rng(5), []
+    for h, (x, y, radius) in enumerate(holes):
+        away = np.hypot(F.x - x, F.y - y)
+        near = np.flatnonzero(F.use & (away <= radius + 1.5 * F.fwhm))
+        middle = away[near] <= 0.5 * F.fwhm
+        ring = (away[near] > max(radius, F.fwhm)) & ~F.star[near]
+        rest = []
+        for wave, flux, good in F.arms:
+            g, f = good[near], np.where(good[near], flux[near], 0)
+            rest.append(np.where(g, f - continuum(f, g, abs(wave[1] - wave[0]))[0], 0))
+        sums = np.zeros((draws + 1, len(near)))         # the first at the lines themselves
+        for k in range(draws + 1):
+            for l, w in zip(lines, weight):
+                wave, n = F.arms[l["arm"]][0], l["stop"] - l["start"]
+                shift = int(rng.uniform(15, 60) / abs(wave[1] - wave[0])) * rng.choice([-1, 1]) if k else 0
+                start = int(np.clip(l["start"] + shift, 0, len(wave) - n))
+                sums[k] += w * rest[l["arm"]][:, start:start + n].sum(1)
+        each = [np.mean(sums[:, middle & (F.e[near] == e)], 1) - np.median(sums[:, ring & (F.e[near] == e)], 1)
+                for e in exposures if (middle & (F.e[near] == e)).any() and (ring & (F.e[near] == e)).sum() > 3]
+        if len(each) < 2:
+            continue
+
+        def height(parts):
+            v = np.mean(parts, 0)
+            return (v[0] - np.median(v[1:])) / max(1.4826 * np.median(np.abs(v[1:] - np.median(v[1:]))), 1e-9)
+
+        if height(each) > limit and min(height(each[:i] + each[i + 1:]) for i in range(len(each))) > src.LEVEL:
+            out.append(h)
+    return out
 
 
 def line_zero(F, info):

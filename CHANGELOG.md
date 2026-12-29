@@ -15,6 +15,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ### Fixed (IFU, 2026-12-29)
 
+- `seg2d_star_mask`: a moving star on the core of an extended object (nucleus, central star of a nebula, a knot with
+  emission lines in the contrast mode) is not cut out any more; `n_core` in the summary counts them.
+- The light put in the place of a star at the edge of the field could run away by many orders of magnitude (a plane
+  fitted to a one-sided ring); it stays within the values of the ring now.
 - A seg2d patch without a single observed spaxel is dropped from the patch table.
 - Fibres that L1 used as sky (TARGUSE = S) but that lie inside the array count as fibres of the array in the exposure
   scaling and in the noise images; they were left out.

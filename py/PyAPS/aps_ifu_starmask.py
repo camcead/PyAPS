@@ -4,8 +4,9 @@ A star is a Gaia source that moves (aps_ifu_catalog: parallax or proper motion a
 date of observation, checked against its light on the image. Its disc (mask_radius of its magnitude and the seeing) is
 filled from the light round it before the detection, so that no star is sized or splits a source. A star whose disc
 overlaps an extended source is **excluded**: it gets a mask row, and no spectrum takes its spaxels. Any other star is
-given back to the image and is a target like any other. Filled values are used to detect, to size and to draw; never
-in a spectrum, which is read from the cubes.
+given back to the image and is a target like any other. So is a star on the core of an extended object (`cores`): the
+nucleus of a galaxy, the central star of a nebula or a bright knot is not taken out of its object. Filled values are
+used to detect, to size and to draw; never in a spectrum, which is read from the cubes.
 """
 import numpy as np
 from astropy.io import fits
@@ -14,13 +15,16 @@ from scipy import ndimage
 from PyAPS import aps_constants
 from PyAPS import aps_ifu_catalog as catalog
 from PyAPS import aps_ifu_gaia
+from PyAPS import aps_ifu_starlight
 
 CENTROID_AGREE = aps_ifu_gaia.PEAK_AGREE    # arcsec: a star's own light peak is taken this close to its position
 GROWN = 1.5                                 # a source overlaps a star when it has more light outside GROWN radii
 FILL_RING = 4.0                             # pixels (at least) of the ring a disc is filled from
 WING_GMAG = 16.5                            # brighter than this, a star outside the field still has its wing masked
+STAR_SHARE = 0.85                           # least share a point source has of the light the disc of a lone star holds
 # bits of the LEFTOUT image of the patch map
 EXCLUDED_STAR, OTHER_STAR, OTHER_SOURCE, WING, NO_DATA = 1, 2, 4, 8, 16
+CORE_STAR = 0                               # a star left in its object: no bit
 
 
 def beam_arcsec(infile):
@@ -113,7 +117,8 @@ def fill(image, hole):
         coefficients = np.linalg.lstsq(design, values[use], rcond=None)[0]
         ty, tx = np.nonzero(local & data)
         patch = out[box]
-        patch[ty, tx] = coefficients[0] + coefficients[1] * tx + coefficients[2] * ty
+        patch[ty, tx] = np.clip(coefficients[0] + coefficients[1] * tx + coefficients[2] * ty,
+                                values[use].min(), values[use].max())       # one-sided ring at the edge of the field
     return out
 
 
@@ -141,5 +146,76 @@ def overlapping(segmap, extended, masks, x, y, radii_pix):
         touched = set(np.unique(segmap[ndimage.binary_dilation(disc)])) & set(extended)
         grown = np.hypot(xx - x[i], yy - y[i]) <= GROWN * radii_pix[i]
         if any(((segmap == k) & ~grown).sum() > disc.sum() for k in touched):
+            out.append(i)
+    return out
+
+
+def point_source(x, y, shape, fwhm_pix):
+    """light of a star of central height 1 (the measured profile of aps_ifu_starlight)"""
+    yy, xx = np.indices(shape)
+    q = np.hypot(xx - x, yy - y) / fwhm_pix
+    return np.where(q <= aps_ifu_starlight.WING_FROM,
+                    np.interp(q, (0.0,) + aps_ifu_starlight.PROFILE_R, (1.0,) + aps_ifu_starlight.PROFILE),
+                    aps_ifu_starlight.WING[0] * np.maximum(q, 1e-3) ** aps_ifu_starlight.WING[1])
+
+
+def _smooth(image, fwhm_pix):
+    ok = np.isfinite(image)
+    weight = ndimage.gaussian_filter(ok.astype(float), fwhm_pix / 2.355)
+    light = ndimage.gaussian_filter(np.where(ok, image, 0.0), fwhm_pix / 2.355)
+    return np.where(ok & (weight > 0.3), light / np.maximum(weight, 0.3), np.nan)
+
+
+def cores(image, filled, segmap, extended, x, y, radii_pix, fwhm_pix, which):
+    """the stars of `which` whose disc would take the core of an extended object away with the star:
+
+    - the disc sits on a centre, however bright the star is: with all stars subtracted as point sources and their discs
+      filled, the brightest place of the extended light is inside it or half a beam beside it; or the light falls
+      outward from it in at least five of six directions, faster than the wing of the star (the sixth: a neighbour); or
+    - with all stars subtracted a peak of light stays inside the disc, and the star makes less than
+      STAR_SHARE of what the disc would take away (a compact knot or a nebula under the star)."""
+    image = np.where(np.isfinite(image) & (image != 0), image, np.nan)
+    filled = np.where(np.isfinite(image), filled, np.nan)
+    yy, xx = np.indices(image.shape)
+    stars = []
+    for cx, cy, radius in zip(x, y, radii_pix):
+        height = aps_ifu_starlight._fit(image, yy, xx, cx, cy, fwhm_pix, 2.0 * fwhm_pix)[0] if radius > 0 else 0.0
+        stars.append(max(np.nan_to_num(height), 0.0) * point_source(cx, cy, image.shape, fwhm_pix))
+    left = image - np.sum(stars, 0) if stars else image
+    holes = union(discs(x, y, radii_pix, image.shape), range(len(x)), image.shape)
+    smooth_filled = _smooth(fill(left, holes), fwhm_pix)
+    smooth_left = _smooth(left, fwhm_pix)
+
+    def top(values, inside):
+        values = np.where(inside, values, np.nan)
+        return np.unravel_index(np.nanargmax(values), values.shape) if np.isfinite(values).any() else (np.inf, np.inf)
+
+    def falls(i, away):
+        """directions (of six) in which the light round the disc falls outward faster than the wing of the star"""
+        sector = np.floor(np.arctan2(yy - y[i], xx - x[i]) / (np.pi / 3)).astype(int) % 6
+        near = (away > radii_pix[i]) & (away <= radii_pix[i] + 0.5 * fwhm_pix) & np.isfinite(left)
+        far = (away > radii_pix[i] + fwhm_pix) & (away <= radii_pix[i] + 1.5 * fwhm_pix) & np.isfinite(left)
+        n = 0
+        for k in range(6):
+            a, b = near & (sector == k), far & (sector == k)
+            if a.sum() > 2 and b.sum() > 2:
+                error = 1.25 * np.hypot(np.std(left[a]) / np.sqrt(a.sum()), np.std(left[b]) / np.sqrt(b.sum()))
+                wing = np.median(stars[i][a]) - np.median(stars[i][b])
+                n += np.median(left[a]) - np.median(left[b]) > max(2.0 * error, wing)
+        return n
+
+    out = []
+    for i in which:
+        away = np.hypot(xx - x[i], yy - y[i])
+        disc = (away <= radii_pix[i]) & np.isfinite(image)
+        if not disc.any():
+            continue
+        touched = set(np.unique(segmap[ndimage.binary_dilation(disc)])) & set(extended)
+        row, col = top(smooth_filled, np.isin(segmap, list(touched)) | disc)
+        central = np.hypot(col - x[i], row - y[i]) <= radii_pix[i] + 0.5 * fwhm_pix or falls(i, away) >= 5
+        row, col = top(smooth_left, away <= 2.0 * radii_pix[i])
+        peak = np.hypot(col - x[i], row - y[i]) <= radii_pix[i]
+        taken = np.nansum((left + stars[i] - filled)[disc])
+        if central or (peak and stars[i][disc].sum() < STAR_SHARE * taken):
             out.append(i)
     return out

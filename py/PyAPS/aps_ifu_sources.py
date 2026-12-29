@@ -256,7 +256,7 @@ def noise_law(F, d, light, steep):
     """(s0, c, h) of sigma^2 = s0^2 + (c light)^2 + (h gradient)^2 for the residuals d. s0: robust scatter of the 40 %
     with the least light round them; c (calibration) and h (sampling, pixels): maximum likelihood with exponential
     tails, so that outliers do not decide"""
-    ok = np.isfinite(d) & F.use & np.isfinite(steep)
+    ok = np.isfinite(d) & F.use & np.isfinite(steep) & ~F.star
     s0 = mad(d[ok & (light <= np.percentile(light[ok], 40))])
     size, lit, slope = np.abs(d[ok]), np.maximum(light[ok], 0), steep[ok]
 
@@ -829,7 +829,8 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
     the sources inside a whole object as well. `observed`: spaxels with data (default: where a fibre looked). `holes`:
     (x, y, radius) of the stars that are cut out; `stars`: (x, y) of the moving stars that stay targets;
     `wings`: (x, y, radius) of bright stars outside the field. Extended light that peaks at a moving star or beside such
-    a wing is the halo of the star and no object. A failure
+    a wing is the halo of the star and no object. info['lines']['under_stars']: `holes` on a line source.
+    A failure
     of the line image is recorded in info['lines']['error'] and printed; the patches of the white light stay."""
     from PyAPS import aps_ifu_linesearch
 
@@ -846,6 +847,7 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
     white, line = detect(F, zero, white_info), ([], [])
     try:
         line = aps_ifu_linesearch.detect_lines(F, line_info)
+        lines["under_stars"] = aps_ifu_linesearch.knots_under_stars(F, line_info, holes)
     except Exception as err:
         lines["error"] = "%s: %s" % (type(err).__name__, err)
         print("WARNING: seg2d contrast: NO LINE IMAGE, patches from the white light only: %s" % lines["error"])

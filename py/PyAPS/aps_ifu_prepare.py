@@ -1456,7 +1456,19 @@ class ifu_seg2d ():
                   info['threshold_light'], info['psf_arcsec'], info['margin_arcsec']))
         return objects, segmap
 
-    def _contrast_extract(self, extc_data):
+    def _put_back(self, holes):
+        """the excluded stars among `holes` (indices of star_holes) are left in their object (CORE_STAR)"""
+        cut = [i for i, d in enumerate(self.star_discs)
+               if d[3] in (aps_ifu_starmask.EXCLUDED_STAR, aps_ifu_starmask.WING)]
+        back = [cut[h] for h in holes if self.star_discs[cut[h]][3] == aps_ifu_starmask.EXCLUDED_STAR]
+        for i in back:
+            self.star_discs[i] = (*self.star_discs[i][:3], aps_ifu_starmask.CORE_STAR)
+        self.star_holes = [d[:3] for i, d in enumerate(self.star_discs) if i in cut and i not in back]
+        rules = self.field_rules
+        rules.exclude({i: v for i, v in rules.excluded.items() if i not in back}, rules.seen)
+        return len(back)
+
+    def _contrast_extract(self, extc_data, again=True):
         """(objects, segmap) of aps_ifu_sources.segment (white light and emission lines, local contrast in units of the
         measured noise), its areas in ``self.segment_areas``; None when it cannot be done (the ellipses of the usual
         extraction are then used)."""
@@ -1474,6 +1486,11 @@ class ifu_seg2d ():
             print("WARNING: seg2d_region = contrast failed, the ellipses are used: %s: %s" % (type(err).__name__, err))
             traceback.print_exc()
             return None
+        under = info.get('lines', {}).get('under_stars') if again else None
+        if under and self._put_back(under):
+            print("seg2d star mask: %d excluded star(s) sit on an emission-line knot, left in the object; once more"
+                  % len(under))
+            return self._contrast_extract(extc_data, again=False)
         images = info.pop('images', {})             # what was searched, to look at; no product is made from it
         fits.HDUList([fits.PrimaryHDU()] + [fits.ImageHDU(v.astype(np.float32), header=wcs_header, name=k)
                                             for k, v in images.items()]).writeto(
@@ -1532,6 +1549,8 @@ class ifu_seg2d ():
         wing = [i for i in range(len(x)) if rules.where[i] == "wing"]
         over = [i for i in aps_ifu_starmask.overlapping(segmap, extended, discs, x, y, radii / scale)
                 if i not in wing and masked[i]]
+        core = aps_ifu_starmask.cores(image, all_filled, segmap, extended, x, y, radii / scale, fwhm / scale, over)
+        over = [i for i in over if i not in core]
         ra, dec = wcs.pixel_to_world_values(x, y)
         stars['ra'], stars['dec'] = np.atleast_1d(ra).astype(float), np.atleast_1d(dec).astype(float)
         holes = sorted(over + wing)
@@ -1539,11 +1558,13 @@ class ifu_seg2d ():
         self.star_holes = [(float(x[i]), float(y[i]), float(radii[i] / scale)) for i in holes]
         self.star_discs = [(float(x[i]), float(y[i]), float(radii[i] / scale),
                             aps_ifu_starmask.WING if i in wing else aps_ifu_starmask.EXCLUDED_STAR if i in over
+                            else aps_ifu_starmask.CORE_STAR if i in core
                             else aps_ifu_starmask.OTHER_STAR) for i in range(len(x))]
         inside = len(x) - len(wing)
         print("seg2d star mask: %d moving Gaia stars on the field, %d overlap an extended source (excluded from "
-              "everything), %d are targets like any source; %d wing(s) of a bright star outside"
-              % (inside, len(over), inside - len(over), len(wing)))
+              "everything), %d are targets like any source; %d wing(s) of a bright star outside%s"
+              % (inside, len(over), inside - len(over) - len(core), len(wing),
+                 "; %d on the core of an extended object, left in it" % len(core) if core else ""))
         sizing = aps_ifu_starmask.fill(image, aps_ifu_starmask.union(discs, holes, image.shape))
         return np.where(np.isnan(sizing), data, sizing)
 
@@ -1773,12 +1794,14 @@ class ifu_seg2d ():
                                                     analysis.sum(), footprint.sum()))
         wing = sum(bit == aps_ifu_starmask.WING for *_d, bit in self.star_discs)
         excluded = sum(bit == aps_ifu_starmask.EXCLUDED_STAR for *_d, bit in self.star_discs)
+        core = sum(bit == aps_ifu_starmask.CORE_STAR for *_d, bit in self.star_discs)
         rules = self.field_rules
         stars = dict(on=self.star_mask)
         if rules is not None and rules.use_gaia:
             others = rules.stars.get('others') or dict(ra=[])
             stars.update(catalogue_ok='error' not in rules.stars['provenance'], n_stars=len(self.star_discs) - wing,
-                         n_excluded=excluded, n_free=len(self.star_discs) - wing - excluded, n_wing=wing,
+                         n_excluded=excluded, n_free=len(self.star_discs) - wing - excluded - core,
+                         n_wing=wing, n_core=core,
                          n_not_moving=len(others['ra']))
         self.seg2d_summary.update(star_mask=stars, whole_field=summary, holes_share=round(self.holes, 3),
                                   footprint_spaxels=int(footprint.sum()))

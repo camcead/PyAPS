@@ -29,6 +29,16 @@ def test_a_filled_star_gives_back_the_light_under_it_and_no_data_where_none_was(
     assert np.array_equal(out[~inside], seen[~inside], equal_nan=True)
 
 
+def test_a_star_at_the_edge_is_filled_with_values_of_its_surroundings():
+    from types import SimpleNamespace
+    rng = np.random.default_rng(3)
+    x, y = [v.ravel().astype(float) for v in np.meshgrid(np.arange(0, 60, 5.0), np.arange(0, 60, 5.0))]
+    fibres = SimpleNamespace(x=x, y=y, value=100.0 + rng.normal(0, 10, len(x)), exposure=np.zeros(len(x), int),
+                             radius=2.6)
+    beam.fill_holes(fibres, [(-20.0, 30.0, 28.0), (30.0, -9.0, 15.0)])
+    assert 60 < fibres.value.min() and fibres.value.max() < 140
+
+
 def test_only_a_star_on_an_extended_source_is_excluded():
     shape = (100, 100)
     segmap = np.zeros(shape, int)
@@ -38,6 +48,35 @@ def test_only_a_star_on_an_extended_source_is_excluded():
     x, y, r = [36, 75, 75], [30, 75, 20], [6, 7, 6]
     masks = starmask.discs(x, y, r, shape)
     assert starmask.overlapping(segmap, [1, 2], masks, x, y, r) == [0]
+
+
+def star_and_object(star_at, height, knot=0.0):
+    """a galaxy centred at (45, 45), a star and, under the star, an extended knot; what `cores` says"""
+    shape, fwhm = (90, 90), 5.6
+    yy, xx = np.indices(shape)
+    light = 50.0 * np.exp(-np.hypot(xx - 45, yy - 45) / 12.0)
+    light += knot * np.exp(-0.5 * ((xx - star_at[0]) ** 2 + (yy - star_at[1]) ** 2) / (fwhm / 2.355 * 1.8) ** 2)
+    light += np.random.default_rng(1).normal(0, 0.2, shape) + 1.0
+    image_ = light + height * starmask.point_source(*star_at, shape, fwhm)
+    x, y, radius = np.array([star_at[0]]), np.array([star_at[1]]), np.array([7.0])
+    filled = starmask.fill(image_, disc(shape, star_at[0], star_at[1], 7.0))
+    segmap = (filled > 3.0).astype(int)
+    return starmask.cores(image_, filled, segmap, [1], x, y, radius, fwhm, [0])
+
+
+@pytest.mark.parametrize("height", [20.0, 100.0, 1000.0, 10000.0])
+def test_a_star_on_the_nucleus_is_left_in_the_galaxy(height):
+    assert star_and_object((45.0, 45.0), height) == [0]
+    assert star_and_object((47.0, 44.0), height) == [0]
+
+
+@pytest.mark.parametrize("height", [20.0, 100.0, 1000.0, 10000.0])
+def test_a_star_on_the_disc_of_the_galaxy_is_cut_out(height):
+    assert star_and_object((65.0, 55.0), height) == []
+
+
+def test_a_star_on_an_extended_knot_is_left_in_the_object():
+    assert star_and_object((65.0, 55.0), 60.0, knot=60.0) == [0]
 
 
 def test_excluded_stars_get_the_mask_rows_and_no_other(tmp_path):

@@ -22,6 +22,14 @@ ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
 * The image is detected once with every disc filled from the light round it. A star whose disc touches an extended
   source of that detection (light wider than 1.5 beams, or more than four beam areas) is **excluded**; a source that
   is only the rest of the star's own light does not count.
+* **A star on the core of an extended object is not excluded** (`cores`): the nucleus of a galaxy or the central star
+  of a nebula stays in its object and in its spectra. The disc sits on a core when, with the stars subtracted as point
+  sources, the brightest place of the extended light is in it, or the light falls outward from it in five of six
+  directions faster than the wing of the star; or when the star makes less than 85 % of the light the disc would take
+  away and a peak is left under it (lone stars: 87 to 120 %). A knot much fainter than the star on it is not seen
+  in white light; `seg2d_region = contrast` looks for it in the emission lines of the field, which a star does not have,
+  and puts the star back.
+  The summary counts them as `n_core`.
 * The detection, the sizes and the figure are then made from the image with the discs of the excluded stars filled.
   Every other star is left in the image and is a target like any source.
 * An excluded star gets a mask row (`type = M`, `flag = 4`). Its spaxels are in no spectrum: not in the class and
@@ -30,6 +38,7 @@ ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
   part of a spectrum.
 * The sidecar says `STARMASK = on` and lists `excluded` and `light_seen` for every star. Without a catalogue no star is
   masked, the other settings apply as before and the sidecar says `GAIACAT = failed`, `STARMASK = off`.
+  `star_mask` of `<head>_seg2d_summary.json` then has `on: false` and `catalogue_ok: false`.
 * Not for mIFU bundles (one patch each) and not with `seg2d_mode = layered`.
 
 Only Gaia entries on the observed field (the footprint of the data, not the rectangle of the image) enter: the others
