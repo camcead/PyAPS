@@ -6,6 +6,33 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (explorer: speed, memory and plots, 2026-12-29; doc/aps_explorer.md)
+
+- The explorer reads from an `_APS.fits` product only the spectra of the selected target, not the whole file, and keeps one copy
+  of a dataset for all sessions that show it (`aps_explorer_data.py`).
+- Figures are sent as compact binary data and drawn once; scripts and styles are kept by the browser.
+- The 3D cube and the FWHM overview are built from the distinct spectra only. Spaxels of a large field are averaged in blocks in
+  the cube; before, most of them were left out.
+- The map appears at once on an empty sky; the DSS image follows when a sky server answers.
+- Additional IFU maps are images with every spaxel at its true size and place, and start with a different quantity each.
+- Spectra: gaps between arms and masked ranges are left open, the panels of a tab share the wavelength axis, and the flux range
+  follows the spectrum instead of its outliers.
+- `tools/bench_explorer.py` measures times, bytes and memory with the real server and a browser.
+
+### Added (explorer, 2026-12-29)
+
+- Smoothing (display only), full flux range and keep zoom for the spectra. The browser remembers them.
+- Every browser tab has a session of its own: two datasets can be open side by side.
+
+### Fixed (explorer, 2026-12-29)
+
+- The "continuum-subtracted" spectrum of the IFU emission tab still contained the continuum, without the emission lines. It is now
+  the observed spectrum minus the fitted continuum.
+- The masked ranges of the IFU emission tab came from a list of pixel numbers read as flags, so they were at the wrong
+  wavelengths. Models are no longer drawn as zero in masked ranges.
+- Session handling and access checks of the shared server are stricter.
+- A failed link or load says why.
+
 ### Security (lock file: certifi 2026.11.20, pillow 13.0.0, 2026-12-29)
 
 - `requirements-lock-20261006.txt`: the versions of certifi and pillow with published critical flaws are raised.

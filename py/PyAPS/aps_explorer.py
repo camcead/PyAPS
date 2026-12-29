@@ -4059,8 +4059,8 @@ app.clientside_callback(
     prevent_initial_call=True,
 )
 def on_close_load_panel(n_clicks):
-    """Close button pinned inside the sidebar itself."""
-    return _load_panel_style(False)
+    """Close button pinned inside the sidebar itself. A panel with new contents has a new button, which Dash reports as well."""
+    return _load_panel_style(False) if n_clicks else no_update
 
 
 @app.callback(

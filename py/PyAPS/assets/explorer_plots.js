@@ -166,7 +166,7 @@
         var axis = layout[name] = Object.assign({}, layout[name]);
         if (choices.full && name[0] === "y" && axis.range) { delete axis.range; axis.autorange = true; }
       });
-      if (choices.keep) keepZoom(gd, layout, data);
+      if (choices.keep) keepZoom(layout, data);
     }
     gd.__pyaps = { was: was, dark: dark, scene: scene, figure: fig, spectrum: !!arrays };
     return Object.assign({}, fig, { data: data, layout: layout });
@@ -175,14 +175,24 @@
   // The measured spectrum, not a model, a residual or the inverse variance.
   function isMeasured(trace) { return trace.mode === "lines" && trace.meta === "measured"; }
 
-  // The wavelength range that the reader has zoomed to stays for the next target, if the new panel covers it.
-  function keepZoom(gd, layout, data) {
-    var old = gd._fullLayout;
-    if (!old || !gd.__pyaps || !gd.__pyaps.spectrum) return;
-    Object.keys(layout).forEach(function (name) {
-      if (!/^xaxis\d*$/.test(name) || !old[name] || old[name].autorange || layout[name].range) return;
-      var kept = old[name].range, trace = data.filter(function (t) { return (t.xaxis || "x") === name.replace("axis", ""); })[0];
-      if (!trace || !trace.x || Math.min(kept[0], kept[1]) < trace.x[0] - 50 || Math.max(kept[0], kept[1]) > trace.x[trace.x.length - 1] + 50) return;
+  // The wavelength ranges that the reader has zoomed to, by axis. They stay for the next target where its panel covers them. Dash may
+  // make a new plot for that, so they are not read from the old one.
+  var zoom = {};
+
+  function remember(gd) {
+    if (!gd.__pyaps || !gd.__pyaps.spectrum) return;
+    zoom = {};
+    Object.keys(gd._fullLayout).forEach(function (name) {
+      var axis = gd._fullLayout[name];
+      if (/^xaxis\d*$/.test(name) && !axis.autorange) zoom[name] = axis.range.slice();
+    });
+  }
+
+  function keepZoom(layout, data) {
+    Object.keys(zoom).forEach(function (name) {
+      var kept = zoom[name], trace = data.filter(function (t) { return (t.xaxis || "x") === name.replace("axis", ""); })[0];
+      if (!layout[name] || layout[name].range || !trace || !trace.x) return;
+      if (Math.min(kept[0], kept[1]) < trace.x[0] - 50 || Math.max(kept[0], kept[1]) > trace.x[trace.x.length - 1] + 50) return;
       layout[name].range = kept.slice();
       layout[name].autorange = false;
     });
@@ -203,6 +213,10 @@
         }
         return Promise.resolve(draw.call(this, gd, whole)).then(function (done) {
           if (selected !== null) mark(gd);
+          if (!gd.__pyapsListens && gd.on) {
+            gd.__pyapsListens = true;
+            gd.on("plotly_relayout", function () { remember(gd); });
+          }
           return done;
         });
       };

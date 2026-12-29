@@ -22,9 +22,6 @@
     if (choice === "light") root.setAttribute("data-theme", "light");
     else if (choice === "dark") root.setAttribute("data-theme", "dark");
     else root.removeAttribute("data-theme");
-    document.querySelectorAll("[data-theme-choice]").forEach(function (b) {
-      b.classList.toggle("active", b.dataset.themeChoice === choice);
-    });
     if (window.PyAPSPlots) window.PyAPSPlots.retheme();  // explorer_plots.js
   }
 
