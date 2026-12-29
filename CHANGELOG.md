@@ -6,6 +6,13 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: one patch picture per field, 2026-12-29)
+
+- `apsPlot/ifu_patches.py`: draws on the APS white image what the preparation recorded: patches with their ids, the
+  analysis area, spaxels left out by reason, Gaia stars with and without motion, unobserved spaxels and seg3d
+  accepted sources. Nothing outside the observed footprint is drawn as a source.
+  `python -m PyAPS.apsPlot.ifu_patches OUTPATH HEADNAME [PICTURE [LABEL]]`.
+
 ### Added (IFU: foreground stars are masked before anything is sized, on by default, 2026-12-29; doc/aps_ifu_gaia.md)
 
 - `seg2d_star_mask` (`--seg2d_star_mask`, LIFU): moving Gaia stars are masked for the detection and the sizes. A star on
