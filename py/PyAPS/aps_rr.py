@@ -273,6 +273,11 @@ _RR_SWAP_RULE = _os.environ.get('APS_RR_SWAP_RULE', 'off').lower()
 _RR_GAP_CUT = float(_os.environ.get('APS_RR_GAP_CUT', '0') or 0)
 _ZWARN_APS_WEAK = 4096   # bit 12; Redrock uses bits 0-11 only
 
+# Arm balancing: APSOB rescales each arm's inverse variance to equal total weight (computed over the whole file).
+# On by default, as before. Off: the pipeline's own errors. Set by rrweave_worker(rr_arm_balance=),
+# --rr_arm_balance or APS_RR_ARM_BALANCE.
+_RR_ARM_BALANCE = _os.environ.get('APS_RR_ARM_BALANCE', '1').lower() not in ('0', 'false', 'no', 'off')
+
 
 def _rank0_deltachi2(chi2, z, zwarn, classes):
     """DELTACHI2 of entry 0 by Redrock's rule (zfind.calc_deltachi2), for a
@@ -882,7 +887,8 @@ def read_spectra(infiles, aps_ids=None, targsrvy= None, targclass = None, mask_a
         # full aps_rr/aps_utils preprocessing chain end to end.
         skysub_mask_residuals=skysub_mask_residuals,
         spaxel_weighted_lsf=spaxel_weighted_lsf, extinction_corr=extinction_corr,
-        extinction_ebv_scale=extinction_ebv_scale, extinction_mapdir=extinction_mapdir)
+        extinction_ebv_scale=extinction_ebv_scale, extinction_mapdir=extinction_mapdir,
+        normalize_ivar=_RR_ARM_BALANCE)
 
 
     # spec = _APSOB.data()[_APSOB.apstoid(778)].spectra[1]
@@ -2595,14 +2601,16 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     debug=False, return_outputs=False, collapse = False, collapse_fname=None, match_table=None, gpu=False, max_gpuprocs = None, catdir=None, caldir=None, configdir=None, prior_sigma=0.01, n_nearest=3,skysub_mask_residuals=True,
     spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
     star_z_prior_sigma=None, rr_solver=None, raise_errors=False,
-    rr_swap_rule=None, rr_gap_cut=None):
+    rr_swap_rule=None, rr_gap_cut=None, rr_arm_balance=None):
 
     """
     Function description:
 
     """
 
-    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT
+    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT, _RR_ARM_BALANCE
+    if rr_arm_balance is not None:
+        _RR_ARM_BALANCE = bool(rr_arm_balance)
     if rr_swap_rule is not None:
         _RR_SWAP_RULE = str(rr_swap_rule).lower()
     if _RR_SWAP_RULE not in _SWAP_RULES:
@@ -3398,6 +3406,9 @@ def rrweave(options=None, comm=None):
                                           "independent coefficients, chi2 summed (default); "
                                           "'joint' = upstream Redrock shared-coefficient solve. "
                                           "Default: $APS_RR_SOLVER or 'perarm'.")),
+            (("--rr_arm_balance",), dict(type=str2bool, default=None, required=False,
+                                     help="rescale each arm's inverse variance to equal weight. Default: "
+                                          "$APS_RR_ARM_BALANCE or on.")),
             (("--rr_swap_rule",), dict(type=str, default=None, required=False, choices=list(_SWAP_RULES),
                                      help="archetype fallback: 'flag' marks swapped answers (ZWARN bit 12); "
                                           "'keep' also keeps the archetype answer with the lower chi2. "
@@ -3543,7 +3554,8 @@ def rrweave(options=None, comm=None):
         priors=args.priors, chi2_scan=args.chi2_scan, figdir=figdir, debug=args.debug, return_outputs=False, collapse=False,
         collapse_fname=None, match_table=None,gpu=args.gpu, max_gpuprocs = args.max_gpuprocs, catdir=args.catdir, caldir=args.caldir, configdir=args.configdir, skysub_mask_residuals=args.skysub_mask_residuals,
         extinction_corr=args.extinction_corr, extinction_ebv_scale=args.extinction_ebv_scale, extinction_mapdir=args.extinction_mapdir,
-        star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_swap_rule=args.rr_swap_rule, rr_gap_cut=args.rr_gap_cut)
+        star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_swap_rule=args.rr_swap_rule, rr_gap_cut=args.rr_gap_cut,
+        rr_arm_balance=args.rr_arm_balance)
 
     ## Please note, if you set return_outputs=True, then the rrweave_worker function will return
     ## scandata, zbest, zspec, zfitall

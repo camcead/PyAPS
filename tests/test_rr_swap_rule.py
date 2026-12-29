@@ -7,7 +7,7 @@ aps_rr = pytest.importorskip("PyAPS.aps_rr")
 
 
 def test_defaults_off():
-    assert aps_rr._RR_SWAP_RULE == "off" and aps_rr._RR_GAP_CUT == 0
+    assert aps_rr._RR_SWAP_RULE == "off" and aps_rr._RR_GAP_CUT == 0 and aps_rr._RR_ARM_BALANCE
 
 
 def test_rank0_deltachi2():

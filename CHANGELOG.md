@@ -5,7 +5,7 @@ All notable changes to PyAPS are documented here. The format follows
 [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR`, patch releases as `MAJOR.MINOR.PATCH`).
 
 ## Unreleased (rr step 1)
-- Redrock: options rr_swap_rule (off/flag/keep) and rr_gap_cut; mark is ZWARN bit 12; DELTACHI2 recomputed after a swap. Off by default.
+- Redrock: options rr_swap_rule (off/flag/keep) and rr_gap_cut; mark is ZWARN bit 12; rr_arm_balance (default on); DELTACHI2 recomputed after a swap. Off by default.
 
 ## Unreleased
 
