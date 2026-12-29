@@ -614,10 +614,11 @@ class ifu_seg2d ():
     area_regions = ()
     segment_areas = ()
     margin = False
+    children = False
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
-                 margin=False, star_patches=False):
+                 margin=False, star_patches=False, children=False):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -646,14 +647,16 @@ class ifu_seg2d ():
 
         self.infiles = infiles
         # 'ellipse' = a patch is the ellipse radii_factor x the moments of the detection; 'segment' = the detection
-        # and the area are those of aps_ifu_segment, and the row gets the ellipse with the same moments
+        # and the area are those of aps_ifu_segment; 'parents' = those of aps_ifu_beam (fibres of the single
+        # exposures, no deblending), and the row gets the smallest ellipse round the area and a margin
         self.margin = bool(margin)
+        self.children = bool(children)     # with region = parents: a patch for each secure source inside a parent
         self.region = str(region or 'ellipse').strip().lower()
-        if self.region not in ('ellipse', 'segment'):
-            raise ValueError("seg2d_region must be 'ellipse' or 'segment', not %r" % region)
-        if self.region == 'segment':
+        if self.region not in ('ellipse', 'segment', 'parents'):
+            raise ValueError("seg2d_region must be 'ellipse', 'segment' or 'parents', not %r" % region)
+        if self.region != 'ellipse':
             assert str(white_src).upper().replace(" ", "") == 'APS' and white_images is None and self.mode == 'sep', \
-                "seg2d_region = segment needs seg2d_white_src = APS and seg2d_mode = sep"
+                "seg2d_region = %s needs seg2d_white_src = APS and seg2d_mode = sep" % self.region
         self.area_regions = []
         self.segment_areas = []
         self.mask_stars = mask_stars
@@ -766,6 +769,7 @@ class ifu_seg2d ():
                 self.outpath, self.headname,
                 use_gaia=self.gaia_mode == 'catalog', field_target=self.field_target,
                 galaxy_table=galaxy_table, chi2_margin=star_chi2_margin, star_patches=star_patches)
+            self.field_rules.final_apertures = self.region != 'ellipse'     # no size factor on these rows
 
         ## check if search_gaia starts is requested
         if search_gaia:
@@ -1051,6 +1055,8 @@ class ifu_seg2d ():
         segmented = None
         if self.region == 'segment':
             segmented = self._segment_extract(extc_data, extc_mask_bool & ~blank_mask, extc_wcs)
+        elif self.region == 'parents':
+            segmented = self._parents_extract(extc_data)
         if segmented is None:
             objects, segmap = sep.extract(extc_data_ext, ext_thresh ,minarea = minarea, deblend_nthresh= deblend_nthresh , err=extc_rms, mask=extc_mask_bool, segmentation_map=True)
         else:
@@ -1079,7 +1085,10 @@ class ifu_seg2d ():
 
         n_detected = len(objects)
         n_cap_dropped = 0
-        if self.max_targets and n_detected > int(self.max_targets):
+        if segmented is not None and self.region == 'parents' and self.max_targets and n_detected > self.max_targets:
+            print("WARNING: seg2d found %d patches, more than seg2d_max_targets=%d; all are kept (seg2d_region = "
+                  "parents: dropping the faintest would miss them)" % (n_detected, int(self.max_targets)))
+        elif self.max_targets and n_detected > int(self.max_targets):
             # safety cap: keep the brightest detections only. A genuine field has far fewer (the largest
             # real one seen, OB 24311, 121); more than the cap means the calibration did not hold.
             order = np.argsort(-objects['flux'])
@@ -1115,7 +1124,8 @@ class ifu_seg2d ():
             n_parents_split=int(deblend_info.get('n_parents_split', 0)), n_children=int(deblend_info.get('n_children', 0)),
             deblend_auto=({k: v for k, v in deblend_info.items() if k != 'mode'} if self.deblend_mode == 'auto' else None))
         if segmented is not None:
-            summary.update(region='segment', psf_arcsec=self.segment_info['psf_arcsec'], segment=self.segment_info)
+            summary.update({'region': self.region, 'psf_arcsec': self.segment_info['psf_arcsec'],
+                            self.region: self.segment_info})
         self.seg2d_summary = summary
         try:
             import json as _json
@@ -1308,6 +1318,29 @@ class ifu_seg2d ():
                                                    info['sigma_sky'], info['psf_arcsec']))
         return objects, segmap
 
+    def _parents_extract(self, extc_data):
+        """(objects, segmap) of aps_ifu_beam.segment (the fibres of the single exposures), its areas in
+        ``self.segment_areas``; None when it cannot be done (the ellipses of the usual extraction are then used)."""
+        self.segment_areas = []
+        try:
+            rules = getattr(self, 'field_rules', None)      # the catalogued stars tell a star cluster from a galaxy
+            objects, segmap, areas, info = aps_ifu_beam.segment(self.infiles, with_children=self.children,
+                stars=rules.star_pixels() if rules is not None and rules.use_gaia else (), **self.white_flags)
+            if segmap.shape != np.shape(extc_data):
+                raise RuntimeError("the white image is not on the grid of the cube")
+        except Exception as err:
+            print("WARNING: seg2d_region = parents failed, the ellipses are used: %s: %s" % (type(err).__name__, err))
+            traceback.print_exc()
+            return None
+        self.footprint = np.isfinite(extc_data)
+        self.segment_areas, self.segment_info = areas, info
+        if not info.get('mifu'):
+            print("seg2d parents: %d parents and %d children from %d point sources, %d with a possible blend; thresholds "
+                  "%.2f (point) %.2f (light); PSF %.1f arcsec, margin %.1f arcsec" % (info['n_parents'],
+                  info.get('n_children', 0), info['n_peaks'], info['n_blend'], info['threshold'],
+                  info['threshold_light'], info['psf_arcsec'], info['margin_arcsec']))
+        return objects, segmap
+
     def _area_rows(self, extc_table, pxsc):
         """Give each row the ellipse with the moments of its area, about its position; ``self.area_regions`` keeps
         the spaxels for the patch map."""
@@ -1338,8 +1371,13 @@ class ifu_seg2d ():
                      and aps_ifu_patchmap.aperture_of(row) == area['aperture']]
             if found:
                 kept.append((found[0], area))
+        outline = aps_ifu_segment.field_outline(self.footprint)
         for k, area in kept:
-            x, y, a, b, angle = aps_ifu_segment.enclosing_ellipse(area['region'], pixscale)
+            held, tolerance = area['region'], 1e-5
+            if area.get('margin'):      # parents: the ellipse holds a margin round the area as well
+                held = aps_ifu_exclusion.grow(held, area['margin'] / pixscale) & (outline | held)
+                tolerance = 1e-3        # large areas; the ellipse still holds every corner
+            x, y, a, b, angle = aps_ifu_segment.enclosing_ellipse(held, pixscale, tolerance)
             place = wcs.pixel_to_world(x, y).transform_to('icrs')
             for name, value in (('RA_icrs', place.ra), ('DEC_icrs', place.dec)):
                 patch_table[name][k] = value if isinstance(patch_table[name], u.Quantity) else value.deg
@@ -1354,6 +1392,24 @@ class ifu_seg2d ():
             print("INFO: patch id=%d ellipse %.1f x %.1f arcsec around its area: %.0f%% of it outside the area%s"
                   % (patch_table['id'][k], a, b, 100 * outside,
                      ", holds the centres of id %s" % ", ".join(map(str, others)) if others else ""))
+        margins = [area['margin'] for _k, area in kept if area.get('margin')]
+        if margins:
+            patch_table.meta[aps_ifu_exclusion.MARGIN_CARD] = round(float(max(margins)), 3)
+
+    def _star_areas(self, patch_table):
+        """a patch made for a star that is cut out is taken with its own ellipse, as every row beside the areas"""
+        shape = np.shape(self.segmap)
+        for row in patch_table:
+            if str(row['type']) != 'T' or float(row['flag']) != aps_ifu_gaia.STAR_PATCH_FLAG:
+                continue
+            region = aps_ifu_gaia.ellipse_pixels(self.extc_wcs, shape, float(row['RA_icrs']), float(row['DEC_icrs']),
+                                                 float(row['A_world']) * 3600.0, float(row['B_world']) * 3600.0,
+                                                 float(row['angle'])) & self.footprint
+            x, y = self.extc_wcs.world_to_pixel(SkyCoord(float(row['RA_icrs']) * u.deg, float(row['DEC_icrs']) * u.deg))
+            self.area_regions.append(dict(region=region, rule='star', truncated=False, parent=-1, parent_id=0,
+                                          blend=False, row=int(round(float(y))), column=int(round(float(x))),
+                                          aperture=aps_ifu_patchmap.aperture_of(row),
+                                          spaxels=np.flatnonzero(region)))
 
     def _margin_ellipses(self, patch_table, extc_table):
         """seg2d_margin: every detection's ellipse holds its detected pixels and a margin round them (never less than
@@ -1366,7 +1422,7 @@ class ifu_seg2d ():
         margin = aps_ifu_exclusion.margin_arcsec(psf)
         image = fits.getdata(self.whiteimage)
         outline = aps_ifu_segment.field_outline(np.isfinite(image) & (image != 0))
-        areas = {tuple(a['aperture']): a for a in (self.area_regions if self.region == 'segment' else [])}
+        areas = {tuple(a['aperture']): a for a in (self.area_regions if self.region != 'ellipse' else [])}
         labels = {int(i): int(k) for i, k in zip(extc_table['id'], extc_table['label'])}
         enlarged, added = 0, np.zeros(outline.shape, bool)
         for k, row in enumerate(patch_table):
@@ -1475,7 +1531,7 @@ class ifu_seg2d ():
             extc_table['theta'].unit = u.radian
             extc_table.add_column('T', name='type')
 
-            if self.region == 'segment' and self.segment_areas:
+            if self.region != 'ellipse' and self.segment_areas:
                 self._area_rows(extc_table, pxsc)
 
             patch_table_objects = extc_table['id', 'RA_icrs', 'DEC_icrs', 'A_world', 'B_world', 'angle', 'flag', 'type']
@@ -1519,13 +1575,20 @@ class ifu_seg2d ():
                         ])
 
 
+        # parents: the field rules see the apertures that are extracted
+        areas = self.region != 'ellipse' and self.segment_areas and extc_table is not None
+        if areas and self.region == 'parents':
+            self._area_ellipses(patch_table)
+
         if self.field_rules is not None:
             patch_table = self._apply_field_rules(patch_table, extc_table)
 
-        if self.region == 'segment' and self.segment_areas and extc_table is not None:
+        if areas and self.region == 'segment':
             self._area_ellipses(patch_table)
+        if areas:
+            self._star_areas(patch_table)
 
-        if self.margin and extc_table is not None:
+        if self.margin and self.region != 'parents' and extc_table is not None:
             self._margin_ellipses(patch_table, extc_table)
 
         ### Step 5 (method 1): Create empty columns for redshift/classification info
@@ -2063,6 +2126,7 @@ def ifu_worker_prepare(
     # targets; 'segment': detection and areas of aps_ifu_segment, carried by the patch map
     seg2d_region='ellipse',
     seg2d_margin=False,
+    seg2d_children=False,
     seg2d_star_patches=False,
     seg2d_fibre_noise=False,
     seg2d_beam=False,
@@ -2261,8 +2325,8 @@ def ifu_worker_prepare(
     # 3. 2D segmentation (preparation mode only)
     # ------------------------------------------------------------------
     area_regions = []
-    if seg2d_region == 'segment' and not patch_map:
-        print("INFO: seg2d_region = segment needs the patch map: patch_map is switched on")
+    if seg2d_region != 'ellipse' and not patch_map:
+        print("INFO: seg2d_region = %s needs the patch map: patch_map is switched on" % seg2d_region)
         patch_map = True
     field_rules = None
     if seg2d:
@@ -2293,6 +2357,7 @@ def ifu_worker_prepare(
             star_chi2_margin=seg2d_star_chi2_margin,
             region=seg2d_region,
             margin=seg2d_margin,
+            children=seg2d_children,
             star_patches=seg2d_star_patches,
         )
         patch_file  = ifu_seg2d_out.get_targets_fname()
@@ -2701,8 +2766,11 @@ def ifu_runner(options=None):
             (("--seg3d_merge_extreme_safety_margin",), dict(type=none_or_str, default=1.1)),
             (("--seg3d_merge_outline",), dict(type=str2bool, default=False)),
             (("--patch_map",), dict(type=str2bool, default=False)),
-            (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment"))),
+            (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment", "parents"))),
             (("--seg2d_margin",), dict(type=str2bool, default=False)),
+            (("--seg2d_children",), dict(type=str2bool, default=False,
+                help="with seg2d_region=parents: a patch for every secure source inside a parent whose light is in "
+                     "small sources or that is a star crowd; galaxies are not split")),
             (("--seg2d_star_patches",), dict(type=str2bool, default=False,
                 help="with seg2d_gaia_mode=catalog: cut a point-like star only from an extended patch that holds it, "
                      "and give every star that is cut a patch of its own")),
@@ -2831,6 +2899,7 @@ def ifu_runner(options=None):
         patch_map=args.patch_map,
         seg2d_region=args.seg2d_region,
         seg2d_margin=args.seg2d_margin,
+        seg2d_children=args.seg2d_children,
         seg2d_star_patches=args.seg2d_star_patches,
         seg2d_fibre_noise=args.seg2d_fibre_noise,
         seg2d_beam=args.seg2d_beam,

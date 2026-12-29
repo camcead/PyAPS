@@ -6,6 +6,13 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: seg2d parents and children from the fibres, both off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+
+- `seg2d_region = parents`: one patch per connected region of detected light, without deblending, its ellipse the
+  smallest one round the region and a margin of one fibre; no size factor in ExGal and Gal.
+- `seg2d_children`: a patch for every source seen in both arms inside a parent of stars or a star cluster; parents keep
+  all their pixels.
+
 ### Added (IFU: fibre noise, and point sources fitted to the fibres, both off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 
 - `seg2d_fibre_noise`: gains of the exposures, bad fibres and the fibre noise, recorded in the seg2d summary.

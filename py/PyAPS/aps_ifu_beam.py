@@ -25,8 +25,8 @@ from scipy import ndimage, sparse, stats
 from scipy.signal import fftconvolve
 from scipy.spatial import cKDTree
 
-from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_collapse, aps_ifu_noise, aps_ifu_positions
-from PyAPS import aps_ifu_spaxel_contrib
+from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_collapse, aps_ifu_exclusion, aps_ifu_noise
+from PyAPS import aps_ifu_positions, aps_ifu_spaxel_contrib
 from PyAPS import aps_ifu_segment as seg
 
 LIGHT_SHARE = 0.05          # c: share of the local light in the noise of a fibre (pairs of visits, development)
@@ -47,6 +47,11 @@ SECOND_LIMITS = (-9.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0)      # tried for the S
 MADE_UP, MADE_UP_SNR = 300, (3.0, 15.0)
 SEEING_DEFAULT = 1.0        # arcsec, when the header value is not usable
 SEED = 1
+ARM_REACH = 0.5             # FWHM: how far from a source its peak in one arm is looked for (half the least distance
+                            # of two sources)
+ARM_PASS = 0.05             # share of the places of the noise images of an arm that pass its limit
+SMOOTH_SHARE = 0.5          # light of a region that stays after a median over 2 PSF: below this it is in small sources
+CROWD_STARS = 10            # catalogued stars in a parent from which its smooth light is a star crowd, not a galaxy
 SUFFIX = "_beam_sources.fits"
 
 
@@ -80,28 +85,35 @@ class Fibres:
 
 def load_fibres(infiles, **apsob_flags):
     """Fibres of the single exposures behind the cube(s) `infiles`, on the grid of the cube"""
+    return load_views(infiles, **apsob_flags)[0]
+
+
+def load_views(infiles, views=((None, None),), **apsob_flags):
+    """the Fibres of each of `views` (aps_ifu_collapse.collapse_view: all arms, or one), the files read once"""
     shape, header = aps_ifu_collapse.cube_grid(infiles)
     wcs = WCS(header).celestial
     pair = aps_ifu_positions.placement_column(infiles)
-    columns, sky, seeing = [[] for _ in range(5)], [], []
+    columns, sky, seeing = [[[] for _ in range(5)] for _ in views], [[] for _ in views], []
     groups = aps_ifu_noise.exposure_groups(infiles)
     if not groups:
         raise ValueError("no single exposure of %s was found" % infiles)
     for k, files in enumerate(groups):
         arms, _ids, (ra, dec, use) = aps_ifu_collapse.load_arms(files, fibres=True, pair=pair, **apsob_flags)
-        white = aps_ifu_collapse.collapse_view(arms, (None, None))
-        ok = np.isfinite(white.image) & np.isfinite(ra) & np.isfinite(dec) & (white.error > 0)
-        sky.append(np.asarray(white.image[ok & (use == "S")], float))
-        ok &= use != "S"
-        x, y = wcs.all_world2pix(ra[ok], dec[ok], 0)
-        for column, values in zip(columns, (white.image[ok], white.error[ok], x, y, np.full(int(ok.sum()), k))):
-            column.append(values)
+        for v, view in enumerate(views):
+            light = aps_ifu_collapse.collapse_view(arms, view)
+            ok = np.isfinite(light.image) & np.isfinite(ra) & np.isfinite(dec) & (light.error > 0)
+            sky[v].append(np.asarray(light.image[ok & (use == "S")], float))
+            ok &= use != "S"
+            x, y = wcs.all_world2pix(ra[ok], dec[ok], 0)
+            for column, values in zip(columns[v], (light.image[ok], light.error[ok], x, y, np.full(int(ok.sum()), k))):
+                column.append(values)
         seeing.append(float(fits.getheader(files[0]).get("SEEINGE") or 0.0))
     mode = str(fits.getheader(infiles[0]).get("OBSMODE", "LIFU")).strip().upper()
     diameter = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get(mode, aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC["LIFU"])
     seen = float(np.median(seeing))
-    return Fibres(*[np.concatenate(c) for c in columns], sky, header, shape, 0.5 * diameter,
-                  seen if 0.3 < seen < 4.0 else SEEING_DEFAULT)
+    seen = seen if 0.3 < seen < 4.0 else SEEING_DEFAULT
+    return [Fibres(*[np.concatenate(c) for c in columns[v]], sky[v], header, shape, 0.5 * diameter, seen)
+            for v in range(len(views))]
 
 
 # ---------------------------------------------------------------- step 1: one scale, bad fibres, noise
@@ -354,7 +366,7 @@ class PlaneFit:
     """the amplitude of a source of shape `kernel` fitted with a tilted plane under it, in a window of radius `radius`
     pixels, to the pixels of `mask` (gaps are left out)"""
 
-    def __init__(self, mask, kernel, radius, outline):
+    def __init__(self, mask, kernel, radius, outline, plane=True):
         h = int(np.ceil(radius))
         yy, xx = np.mgrid[-h:h + 1, -h:h + 1]
         window = (np.hypot(xx, yy) <= radius).astype(float)
@@ -362,7 +374,7 @@ class PlaneFit:
         cut = min(h, half)
         source = np.zeros_like(window)
         source[h - cut:h + cut + 1, h - cut:h + cut + 1] = kernel[half - cut:half + cut + 1, half - cut:half + cut + 1]
-        self.basis = [source, window, xx * window / radius, yy * window / radius]
+        self.basis = [source, window, xx * window / radius, yy * window / radius] if plane else [source]
         data, n = mask.astype(float), len(self.basis)
         normal = np.zeros(mask.shape + (n, n))
         for i in range(n):
@@ -383,10 +395,16 @@ class PlaneFit:
 
 
 class Detector:
-    """steps 2 and 3 for the fibres of one field (after clean)"""
+    """steps 2 and 3 for the fibres of one field (after clean).
 
-    def __init__(self, fibres, noise, images=NULL_IMAGES, seed=SEED, made_up=MADE_UP):
-        self.fibres, self.noise = fibres, noise
+    plane=False: the source alone is fitted, no plane under it, so that extended light stays (parents); a sky that was
+    subtracted too strongly (negative median of the fibres) is then taken off the data. exposures=False: no values with
+    an exposure left out. choose=False: the noise images and their scatter only, no threshold."""
+
+    def __init__(self, fibres, noise, images=NULL_IMAGES, seed=SEED, made_up=MADE_UP, plane=True,
+                 false=FALSE_PER_IMAGE, exposures=True, choose=True):
+        self.fibres, self.noise, self.false = fibres, noise, false
+        self.zero = 0.0 if plane else min(0.0, float(np.median(fibres.value)))
         px = fibres.pixscale
         wcs = WCS(fibres.header).celestial
         yy, xx = np.indices(fibres.shape)
@@ -398,7 +416,7 @@ class Detector:
         self.footprint = (total > 0).reshape(fibres.shape)
         self.outline = seg.field_outline(self.footprint)
         self.grids = [(weights, self.footprint)]
-        for i in range(fibres.n if fibres.n > 1 else 0):
+        for i in range(fibres.n if fibres.n > 1 and exposures else 0):
             cut = (weights @ sparse.diags((fibres.exposure != i).astype(float))).tocsr()
             left = np.asarray(cut.sum(axis=1)).ravel()
             self.grids.append(((sparse.diags(1.0 / np.maximum(left, 1e-9)) @ cut).tocsr(),
@@ -406,7 +424,8 @@ class Detector:
         self.profile = beam_profile(fibres.seeing, fibres.radius)
         self.inner = ndimage.binary_erosion(self.outline, iterations=6)
         self.kernel, self.fwhm = self._kernel(seed)
-        self.fits = [PlaneFit(mask, self.kernel, FIT_WIDTHS * self.fwhm, self.outline) for _w, mask in self.grids]
+        self.fits = [PlaneFit(mask, self.kernel, FIT_WIDTHS * self.fwhm, self.outline, plane)
+                     for _w, mask in self.grids]
         self.nulls = null_values(fibres, noise, images, seed + 1)
         amplitudes = [self._amplitudes(v) for v in self.nulls]
         self.scatter = []
@@ -415,6 +434,8 @@ class Detector:
             smooth = ndimage.uniform_filter(np.where(fit.ok, spread ** 2, 0.0), 5) / \
                 np.maximum(ndimage.uniform_filter(fit.ok.astype(float), 5), 1e-6)
             self.scatter.append(np.where(fit.ok, np.maximum(np.sqrt(np.maximum(smooth, 0.0)), 1e-12), np.inf))
+        if not choose:
+            return
         found = []
         for amplitude in amplitudes:
             first, second = self._statistic(amplitude)
@@ -465,9 +486,9 @@ class Detector:
     def _choose(self, seed, count, per_image=12):
         """of the pairs (threshold, second limit) with the same false rate, the one that finds most made-up point
         sources of ideal S/N MADE_UP_SNR put on noise images; also the depth"""
-        limits = SECOND_LIMITS if self.fibres.n > 1 else SECOND_LIMITS[:1]
-        pairs = [(null_threshold(self.null_peaks[self.null_peaks[:, 1] >= second, 0], len(self.nulls)), second)
-                 for second in limits]
+        limits = SECOND_LIMITS if len(self.fits) > 1 else SECOND_LIMITS[:1]
+        pairs = [(null_threshold(self.null_peaks[self.null_peaks[:, 1] >= second, 0], len(self.nulls), self.false),
+                  second) for second in limits]
         rng = np.random.default_rng(seed)
         ys, xs = np.nonzero(self.inner)
         trials = []
@@ -508,13 +529,209 @@ class Detector:
                       for name, level in (("snr50", 0.5), ("snr90", 0.9))}
         self.completeness = float(chosen[:, 1].mean()) if len(chosen) else 0.0
 
+    def statistic(self):
+        """(amplitudes, S/N, S/N without the best exposure) of the data"""
+        amplitudes = self._amplitudes(self.fibres.value - self.zero)
+        return (amplitudes, *self._statistic(amplitudes))
+
     def detect(self):
         """[(x, y, S/N, S/N without the best exposure, flux)] of the point sources of the data"""
-        amplitudes = self._amplitudes(self.fibres.value)
+        amplitudes = self._amplitudes(self.fibres.value - self.zero)
         first, second = self._statistic(amplitudes)
         return [(x, y, v, float(second[y, x]), float(amplitudes[0][y, x] * self.kernel.max()))
                 for x, y, v in peaks(first, self.threshold, 0.5 * self.fwhm, self.outline)
                 if second[y, x] >= self.second]
+
+
+# ---------------------------------------------------------------- step 4: parents
+def _position(region, weight):
+    """(x, y) of the weighted centre of a region, or its pixel nearest to that centre when it lies outside"""
+    ys, xs = np.nonzero(region)
+    w = np.clip(np.nan_to_num(weight[ys, xs]), 0.0, None)
+    w = w if w.sum() > 0 else np.ones(xs.size)
+    x, y = float(np.sum(xs * w) / w.sum()), float(np.sum(ys * w) / w.sum())
+    if not region[int(round(y)), int(round(x))]:
+        near = int(np.argmin((xs - x) ** 2 + (ys - y) ** 2))
+        x, y = float(xs[near]), float(ys[near])
+    return x, y
+
+
+def _refine(snr, x, y):
+    """the peak of a parabola through the S/N at (x, y) and its neighbours, along each axis; within half a pixel"""
+    out = []
+    for before, here, after, value in ((snr[y, max(x - 1, 0)], snr[y, x], snr[y, min(x + 1, snr.shape[1] - 1)], x),
+                                       (snr[max(y - 1, 0), x], snr[y, x], snr[min(y + 1, snr.shape[0] - 1), x], y)):
+        curve = before - 2.0 * here + after
+        step = 0.5 * (before - after) / curve if np.isfinite(curve) and curve < 0 else 0.0
+        out.append(value + float(np.clip(step, -0.5, 0.5)))
+    return tuple(out)
+
+
+def _objects(rows):
+    """the structured array the patch table is made from (the columns of aps_ifu_segment)"""
+    objects = np.zeros(len(rows), dtype=seg.OBJECT_COLUMNS)
+    for i, row in enumerate(rows):
+        for name, value in row.items():
+            objects[name][i] = value
+    return objects
+
+
+def _object(region, x, y, image, pixscale):
+    a, b, angle = seg.moments_ellipse(region, x, y, pixscale)
+    light = np.clip(np.nan_to_num(image[region]), 0.0, None)
+    return dict(x=x, y=y, a=0.5 * a / pixscale, b=0.5 * b / pixscale, theta=np.radians(angle), flux=float(light.sum()),
+                peak=float(light.max()), flag=0, npix=int(region.sum()))
+
+
+def parents(point, light):
+    """step 4: (objects, segmap, areas, info), one patch per connected region, without deblending.
+
+    `point`: a Detector (a source over a plane); `light`: a Detector without the plane, on the same fibres, which keeps
+    the extended light the plane takes away. A region joins: where a point source is above its threshold, a disc of one
+    beam at every point source, and where the light is above its threshold (with one exposure left out, its second limit
+    somewhere in it) if that light is mostly smooth (SMOOTH_SHARE; else it is the wings of stars, which would join
+    every star of a field into one patch). An area is dict(region, rule='parent', truncated, parent=-1, blend,
+    smooth: it holds smooth light, margin arcsec, peaks: the point sources in it)."""
+    fibres, px = point.fibres, point.fibres.pixscale
+    footprint, outline = point.footprint, point.outline
+    _amplitudes, first, second = light.statistic()
+    labels, n = ndimage.label((first >= light.threshold) & outline, structure=np.ones((3, 3)))
+    image = point.image(fibres.value - light.zero)
+    shining = np.clip(np.nan_to_num(image), 0.0, None)
+    model = np.clip(np.nan_to_num(seg.median_filtered(image, seg.LARGE_RADIUS_PSF * point.fwhm)), 0.0, None)
+    keep = [k for k in range(1, n + 1) if second[labels == k].max() >= light.second
+            and model[labels == k].sum() >= SMOOTH_SHARE * shining[labels == k].sum()]
+    smooth = np.isin(labels, keep)
+    light_labels = labels
+    _amplitudes, snr, _second = point.statistic()
+    found = point.detect()
+    around, _n = ndimage.label((snr >= point.threshold) & outline, structure=np.ones((3, 3)))
+    region = smooth | np.isin(around, [around[y, x] for x, y, *_rest in found if around[y, x]])
+    yy, xx = np.indices(fibres.shape)
+
+    def beam_disc(x, y):
+        return (np.hypot(xx - x, yy - y) <= 0.5 * point.fwhm) & outline
+
+    for x, y, *_rest in found:
+        region |= beam_disc(x, y)
+    for k in keep:          # nothing is smaller than the beam
+        here = light_labels == k
+        if here.sum() < np.pi * (0.5 * point.fwhm) ** 2:
+            y, x = np.unravel_index(int(np.argmax(np.where(here, first, -np.inf))), here.shape)
+            region |= beam_disc(x, y)
+    region &= footprint
+    labels, n = ndimage.label(region, structure=np.ones((3, 3)))
+    edge = outline & ~ndimage.binary_erosion(outline)
+    margin = aps_ifu_exclusion.margin_arcsec(fibres.seeing)
+    rows, areas = [], []
+    for k in range(1, n + 1):
+        here = labels == k
+        inside = sorted((f for f in found if here[f[1], f[0]]), key=lambda f: -f[2])
+        x, y = _refine(snr, inside[0][0], inside[0][1]) if inside else _position(here, image)
+        if not here[int(round(y)), int(round(x))]:
+            x, y = _position(here, image)
+        rows.append(_object(here, x, y, image, px))
+        apart = [f for f in inside[1:] if np.hypot(f[0] - inside[0][0], f[1] - inside[0][1]) >= point.fwhm]
+        areas.append(dict(region=here, rule="parent", truncated=bool((here & edge).any()), parent=-1,
+                          blend=bool(apart), smooth=bool((here & smooth).any()), margin=margin, peaks=inside))
+    info = dict(psf_arcsec=round(float(point.fwhm * px), 3), margin_arcsec=round(float(margin), 3),
+                threshold=round(float(point.threshold), 3), second_limit=float(point.second),
+                threshold_light=round(float(light.threshold), 3), second_limit_light=float(light.second),
+                n_parents=len(areas), n_peaks=len(found), n_blend=sum(a["blend"] for a in areas),
+                snr50=point.depth["snr50"], snr90=point.depth["snr90"])
+    return _objects(rows), np.where(region, labels, 0).astype(np.int32), areas, info
+
+
+# ---------------------------------------------------------------- step 5: the arm test and children
+class ArmTest:
+    """whether a source shows in one arm: a peak of the S/N over a local plane in that arm close to it (the wing of a
+    neighbour is no peak), at the value that ARM_PASS of the places of the noise images of the arm reach, THRESHOLD_FLOOR
+    or more"""
+
+    def __init__(self, fibres):
+        noise, _record = clean(fibres)
+        detector = Detector(fibres, noise, exposures=False, choose=False)
+        yy, xx = np.mgrid[-4:5, -4:5]
+        disc = np.hypot(xx, yy) <= max(ARM_REACH * detector.fwhm, 1.0)
+
+        def reached(values):
+            snr = detector._amplitudes(values)[0] / detector.scatter[0]
+            top = np.where(snr >= ndimage.maximum_filter(snr, size=3), snr, -np.inf)
+            return ndimage.maximum_filter(top, footprint=disc, mode="constant", cval=-np.inf)
+
+        self.map = reached(fibres.value)
+        noise_places = np.concatenate([reached(v)[detector.inner] for v in detector.nulls])
+        noise_places = np.nan_to_num(noise_places, neginf=-1e9)
+        self.limit = max(float(np.quantile(noise_places, 1.0 - ARM_PASS)), THRESHOLD_FLOOR)
+
+    def __call__(self, x, y):
+        return bool(self.map[y, x] >= self.limit)
+
+
+def children(point, objects, segmap, areas, arms, stars=()):
+    """step 5: (objects, segmap, areas) with a patch of its own for every secure source inside a parent; the parents
+    keep every pixel (children only add).
+
+    A source is secure when it passes the arm test of every arm and is one FWHM or more from a secure brighter one.
+    Children are made in a parent with two secure sources or more that holds no smooth light (its light is in small
+    sources), or holds CROWD_STARS catalogued stars or more (`stars`: their (x, y); a star cluster has smooth light
+    too). A galaxy gets none, until the false splits of galaxies are measured. A parent with a source that
+    has no patch of its own is marked as a possible blend."""
+    image = point.image(point.fibres.value)
+    yy, xx = np.indices(point.fibres.shape)
+    snr = point.statistic()[1]
+    rows = [{name: objects[name][i] for name in objects.dtype.names} for i in range(len(objects))]
+    new_areas = [dict(area) for area in areas]
+    segmap = segmap.copy()
+    for k, area in enumerate(areas):
+        secure = []
+        for source in area["peaks"]:                # brightest first
+            x, y = source[0], source[1]
+            if len(arms) == 2 and all(arm(x, y) for arm in arms) and \
+                    all(np.hypot(x - a[0], y - a[1]) >= point.fwhm for a in secure):
+                secure.append(source)
+        if len(secure) < 2:
+            continue
+        region = area["region"]
+        held = sum(bool(0 <= round(y) < region.shape[0] and 0 <= round(x) < region.shape[1]
+                        and region[int(round(y)), int(round(x))]) for x, y in stars)
+        if area["smooth"] and held < CROWD_STARS:
+            continue
+        for source in secure:
+            disc = (np.hypot(xx - source[0], yy - source[1]) <= 0.5 * point.fwhm) & region
+            x, y = _refine(snr, source[0], source[1])
+            rows.append(_object(disc, x, y, image, point.fibres.pixscale))
+            new_areas.append(dict(region=disc, rule="child", truncated=area["truncated"], parent=k, blend=False,
+                                  margin=area["margin"], peaks=[source]))
+            segmap[disc] = len(rows)
+        new_areas[k]["blend"] = len(area["peaks"]) > len(secure)
+    return _objects(rows), segmap, new_areas
+
+
+def segment(infiles, with_children=False, stars=(), **apsob_flags):
+    """the patches of a field from the fibres of its single exposures: (objects, segmap, areas, info).
+
+    The two detections (a point source over a plane; light without the plane) share the false rate. An mIFU bundle is
+    not segmented (one patch per bundle): nothing is returned for it but an empty map."""
+    if aps_cube_corrections.ifu_mode(fits.getheader(infiles[0])) == "MIFU":
+        shape, _header = aps_ifu_collapse.cube_grid(infiles)
+        return _objects([]), np.zeros(shape, np.int32), [], dict(psf_arcsec=None, mifu=True)
+    views = [(None, None)] + ([(None, 0), (None, 1)] if with_children and len(infiles) > 1 else [])
+    loaded = [load_fibres(infiles, **apsob_flags)] if len(views) == 1 else load_views(infiles, views, **apsob_flags)
+    fibres = loaded[0]
+    noise, record = clean(fibres)
+    point = Detector(fibres, noise, false=0.5 * FALSE_PER_IMAGE)
+    light = Detector(fibres, noise, false=0.5 * FALSE_PER_IMAGE, plane=False)
+    objects, segmap, areas, info = parents(point, light)
+    if with_children:
+        if len(loaded) < 3:
+            print("WARNING: one arm only: no arm test, so no children")
+        else:
+            n = len(areas)
+            objects, segmap, areas = children(point, objects, segmap, areas, [ArmTest(f) for f in loaded[1:]], stars)
+            info.update(n_children=len(areas) - n, n_blend=sum(a["blend"] for a in areas))
+    info.update(exposures=record["exposures"], bad_fibres=record["bad_fibres"], f=record["f"])
+    return objects, segmap, areas, info
 
 
 def source_table(detector, record):

@@ -345,6 +345,8 @@ class FieldRules:
     the classification that follows.
     """
 
+    final_apertures = False     # True: the ellipses of the rows are what the stages extract (no size factor)
+
     def __init__(self, infile, wcs, shape, outpath, headname, use_gaia=False, field_target="current",
                  galaxy_table=None, chi2_margin=9.0, query=catalog.query_gaia, star_patches=False):
         if field_target not in ("current", "galaxy"):
@@ -450,7 +452,8 @@ class FieldRules:
             star = self._star_of(float(row["RA_icrs"]), float(row["DEC_icrs"])) if row["type"] == "T" else -1
             if star >= 0:
                 continue          # a star's own target is analysed as a star: nothing is cut from it
-            factor = 1.0 if row["type"] == "C" else aperture_factor(row, n_targets, not field_used)
+            factor = 1.0 if row["type"] == "C" or self.final_apertures else \
+                aperture_factor(row, n_targets, not field_used)
             mask = ellipse_pixels(self.wcs, valid.shape, float(row["RA_icrs"]), float(row["DEC_icrs"]),
                                   float(row["A_world"]) * 3600 * factor, float(row["B_world"]) * 3600 * factor,
                                   float(row["angle"]))

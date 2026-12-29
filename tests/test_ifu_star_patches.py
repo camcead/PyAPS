@@ -96,3 +96,14 @@ def test_two_stars_that_agree_on_an_offset_move_all(tmp_path):
 def test_one_star_alone_moves_nothing(tmp_path):
     rules, _table, _masks, own = made(tmp_path, [(120, 96)], [GALAXY], [(120, 100, 4.0)])
     assert rules.peak is None and np.allclose([own[0]["DEC_icrs"]], sky(120, 96)[1])
+
+
+def test_with_final_apertures_a_star_outside_the_ellipse_is_not_cut(tmp_path):
+    # seg2d_region = segment or parents: the rows are extracted as they are, so no 3 x round a single target
+    far = (140, 100)                                                        # 20 arcsec from a 30 arcsec patch
+    _rules, _table, masks, _own = made(tmp_path, [far], [GALAXY], [(*far, 4.0)])
+    assert len(masks) == 1                                                  # inside 3 x the ellipse
+    rules = field(tmp_path, stars=[far], star_patches=True)
+    rules.final_apertures = True
+    table = rules.apply(patch_table(GALAXY), scene((*far, 4.0)), fwhm=PSF)
+    assert [r for r in table if r["type"] == "M"] == []

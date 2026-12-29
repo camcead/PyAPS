@@ -1526,6 +1526,23 @@ leaves 0.5 false peaks per noise image, and a second limit, on the S/N with the 
 that finds most made-up sources in this field's noise. The header records both and the S/N at which 50 and 90 per cent
 of made-up sources are found.
 
+### Parents and children (`seg2d_region = parents`, `seg2d_children`, off by default)
+
+Detection, areas and ellipses from the fibres of the single exposures (aps_ifu_beam). It needs `seg2d_white_src: APS` and
+`seg2d_mode: sep`, and switches the patch map on.
+
+A **parent** is a connected region joined from: where a point source over a local plane is above its threshold, a disc of
+one beam on each, and where the light without a plane is above its threshold if that light is mostly smooth (half or more
+stays after a median over two beam widths; less means the wings of stars, which would join a whole star field). The two
+detections share the 0.5 false peaks per noise image. There is no deblending. The row is the smallest ellipse that holds
+every pixel of the region and a margin of one fibre (the seeing, when wider). The ellipse is what ExGal and Gal extract:
+no factor of 8, 3 or 0.5 (the patch map marks the row as an area). `seg2d_max_targets` only warns here.
+
+With `seg2d_children` a source inside a parent gets a patch of its own (a **child**: a disc of one beam and the margin)
+when it has a peak in each arm and lies one beam or more from a brighter child. The parent keeps every pixel. Children are
+made where the parent holds no smooth light, or holds ten catalogued stars or more (a star cluster); elsewhere the parent
+is marked as a possible blend.
+
 ### Detected areas (`seg2d_region = segment`, off by default)
 
 With `seg2d_region: "segment"` the detection and the area of each seg2d patch come from aps_ifu_segment, in place of a
