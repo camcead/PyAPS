@@ -54,6 +54,14 @@ All notable changes to PyAPS are documented here. The format follows
 - `aps_ifu_exclusion.exclude_map`: the pixels the line search leaves alone, by geometry only: every detection ellipse
   with its margin, the star mask rows, and of the whole-field row only the pixels whose light is above the noise.
 
+### Changed (IFU: a LIFU observation without a complete dither is one patch, 2026-12-29)
+
+- Segmentation and the line search run only when every stack cube is a complete dithered observation: at least 3
+  exposures at 3 or more positions, no single exposure of the same observation left out of the stack, and no gaps
+  between the fibres in the collapsed image (footprint fill 0.9 or more). Otherwise the field is one patch over the
+  whole cube and seg3d is not run; the log gives the reason. The number of exposures the observation was planned to
+  have is not in the file headers, so a pattern of more than 3 that lost its last exposure can pass.
+
 ### Changed (IFU: an mIFU bundle is one patch, 2026-12-28)
 
 - The MIFU settings have `seg2d_extract` and `seg2d_exclude_ctarg` "False": no source extraction, the whole bundle is
