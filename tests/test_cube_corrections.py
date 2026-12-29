@@ -393,3 +393,90 @@ def test_shipped_mifu_configs_do_not_segment():
         flat = json.dumps(json.loads((root / f"MIFU{name}.json").read_text()))
         for key in ("seg2d_extract", "seg2d_exclude_ctarg", "seg3d", "seg3d_merge"):
             assert f'"{key}": "False"' in flat
+
+
+def test_ifu_cube_keeps_the_positions_and_the_line_spread_function(tmp_path):
+    from PyAPS.aps_utils import ifu_cube
+
+    cube = write_cube(tmp_path / "c.fit")
+    header = cc.file_header(cube, 1)
+    nx = header["NAXIS1"]
+    wave = np.arange(4) + 5000.0
+
+    class Spectrum:
+        flux, ivar = np.ones(4), np.ones(4)
+
+    class Target:
+        targra, targdec, spectra = 150.1, 30.2, [Spectrum()]
+        meta = [{"fwhm": {"interpolate_function": lambda w: np.full(np.shape(w), 1.7)}}]
+
+    class Loaded:
+        def __init__(self, lsf):
+            self.lsf = lsf
+
+        def infiles(self):
+            return [cube]
+
+        def wavelist(self):
+            return [wave]
+
+        def idfx(self):
+            return {nx + 3: 0}                  # column 2 of the second row
+
+        def data(self):
+            return [Target()]
+
+        def get_fwhm(self, fwhm_key):
+            return [self.lsf]
+
+    got = ifu_cube(Loaded(lambda w: 2.0 + (w - 5000.0) / 10))
+    assert got.ra[1, 2] == 150.1 and got.dec[1, 2] == 30.2 and np.isfinite(got.ra).sum() == 1
+    assert np.allclose(got.fwhm, [2.0, 2.1, 2.2, 2.3]) and got.flux[:, 1, 2].sum() == 4
+    assert got.fwhm_at(1, 2, 5001.0) == 1.7                         # the spaxel's own curve
+    assert got.fwhm_at(0, 0, 5001.0) == pytest.approx(2.1)          # none: the general one
+    assert ifu_cube(Loaded(None)).fwhm is None          # said, not guessed
+
+
+def test_the_line_templates_use_the_calibration_width_when_there_is_one():
+    from PyAPS import aps_ifu_seg3d
+
+    wave = np.arange(5800.0, 6800.0, 0.5)
+    nominal = aps_ifu_seg3d.line_template_widths("no_such_file.fit", wave)
+    real = aps_ifu_seg3d.line_template_widths("no_such_file.fit", wave, np.full(wave.size, 1.5))
+    assert nominal[0] == pytest.approx(6299.75 / 2500 / 0.5, rel=0.01)
+    assert real[0] == pytest.approx(3.0, rel=0.01)
+
+
+def test_ifu_cube_gives_no_weight_to_what_apsob_marks_with_a_huge_error(tmp_path):
+    from PyAPS import aps_constants
+    from PyAPS.aps_utils import ifu_cube
+
+    cube = write_cube(tmp_path / "c.fit")
+    huge = 2.0 / aps_constants.large_error ** 2                # both arms masked in the joined overlap
+
+    class Spectrum:
+        flux, ivar = np.array([5.0, 7.0, np.nan, 9.0]), np.array([1.0, huge, 1.0, 0.0])
+
+    class Target:
+        targra, targdec, spectra = 150.1, 30.2, [Spectrum()]
+
+    class Loaded:
+        infiles = staticmethod(lambda: [cube])
+        wavelist = staticmethod(lambda: [np.arange(4) + 5000.0])
+        idfx = staticmethod(lambda: {1: 0})
+        data = staticmethod(lambda: [Target()])
+
+    got = ifu_cube(Loaded())
+    assert got.ivar[:, 0, 0].tolist() == [1.0, 0.0, 0.0, 0.0] and got.flux[:, 0, 0].tolist() == [5.0, 0.0, 0.0, 0.0]
+
+
+def test_the_per_spaxel_curves_of_an_arm_follow_the_reference_ids():
+    from PyAPS.aps_utils import rename_spaxel_curves
+
+    # the arm numbers reference spaxels 7 and 8 as 5 and 7: id 7 means another spaxel in each numbering
+    curves = {"global": "g", 7: "fibre 7", "spaxel_weighted": {5: "curve of 7", 7: "curve of 8", 99: "not asked"}}
+    got = rename_spaxel_curves(curves, [5, 7], [7, 8])
+    assert got["spaxel_weighted"] == {7: "curve of 7", 8: "curve of 8"}
+    assert got["global"] == "g" and got[7] == "fibre 7" and curves["spaxel_weighted"][5] == "curve of 7"
+    assert rename_spaxel_curves(None, [5], [7]) is None
+    assert rename_spaxel_curves({"global": "g"}, [5], [7]) == {"global": "g"}

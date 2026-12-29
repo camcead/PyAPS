@@ -2116,6 +2116,7 @@ def ifu_worker_prepare(
                 safe_mask_gaps=safe_mask_gaps,
                 tellurics=tellurics,
                 vacuum=vacuum,
+                catdir=catdir, caldir=caldir,
                 arms_ratio=arms_ratio,
                 threshold=seg3d_threshold,
                 spatial_bin=seg3d_spatial_bin,

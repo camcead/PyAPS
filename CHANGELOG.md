@@ -28,6 +28,16 @@ All notable changes to PyAPS are documented here. The format follows
   Before, it read one arm at a time and stopped on cubes of different size. In the low-resolution overlap it now sees
   the combined spectrum of the two arms. Its continuum-source image (before: CPS's collapse) and its line outlines
   (before: raw cube values, second arm left out for another size) now come from that calibrated, masked cube.
+- `ifu_cube` also returns the position of every spaxel and the calibration line spread function; seg3d passes
+  `caldir` to APSOB (it did not, so no curve was built) and takes the instrumental width of its line templates from it
+  instead of the nominal R (low resolution red arm: about 2.4 A, not 3.1 A).
+  It also asks for the spaxel-weighted curve, as ExGal and Gal do, and keeps one per spaxel
+  (`IFUCube.fwhm_at`), for the checks of single candidates.
+- `ifu_cube` gives weight 0 and flux 0 to every masked channel, also where APSOB marks it with the huge error (both
+  arms masked in the joined overlap), so that `ivar > 0` means usable for everything built on it.
+- The cube is held in single precision (as APSOB delivers the values), cleaned in place, and the APSOB object and the
+  unbinned cube are freed when no longer needed, to keep seg3d's memory within the preparation job's.
+- APSOB renames the per-spaxel line curves of the second arm to the ids of the first cube as it does its spaxels.
 - Products of observations whose arm cubes differ in size, made before this fix, need a rerun.
 
 ### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
