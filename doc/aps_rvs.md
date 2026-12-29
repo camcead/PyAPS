@@ -197,11 +197,11 @@ where `targs_fmode_unit` is the normalised focal plane unit name (`MOS`, `MIFU`,
 
 ### 7.1 Background
 
-The RVS template spectra are generated from Phoenix/Kurucz model atmospheres at high resolution, then degraded to a fixed resolution using a constant-sigma Gaussian kernel parameterised by `resol_func` (e.g. `'x/0.5'` meaning FWHM = 0.5 Å at all wavelengths, where x = wavelength in Å; i.e. σ = 0.5/2.355 = 0.212 Å). Note that "resolution" is ambiguous: here it refers to the FWHM of the LSF in Angstroms, not the dimensionless resolving power R = λ/FWHM. The FWHM and resolving power both describe the instrumental broadening but are inversely related and wavelength-dependent — FWHM is what is directly measured and used by the pipeline. When fitting the observed data (which has a higher FWHM than the template), pPXF/RVSPECFIT needs to know how much *additional* broadening to apply. If the observed FWHM is 2.5 Å and the template was made at σ_template = 0.212 Å, the kernel applied to the template should have:
+The RVS template spectra are generated from Phoenix/Kurucz model atmospheres at high resolution, then degraded to a fixed resolution using a constant-sigma Gaussian kernel parameterised by `resol_func` (e.g. `'x/0.2'` meaning FWHM = 0.2 Å at all wavelengths, where x = wavelength in Å; i.e. σ = 0.2/2.355 = 0.085 Å). Note that "resolution" is ambiguous: here it refers to the FWHM of the LSF in Angstroms, not the dimensionless resolving power R = λ/FWHM. The FWHM and resolving power both describe the instrumental broadening but are inversely related and wavelength-dependent — FWHM is what is directly measured and used by the pipeline. When fitting the observed data (which has a higher FWHM than the template), pPXF/RVSPECFIT needs to know how much *additional* broadening to apply. If the observed FWHM is 2.5 Å and the template was made at σ_template = 0.085 Å, the kernel applied to the template should have:
 
 ```
 σ_kernel = sqrt(σ_observed² − σ_template²)
-         = sqrt((2.5/2.355)² − 0.212²)
+         = sqrt((2.5/2.355)² − 0.085²)
 ```
 
 The `sigma0_angstrom` parameter carries `σ_template`.
@@ -210,12 +210,12 @@ The `sigma0_angstrom` parameter carries `σ_template`.
 
 | fpmode | resmode | resol_func used in template generation | σ₀ (Å) |
 |---|---|---|---|
-| MOS-A, MOS-B, MIFU | HR | x/0.5 | 0.212 |
-| MOS-A, MOS-B, MIFU | LR | x/2.4 | 1.019 |
-| LIFU | HR | x/0.7 | 0.297 |
-| LIFU | LR | x/3.5 | 1.486 |
+| MOS-A, MOS-B, MIFU | HR | x/0.2 | 0.085 |
+| MOS-A, MOS-B, MIFU | LR | x/1.0 | 0.425 |
+| LIFU | HR | x/0.3 | 0.127 |
+| LIFU | LR | x/1.5 | 0.637 |
 
-These values are derived from the January 2026 template generation scripts. The values correspond to `C / 2.355` where C is the FWHM constant in `resol_func = 'x/C'`.
+These values are those in the command lines stored in the template files (`cmdline` in `specs_*.h5`). The values correspond to `C / 2.355` where C is the FWHM constant in `resol_func = 'x/C'`.
 
 If an unknown combination is passed, the function returns `1.0` Å with a warning. Fallback entries (`MOS` and `IFU`) are included for robustness.
 

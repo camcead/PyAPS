@@ -872,14 +872,14 @@ For each emission line (EL) at wavelength W:
 
 | Column Pattern | Unit | Description |
 |----------------|------|-------------|
-| **FLUX_*EL*_*W*** | erg/s/cm^2 | Emission line flux |
-| **AMPL_*EL*_*W*** | ADU | Line amplitude |
+| **FLUX_*EL*_*W*** | erg/s/cm^2 | Emission line flux, integrated over observed wavelength (since 2026-12-29; before, not on an absolute scale) |
+| **AMPL_*EL*_*W*** | erg/s/cm^2/Angstrom | Line amplitude: height of the line in the spectrum |
 | **Z_*EL*_*W*** | - | Line redshift |
-| **SIGMA_*EL*_*W*** | km/s | Line width |
+| **SIGMA_*EL*_*W*** | km/s | Dispersion of the gas, instrument removed (since 2026-12-29; before, the instrument was included) |
 | **AON_*EL*_*W*** | - | Amplitude/noise ratio |
 | **EW_*EL*_*W*** | Angstrom | Equivalent width (added APS v1.9, 1 Sep 2026) |
 | **ERR_FLUX_*EL*_*W*** | erg/s/cm^2 | Error in flux |
-| **ERR_AMPL_*EL*_*W*** | ADU | Error in amplitude |
+| **ERR_AMPL_*EL*_*W*** | erg/s/cm^2/Angstrom | Error in amplitude |
 | **ERR_Z_*EL*_*W*** | - | Error in redshift |
 | **ERR_SIGMA_*EL*_*W*** | km/s | Error in width |
 | **ERR_EW_*EL*_*W*** | Angstrom | Error in equivalent width (flux-error-only propagation) |

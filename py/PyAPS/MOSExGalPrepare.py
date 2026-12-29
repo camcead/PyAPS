@@ -87,6 +87,11 @@ def applySNRThreshold(snr, signal, min_snr):
     return(idx_inside, idx_outside)
 
 
+def lsf_rest_frame(configs):
+    """LSF_REST_FRAME (default 1): the resolution curves are read at the observed wavelength. 0: at the rest wavelength, as before."""
+    return bool(int(configs.get('LSF_REST_FRAME', 1)))
+
+
 def log_rebinning(exgal_targ, configs, rootname, outdir):
     """
     Logarithmically rebin spectra and error spectra. Save the resulting

@@ -251,6 +251,9 @@ def lambda_synth(synthfile):
     header=head_synth(synthfile)
     tmp=header['WAVE'].split()
     npix=int(header['NPIX'])
+    # a PCA grid: ferre.x works on (and convolves) the decompressed wavelengths, sum(NPCA) of them
+    pca=[int(n) for n in re.findall(r'\d+', header.get('NPCA', ''))]
+    if sum(pca) > 0: npix=sum(pca)
     step=float(tmp[1])
     x0=float(tmp[0])
     x=np.arange(npix)*step+x0

@@ -18,6 +18,52 @@ All notable changes to PyAPS are documented here. The format follows
 
 - `requirements-lock-20261006.txt`: the versions of certifi and pillow with published critical flaws are raised.
 
+### Fixed (line-spread function and emission-line fluxes, IFU and MOS, 2026-12-29)
+
+Columns that change **meaning**: `SIGMA_<line>` (now the dispersion of the gas), `FLUX_<line>` and `ERR_FLUX_<line>` (now
+integrated fluxes, unit without the 1/Angstrom). Columns that change **value**: these, `AMPL_`, `AON_`, `EW_` and all
+their errors, `ERR_Z_` and `ERR_SIGMA_` of lines, `V`, `SIGMA`, `H3`, `H4`, the line indices, and the RVS and FERRE
+results of the IFU. Products made before must not be mixed with new ones.
+
+- The resolution curves of the bins went into the rest-frame fits without the division by 1 + z, and were read at the
+  rest wavelength. Stellar and line dispersions of IFU_ExGal were too small, more so with redshift (none at z = 0), and
+  the line-strength broadening was wrong by the same factor. `LSF_REST_FRAME: 0` gives the former behaviour.
+- Emission-line templates of IFU_ExGal have the full width of the data in every kind of fit. With a fixed stellar
+  continuum (the default) the lines were fitted with templates of no width: `SIGMA_<line>` held the instrumental width
+  and could not go below the larger of 25 km/s and half the stellar dispersion. In the other fits the width of the
+  stellar library stayed in it. The lower limit is now 1 km/s. `SIGMA_<line>` is therefore the dispersion of the gas, no
+  longer the observed width. `EMI_LSF_FULL: 0` gives the former behaviour.
+- With several resolution groups, only the line templates of the first group were scaled, while the fluxes of all bins
+  were divided by the scale: line fluxes and amplitudes of bins in different groups differed by a constant factor.
+  `EMI_SCALE_ALL_GROUPS: 0` gives the former behaviour.
+- The fibres behind a spaxel are found from `FIBRERA`/`FIBREDEC`, the positions the cube was built from, not from the
+  requested `TARGRA`/`TARGDEC`. Where the two differ by arcseconds, spaxels got the curve of the wrong fibre or the
+  general one. `APS_LSF_FIBRE_POSITION=TARG` in the environment gives the former behaviour.
+- MOS had the same faults except the first half of the first one: the curve of a fibre was read at the rest wavelength
+  (PPXF, EMIPPXF, LS), and the lines were fitted without width and with the same lower limit. Same keys. The stellar
+  continuum under the lines was made for all targets with one general curve and the redshift of the first target; each
+  target now has its own (also `LSF_REST_FRAME`).
+- `FLUX_<line>` is the observed flux of the line, the integral over observed wavelength (IFU and MOS). Before it was the
+  weight of the template divided by its scale: wrong by the square of the scale (differs from target to target) and
+  without the width of a pixel. `AMPL_<line>` is the height of the line in the spectrum; before it was wrong by the
+  scale and left out the broadening by the gas. `AON_<line>` is `AMPL` over the error at the line. Ratios of lines of one
+  target or bin were nearly right. `EMI_FLUX_ABSOLUTE: 0` gives the former values.
+- Monte Carlo errors of the lines: the simulated spectra held the stars too, but were fitted with lines only, and had
+  half the noise. They now hold the lines and the noise of the error spectrum, scaled to the scatter about the fit.
+  `EMI_MC_LINES: 0` gives the former ones. Formal errors of flux and amplitude come from the fit (before: one constant).
+- The stellar fit that gives the continuum under the lines (IFU and MOS) did not leave out the emission lines: strong lines
+  lifted the continuum and lost flux and width. 800 km/s on each side of the strong lines are now left out.
+  `EMI_MASK_STELLAR_FIT: 0` gives the former behaviour. The first stellar fit (`V`, `SIGMA`) does not leave
+  them out either; it is not changed, but `PPXF_MASK_EMISSION: 1` does it (off by default). Very strong lines can move `V`
+  by hundreds of km/s, and the line fit then fails.
+- `EW_<line>` took the continuum at `rest wavelength x (1 + z)` on the rest-frame axis, that is at the wrong place.
+- IFU RVSpecFit and FERRE use the resolution curve of the bin, which they were given but did not use. The models are
+  broadened from the width of the templates to that of the data; where the data are sharper than the templates nothing
+  is done, and the log says for how much of the spectrum. `RVS_LSF: 0` and `FERRE_LSF: 0` give the former behaviour.
+- RVSpecFit on mIFU data, in `aps_ifu_rvs` and `aps_rvs`: the library has LIFU and MOS templates only, so it failed. Without
+  mIFU templates the MOS ones are now used, with a line in the log; mIFU templates are preferred where they exist.
+- `aps_ferre.lambda_synth` gives all wavelengths of a PCA grid (`sum(NPCA)`), so that the LSF file has the right length.
+
 ### Changed (IFU: LIFU fields with holes, 2026-12-29)
 
 - The share of the field never observed (gaps between fibres inside the outline, from the collapsed image of each stack
