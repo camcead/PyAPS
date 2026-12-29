@@ -42,7 +42,7 @@ from reproject import reproject_interp
 from scipy.interpolate import interp1d
 
 import PyAPS
-from PyAPS import aps_constants, aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_skyqc
+from PyAPS import aps_constants, aps_ifu_collapse, aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_skyqc
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
@@ -1416,17 +1416,18 @@ def str_to_array(s):
     return np.array([float(value) for value in s.split(',')])
 
 
-def whole_field_axes(infiles, width, height):
+def whole_field_axes(infiles, width, height, cover_all=False):
     """Axes of the whole-field patch. An mIFU bundle is one patch: its ellipse goes through the corners of the cube,
-    so that no fibre is cut off. A LIFU keeps the ellipse inside the cube."""
+    so that no fibre is cut off. A LIFU keeps the ellipse inside the cube, unless `cover_all` (an observation without a
+    complete dither, which is one patch)."""
     if not infiles:
         return width, height
     header = fits.getheader(aps_cube_corrections.reference_cube(infiles), 0)
-    grow = np.sqrt(2.0) if aps_cube_corrections.ifu_mode(header) == "MIFU" else 1.0
+    grow = np.sqrt(2.0) if cover_all or aps_cube_corrections.ifu_mode(header) == "MIFU" else 1.0
     return width * grow, height * grow
 
 
-def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
+def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1, cover_all=False):
     """
     Create a minimal single-target patch file from the IFU field centre.
 
@@ -1458,7 +1459,7 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     patch_table['id']       = [0]
     patch_table['RA_icrs']  = [ra_cent]  * u.degree
     patch_table['DEC_icrs'] = [dec_cent] * u.degree
-    ra_width, dec_width = whole_field_axes(infiles, ra_width, dec_width)
+    ra_width, dec_width = whole_field_axes(infiles, ra_width, dec_width, cover_all)
     patch_table['A_world']  = [ra_width]  * u.degree
     patch_table['B_world']  = [dec_width] * u.degree
     patch_table['angle']    = [0.0]      * u.degree
@@ -2037,6 +2038,14 @@ def ifu_worker_prepare(
         print("INFO: ANALYSIS MODE — using existing patch file")
         assert Path(patch_file).exists(), f"Patch file not found: {patch_file}"
 
+    # Segmentation needs a complete dithered observation: without it the image is full of holes. Such a field is one
+    # patch over the whole cube and seg3d is not run.
+    one_patch_fault = aps_ifu_collapse.dither_fault(infiles) if (seg2d or seg3d) else ""
+    if one_patch_fault:
+        print(f"WARNING: no complete dither ({one_patch_fault}): one patch over the whole field, no seg2d, no seg3d")
+        class_patch = class_patch or seg2d
+        seg2d = seg3d = False
+
     # ------------------------------------------------------------------
     # 2. Load existing patch file (analysis mode)
     # ------------------------------------------------------------------
@@ -2221,7 +2230,7 @@ def ifu_worker_prepare(
                     "the central target is the only target and will be kept."
                 )
             patch_file = ifu_make_central_patch(
-                infiles, headname, outpath, class_ntop=class_ntop
+                infiles, headname, outpath, class_ntop=class_ntop, cover_all=bool(one_patch_fault)
             )
 
         patch_table = ifu_class(

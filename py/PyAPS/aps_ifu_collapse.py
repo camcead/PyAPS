@@ -30,10 +30,11 @@ from PyAPS import aps_cube_corrections
 
 WEIGHTINGS = ("common", "voxel", "uniform")
 DEFAULT_MIN_COVERAGE = 0.5
-_CPS_COLLAPSE_EXT = 6   # only its WCS is used
+_CPS_COLLAPSE_EXT = 6   # collapsed image of the CPS cube
 _SAMPLE_SPAXELS = 2000  # spaxels used for the median variance of each channel
 _CHUNK = 2048
 FULL_COVERAGE_FILL = 0.9   # footprint / filled footprint; below it the cube is a fibre lattice
+MIN_DITHER_EXPOSURES = 3   # the smallest LIFU dither pattern that fills the gaps between fibres
 SIZE_BAND = (5500.0, 7000.0)  # A; image for isophotal sizes (mean flux per Angstrom)
 
 
@@ -198,6 +199,58 @@ def footprint_fill(image: np.ndarray) -> float:
     closed = ndimage.binary_closing(np.pad(data, 6), iterations=3)
     solid = ndimage.binary_fill_holes(closed)[6:-6, 6:-6]
     return float(data.sum() / max((solid | data).sum(), 1))
+
+
+def _dither_offset(header) -> tuple[float, float]:
+    return round(float(header.get("RAOFF") or 0.0), 1), round(float(header.get("DECOFF") or 0.0), 1)
+
+
+def _cube_dither_fault(path: Path) -> str:
+    """Why this LIFU cube is not a complete dithered observation, "" when it is."""
+    head = fits.getheader(path, 0)
+    used = [Path(str(head[k]).strip()).name for k in head if k.startswith("PROV") and k != "PROV0000"]
+    ncomb = int(head.get("NCOMB") or len(used))
+    if ncomb < MIN_DITHER_EXPOSURES:
+        return f"{path.name} is made of {ncomb} exposure(s)"
+
+    # The single exposures, when they are beside the cube: distinct positions, and none left out of the stack.
+    positions, observations, found = set(), set(), 0
+    for name in used:
+        single = path.parent / name
+        if single.exists():
+            h = fits.getheader(single, 0)
+            found += 1
+            positions.add(_dither_offset(h))
+            observations.add((h.get("OBID"), h.get("OBSTART"), h.get("CAMERA")))
+    if used and found == len(used):
+        if len(positions) < MIN_DITHER_EXPOSURES:
+            return f"{path.name} has {len(positions)} dither position(s) only"
+    if observations:
+        for other in sorted(path.parent.glob("single_*.fit")):
+            if other.name not in used:
+                h = fits.getheader(other, 0)
+                if (h.get("OBID"), h.get("OBSTART"), h.get("CAMERA")) in observations:
+                    return f"{path.name} does not include {other.name} of the same observation"
+
+    fill = footprint_fill(np.asarray(fits.getdata(path, _CPS_COLLAPSE_EXT), dtype=float))
+    if fill < FULL_COVERAGE_FILL:
+        return f"{path.name} fills {100 * fill:.0f}% of its outline: gaps between the fibres"
+    return ""
+
+
+def dither_fault(infiles) -> str:
+    """"" when every LIFU cube of `infiles` is a complete dithered observation, so that segmentation can be used.
+    Otherwise the reason. A cube that cannot be checked counts as not complete. Other modes give ""."""
+    for f in infiles:
+        try:
+            if aps_cube_corrections.ifu_mode(fits.getheader(f, 0)) != "LIFU":
+                continue
+            fault = _cube_dither_fault(Path(f))
+        except Exception as err:
+            fault = f"{Path(f).name} could not be checked ({type(err).__name__}: {err})"
+        if fault:
+            return fault
+    return ""
 
 
 def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:

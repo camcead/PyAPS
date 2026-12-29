@@ -200,6 +200,10 @@ standalone, all equivalent parameters are passed as command-line arguments.
 
 ## 6. Step 1 — Target Preparation and Segmentation
 
+**Complete dither first (LIFU).** seg2d and seg3d run only when every stack cube has 3 or more exposures at 3 or more
+positions, includes every single exposure of that observation found beside it, and has no gaps between the fibres
+(`aps_ifu_collapse.dither_fault`). Otherwise the field is one patch over the whole cube, without seg3d.
+
 `aps_ifu_prepare.py` is the entry point for the full pipeline. It performs
 source detection, aperture fitting, star masking, and Redrock classification
 in a single run.
