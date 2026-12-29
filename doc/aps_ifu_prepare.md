@@ -932,13 +932,6 @@ Two settings, off by default, change this control (added after the threshold fai
   fits, and a field with fewer than one line above the score counts one, so a field with no bright line still gets a
   threshold.
 
-**Bright sources** (`seg3d_verify_bright_uncertain`, off by default). On a bright source its own spectrum
-repeats in every exposure, so the score passes it, in the data and in the sign-flipped copy alike. With the
-setting nothing flagged on a bright source is `confirmed`: it stays in the table as `uncertain` with the reason
-`on a bright source`, and the log says what share of the searched area is flagged. With `seg3d_field_filling`
-the flag covers whole galaxies (91 to 96 % of the field in four of five test fields): nothing on them can be
-confirmed.
-
 | `verify_outcome` | rule |
 |---|---|
 | `confirmed` | score above `T`, not at a fixed wavelength; at low resolution at least two lines at the place |

@@ -107,9 +107,7 @@ class VerifyConfig:
     ``fixed_waves``: table of fixed instrument wavelengths (None: the one of the package; "none": no table).
     ``local_zones``: the shifted exposures are never read near a real detection at that place, instead of leaving
     out lit wavelengths over the whole field. ``pool``: file of shifted events of like fields (``write_pool``);
-    the expected false number then comes from all of them, scaled to this field's share of the shifted fits.
-    ``bright_uncertain``: nothing on a bright source is confirmed, it stays "uncertain": a source's own spectrum
-    repeats in every exposure, so the score cannot separate its features from lines."""
+    the expected false number then comes from all of them, scaled to this field's share of the shifted fits."""
     flux_error: float | None = None
     fixed_waves: str | None = None
     alpha: float = ALPHA
@@ -117,7 +115,6 @@ class VerifyConfig:
     seed: int = SHIFT_SEED
     local_zones: bool = False
     pool: str | None = None
-    bright_uncertain: bool = False
 
 
 def load_fixed_waves(path: str | None = None, mode: str = "LOWRES"):
@@ -579,8 +576,7 @@ def judge(rows, events, *, alpha, n_shifts, n_trials, windows, high_resolution, 
     """The outcome of every candidate.
 
     rows: one dict per candidate and sign-flipped detection: sign, wave (air), width, snr, ra, dec, pos_error,
-    score (nan without the exposure test), ts, fixed, absorption, and optionally bright (never confirmed).
-    events: of shifted_events.
+    score (nan without the exposure test), ts, fixed, absorption. events: of shifted_events.
     n_trials: shifted fits made; with none there is no control and nothing is confirmed (no event because nothing
     was tried is not the same as no event in many tries).
     Returns (verdicts, summary): a verdict (outcome, reason, source, warning) per row (flipped rows: empty)."""
@@ -619,9 +615,7 @@ def judge(rows, events, *, alpha, n_shifts, n_trials, windows, high_resolution, 
     for group in _group(rows, sorted(above, key=lambda i: (-rows[i]["score"], rows[i]["wave"])), psf, scale):
         single = not high_resolution and _n_lines(rows, group) < 2
         for i in group:
-            if rows[i].get("bright"):
-                say(i, UNCERTAIN, "on a bright source")
-            elif single:
+            if single:
                 say(i, UNCERTAIN, "single line at low resolution")
             else:
                 say(i, CONFIRMED, "score above the field threshold")

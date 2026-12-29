@@ -6,9 +6,6 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
-### Added (IFU seg3d verification: nothing on a bright source is confirmed, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
-- `seg3d_verify_bright_uncertain`: a candidate flagged on a bright source stays `uncertain` (reason `on a bright source`), and the log gives the flagged share of the area. The fibre search takes `--bright_uncertain` and `--field_filling`. Without them no outcome changes.
-
 ### Added (IFU seg3d: setting for galaxies that fill the field, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `seg3d_field_filling`: continuum sources with zero sky level and variance noise, their mask only flags candidates, and a patch over more than half the field does not absorb them in `seg3d_merge`. Without it nothing changes.
 

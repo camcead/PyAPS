@@ -1431,14 +1431,6 @@ def bright_source_mask(shape_yx: tuple[int, int], objects, radius_factor: float 
     return mask
 
 
-def state_bright_share(mask: np.ndarray, covered: np.ndarray) -> float:
-    """Says what share of the searched area can confirm nothing because it is on a bright source."""
-    share = float(mask[covered].mean()) if covered.any() else 0.0
-    print(f"  bright-source flag: {100 * share:.0f}% of the searched area; nothing there is confirmed"
-          + (" (most of the field: little or nothing can be confirmed here)" if share > 0.5 else ""))
-    return share
-
-
 def _at_positions(image: np.ndarray, wcs: WCS, table: Table) -> np.ndarray:
     """The value of a boolean image at the positions of the table (False outside it)."""
     if len(table) == 0:
@@ -2583,9 +2575,7 @@ def run_seg3d(
     if verify is not None:
         checked = _verify(cands, cands_neg, [fname for fname, _, _ in arms], dwl, arm_widths, wcs_use, objects,
                           vacuum=vacuum, pixscale_arcsec=effective_pixscale, detection_threshold=threshold,
-                          config=verify, bright=source_mask)
-        if verify.bright_uncertain:
-            state_bright_share(source_mask, np.nan_to_num(collapse) != 0)
+                          config=verify)
         flipped_table = candidates_to_table(flag_line_only(cands_neg, objects), wcs_use,
                                             group_radius_px=group_radius_px, verify=True)
         centre = wcs_use.pixel_to_world((collapse.shape[1] - 1) / 2, (collapse.shape[0] - 1) / 2)
@@ -2626,7 +2616,7 @@ def run_seg3d(
 
 
 def _verify(cands, cands_neg, cube_files, dwl, arm_widths, wcs, objects, *, vacuum, pixscale_arcsec,
-            detection_threshold, config, bright=None):
+            detection_threshold, config):
     """Exposure score of the candidates and the sign-flipped detections, the shifted exposures and the outcomes;
     the result of each candidate is set on it. Returns the summary of the field."""
     everything = list(cands) + list(cands_neg)
@@ -2649,8 +2639,7 @@ def _verify(cands, cands_neg, cube_files, dwl, arm_widths, wcs, objects, *, vacu
         rows.append(dict(sign=sign, wave=wave, width=width, snr=c.snr, ra=result.get("ra", place[0]),
                          dec=result.get("dec", place[1]), pos_error=result.get("pos_error", 0.0),
                          score=result.get("score", np.nan), ts=result.get("ts", np.nan),
-                         fixed=result["fixed"], absorption=result.get("absorption", False),
-                         bright=config.bright_uncertain and bright is not None and bool(bright[c.iy, c.ix])))
+                         fixed=result["fixed"], absorption=result.get("absorption", False)))
     verdicts, summary = aps_ifu_seg3d_verify.judge(
         rows, checked["events"], alpha=config.alpha, n_shifts=config.n_shifts, n_trials=checked["n_trials"],
         windows=checked["windows"],
