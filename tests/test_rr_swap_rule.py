@@ -51,3 +51,20 @@ def test_astrometry_hint(tmp_path):
                    ZWARN=[0, 0], CHI2=[10.0, 12.0], DELTACHI2=[2.0, 0.0]))
     aps_rr._apply_class_hint(t, "choose", stars={"a"})
     assert t["CLASS"][0] == "STAR" and t["ZWARN"][0] == 8192
+
+
+def test_astrometry_hint_reads_the_full_path(tmp_path, monkeypatch):
+    """apsmeta['files'] holds names without the folder; the hint must read the paths given to read_spectra."""
+    from astropy.io import fits
+    path = tmp_path / "stack_1.fit"
+    head = fits.PrimaryHDU()
+    head.header["OBSMODE"] = "MOS"
+    tab = fits.BinTableHDU(Table(dict(CNAME=["A", "B"], TARGPMRA=[9.0, 0.0], TARGPMDEC=[0.0, 0.0], TARGPARAL=[0.0, 0.0])),
+                           name="FIBTABLE")
+    fits.HDUList([head, tab]).writeto(path)
+    t = Table(dict(APS_ID=[1, 1, 2, 2], ZNUM=[0, 1, 0, 1], CNAME=["A", "A", "B", "B"], CLASS=["QSO", "STAR"] * 2,
+                   Z=[2.0, 0.0001] * 2, ZWARN=[0] * 4, CHI2=[10.0, 12.0] * 2, DELTACHI2=[2.0, 0.0] * 2))
+    monkeypatch.setattr(aps_rr, "_RR_ASTROM_HINT", "choose")
+    monkeypatch.setattr(aps_rr, "_INPUT_FILES", [str(path)])
+    out, _ = aps_rr._apply_archetype_fallback(t, {}, dict(files=["stack_1.fit"]))
+    assert list(out["CLASS"]) == ["STAR", "QSO", "QSO", "STAR"] and list(out["ZWARN"]) == [8192, 0, 0, 0]

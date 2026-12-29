@@ -6,6 +6,7 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased (rr step 1)
 - Redrock: options rr_swap_rule (off/flag/keep) and rr_gap_cut; mark is ZWARN bit 12; rr_arm_balance (default on); rr_class_hint and rr_astrom_hint (off/warn/choose); DELTACHI2 recomputed after a swap. Off by default.
+- Redrock: `rr_astrom_hint` never acted: it looked for the files without their folder. Fixed.
 - Redrock: `rr_solver tied` (shared template coefficients plus level terms per arm and CCD), `rr_sky_var` (variance and shapes of the sky residuals from the sky fibres, MOS), `rr_swap_rule none`, `rr_conflict_cut`, and `rr_profile measured`, which sets them per observing mode. All off by default.
 
 ## Unreleased

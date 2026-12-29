@@ -374,6 +374,9 @@ def _fits_class_hint(hint, cls, z):
     return cls in (('QSO', 'GALAXY') if hint == 'QSO' else ('GALAXY',))
 
 
+_INPUT_FILES = []       # full paths of the files of the current run (read_spectra)
+
+
 def _moving_cnames(files):
     """CNAMEs of MOS fibres whose FIBTABLE astrometry is that of a moving (Galactic) source. Files that are not
     MOS, or that lack the columns, add nothing."""
@@ -1174,6 +1177,7 @@ def read_spectra(infiles, aps_ids=None, targsrvy= None, targclass = None, mask_a
 
     # return _APSOB.pack_2_redrock(cache_Rcsr=cache_Rcsr)
     targets, apsmeta = _APSOB.pack_2_redrock(cache_Rcsr=cache_Rcsr, use_interpolated_fwhm=True, fwhm_key='fwhm', resolution_mode=resolution_mode, ncpus=ncpus)
+    _INPUT_FILES[:] = [infiles] if isinstance(infiles, str) else list(infiles)
     _SKY_COMPONENTS.clear()
     shapes = getattr(_APSOB, '_sky_components', None)
     if shapes is not None and len(targets) and len(targets[0].spectra) == len(shapes):
@@ -2103,7 +2107,7 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
 
     stars = set()
     if _RR_ASTROM_HINT != 'off':
-        stars = _moving_cnames(apsmeta['files'])
+        stars = _moving_cnames(_INPUT_FILES or apsmeta['files'])      # apsmeta holds file names without the folder
         _apply_class_hint(zfitall, _RR_ASTROM_HINT, stars=stars)
 
     if _RR_CLASS_HINT != 'off':
