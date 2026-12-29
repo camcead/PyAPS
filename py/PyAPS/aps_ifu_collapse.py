@@ -295,6 +295,9 @@ def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:
     out = WCS(header).celestial.to_header()
     if header.get("APSWCSFX"):          # to_header drops it; without it the grid would be moved again
         out["APSWCSFX"] = (True, "CRPIX moved by APS for the CPS light offset")
+    for key in ("APSPMFIX", "APSPMDE", "APSPMDN"):     # likewise: the grid would be shifted again
+        if key in header:
+            out[key] = (header[key], header.comments[key])
     return (header["NAXIS2"], header["NAXIS1"]), out
 
 
