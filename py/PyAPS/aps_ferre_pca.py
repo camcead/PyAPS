@@ -5,28 +5,45 @@ The wrapper works with the full grids everywhere (wavelengths, parameter limits,
 entries of the control file change. That is possible because a PCA grid expands to exactly the pixels of the full grid:
 FERRE interpolates the coefficients, expands them, and only then convolves with the LSF.
 
-The switch is the folder of the PCA grids: ``--pca_templates`` of aps_ferre / aps_ifu_Gal, or the environment variable
-``PYAPS_FERRE_PCA_DIR`` that these options set (the IFU workers inherit it). Not set: nothing changes.
-The files are made with tools/ferre_pca/build_pca.py and carry the names of the full grids; the two arms of a run are in
-one file ``<grid>-<MODE>_<ARM1>+<ARM2>`` because FERRE cannot read two PCA files at once. A grid without a PCA version
-(the small white-dwarf and 3D grids need none) is read from the full files.
+Names: a PCA grid has the name of the full grid with another first letter, ``m_`` -> ``p_`` (5D) and ``n_`` -> ``q_`` (3D), and
+lies in the same folder. The two arms of a run are in one file ``p_<grid>-<MODE>_<ARM1>+<ARM2>``, because FERRE cannot read two
+PCA files at once. A grid without a PCA version is read from the full files.
+
+The switch is ``--pca_grids`` of aps_ferre / aps_ifu_Gal, or the environment variable ``PYAPS_FERRE_PCA`` that it sets (the
+IFU workers inherit it): ``True``, or a folder if the PCA grids are not beside the full ones. Not set: nothing changes. The
+grid prefixes ``p`` and ``q`` are a short form: ``m`` / ``n`` with the switch on. The files are made with tools/ferre_pca.
 """
 import os
 
 import numpy as np
 
-ENV = 'PYAPS_FERRE_PCA_DIR'
+ENV = 'PYAPS_FERRE_PCA'
+LETTER = {'m': 'p', 'n': 'q'}       # full grid -> its PCA version
 
 
-def enable(folder):
-    """Switch the PCA grids on for this process and its children; None, '' or 'None': leave everything as it is."""
-    if folder in (None, '', 'None', 'False'):
+def enable(value):
+    """Switch the PCA grids on for this process and its children: True, or their folder. None, '', 'None', 'False': no change."""
+    if value in (None, False) or str(value).strip().lower() in ('', 'none', 'false'):
         return None
-    folder = os.path.abspath(os.path.expandvars(os.path.expanduser(str(folder))))
-    if not os.path.isdir(folder):
-        raise FileNotFoundError(f'folder of the PCA FERRE grids not found: {folder}')
-    os.environ[ENV] = folder
-    return folder
+    value = str(value).strip()
+    if value.lower() == 'true':
+        value = 'True'
+    else:
+        value = os.path.abspath(os.path.expandvars(os.path.expanduser(value)))
+        if not os.path.isdir(value):
+            raise FileNotFoundError(f'folder of the PCA FERRE grids not found: {value}')
+    os.environ[ENV] = value
+    return value
+
+
+def full_prefix(prefix):
+    """Prefix of the full grids: 'p' and 'q' switch the PCA grids on (if they are not yet) and become 'm' and 'n'."""
+    for full, compressed in LETTER.items():
+        if prefix == compressed:
+            if not os.environ.get(ENV):
+                enable(True)
+            return full
+    return prefix
 
 
 def read_header(hdr):
@@ -49,6 +66,7 @@ def read_header(hdr):
 def pca_file(synthfiles, folder):
     """Name of the PCA grid that stands for the full grids ``synthfiles`` (one per arm)."""
     first = os.path.basename(synthfiles[0])[:-len('.hdr')]
+    first = LETTER.get(first[0], first[0]) + first[1:]
     arms = [os.path.basename(s)[:-len('.hdr')].rsplit('_', 1)[-1] for s in synthfiles[1:]]
     return os.path.join(folder, '+'.join([first] + arms) + '.hdr')
 
@@ -81,6 +99,8 @@ def synthfiles_for_run(synthfiles, folder=None):
     folder = folder or os.environ.get(ENV)
     if not folder:
         return synthfiles
+    if folder == 'True':
+        folder = os.path.dirname(synthfiles[0])
     pca = pca_file(synthfiles, folder)
     if not os.path.exists(pca):
         return synthfiles

@@ -584,7 +584,7 @@ def mknml(synthfiles, path, pixel, k, order, nthreads=1, setups=None):
     nml['NDIM']=ndim
     nml['NOV']=ndim
     nml['INDV']=' '.join(map(str,np.arange(ndim)+1))
-    synthfiles = aps_ferre_pca.synthfiles_for_run([os.path.join(path, s) for s in synthfiles])   # unchanged unless --pca_templates
+    synthfiles = aps_ferre_pca.synthfiles_for_run([os.path.join(path, s) for s in synthfiles])   # unchanged unless --pca_grids
     for i in range(len(synthfiles)): nml['SYNTHFILE('+str(i+1)+')'] = "'"+os.path.join(path,synthfiles[i])+"'"
     nml['PFILE'] = "'"+root+".vrd"+"'"
     nml['FFILE'] = "'"+root+".frd"+"'"
@@ -2555,13 +2555,13 @@ def ferre_weave(options=None):
             (("--classfile",), dict(type=none_or_str, default=None, required=True,
                                      help="The input fits file, contains the classification table")),
             (("--grid_prefix",), dict(type=none_or_str, default='n', required=False,
-                                       help="Gird prefix, n:3D grids, m: 5D grids, p: PCA compressed 5D grids")),
+                                       help="Gird prefix, n:3D grids, m: 5D grids, p, q: PCA versions of m, n")),
             (("--rvsfile",), dict(type=none_or_str, default=None, required=False,
                                    help="The input fits file, contains the Radial velocities table")),
             (("--templates",), dict(type=none_or_str, default=None, required=True,
                                      help="The full path of templates for PyFERRE")),
-            (("--pca_templates",), dict(type=none_or_str, default=None, required=False,
-                                         help="Folder of the PCA-compressed grids (aps_ferre_pca); default: off, full grids")),
+            (("--pca_grids",), dict(type=none_or_str, default=None, required=False,
+                                         help="True: PCA-compressed versions of the grids (p_ for m_, q_ for n_; aps_ferre_pca), or their folder; default: off")),
             (("--regrid",), dict(type=none_or_str, default=None, required=False,
                                   help="True: each spectrum is put once on the pixels of the grid and ferre.x does not "
                                        "interpolate every model (aps_ferre_regrid); default: off")),
@@ -2640,7 +2640,8 @@ def ferre_weave(options=None):
         use_rvs=False
 
 
-    if args.grid_prefix not in ['m','n', 'p']:
+    args.grid_prefix = aps_ferre_pca.full_prefix(args.grid_prefix)      # p, q: PCA versions of m, n
+    if args.grid_prefix not in ['m','n']:
         grid_prefix = 'n'
         print('No valid grid_prefix keyword found. We automatically set it to n: 3D grids')
     else:
@@ -2682,8 +2683,8 @@ def ferre_weave(options=None):
 
 
     aps_ferre_regrid.enable(args.regrid)
-    if aps_ferre_pca.enable(args.pca_templates):
-        print('FERRE: PCA-compressed grids from %s' % (args.pca_templates))
+    if aps_ferre_pca.enable(args.pca_grids) or os.environ.get(aps_ferre_pca.ENV):
+        print('FERRE: PCA-compressed grids where they exist (%s)' % os.environ[aps_ferre_pca.ENV])
 
     if not os.path.exists(args.templates):
         sys.exit('TEMPLATES directory: %s does not exist'%(args.templates))

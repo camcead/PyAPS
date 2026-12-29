@@ -5,6 +5,8 @@
   build_pca.py build  GRIDDIR OUTDIR NAME [NAME ...]        one PCA grid per full grid (one arm), same file name
   build_pca.py join   OUTDIR NAME1 NAME2                    one file for the two arms of a run: <grid>-<MODE>_<ARM1>+<ARM2>
                                                             (FERRE cannot read two PCA files in one run)
+  build_pca.py publish OUTDIR DEST                          copy the finished files with their final names (m_ -> p_, n_ -> q_), for
+                                                            example into the folder of the full grids; no file is overwritten
   build_pca.py verify GRIDDIR OUTDIR NAME [NAME ...]        rebuild every spectrum and compare with the full grid
 
 The basis is uncentred (mean = 0) and made from spectra divided by their mean flux in the section, and the coefficients
@@ -12,7 +14,7 @@ belong to the unscaled flux: F = W c exactly as F itself scales. The Bezier inte
 interpolating c and expanding gives the same spectrum as interpolating F, up to the truncation.
 Section width: the largest one whose truncation biases the parameters by less than --bias (rms, in noise sigma) at the
 reference S/N per pixel of the setup (LR 100, HR 50; photon noise)."""
-import argparse, os, re, sys, json, time
+import argparse, os, re, shutil, sys, json, time
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 from scipy.ndimage import uniform_filter1d
@@ -203,6 +205,28 @@ def join(outdir, n1, n2):
     print(out, 'written', flush=True)
 
 
+LETTER = {'m': 'p', 'n': 'q'}
+
+
+def publish(outdir, dest, verified=True):
+    """All or nothing: stops before the first copy if a grid was not verified, is incomplete or exists in ``dest``."""
+    todo, bad = [], []
+    for f in sorted(x for x in os.listdir(outdir) if x.endswith('.json')):
+        n = f[:-5]; j = json.load(open(os.path.join(outdir, f))); _, h = head(os.path.join(outdir, n))
+        ok = [json.load(open(os.path.join(outdir, a + '.json'))) for a in j['arms']] if 'arms' in j else [j]
+        if verified and not all('verify' in x for x in ok): bad.append(n + ': not verified')
+        if os.path.getsize(os.path.join(outdir, n + '.unf')) != 4 * int(h['NPIX']) * j['spectra']: bad.append(n + ': incomplete')
+        for e in ('.unf', '.hdr'):                                # the header last: no header, no grid
+            new = os.path.join(dest, LETTER[n[0]] + n[1:] + e); todo.append((os.path.join(outdir, n + e), new))
+            if os.path.lexists(new): bad.append(new + ' exists')
+    if bad: sys.exit('nothing copied:\n' + '\n'.join(bad))
+    for a, b in todo:
+        shutil.copyfile(a, b + '.part')
+        if os.path.getsize(a) != os.path.getsize(b + '.part'): sys.exit(b + ': copy is incomplete')
+        os.rename(b + '.part', b)
+    print(len(todo), 'files copied to', dest)
+
+
 def strip_pca(lines, h, j):
     """header block of the arm in uncompressed pixels, from its PCA header"""
     txt = '\n'.join(lines); txt = txt[:txt.index(' NPIX = ')].rstrip()
@@ -224,12 +248,13 @@ def verify(griddir, outdir, name):
 
 if __name__ == '__main__':
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument('cmd', choices=['plan', 'build', 'join', 'verify']); a.add_argument('args', nargs='+')
+    a.add_argument('cmd', choices=['plan', 'build', 'join', 'verify', 'publish']); a.add_argument('args', nargs='+')
     a.add_argument('-k', default='16,24,32,48,64,96,128', help='components per section to try (the same in every section: FERRE needs it)')
     a.add_argument('--bias', type=float, default=0.3); a.add_argument('--width', type=int, help='build without a plan: this width and the first number of -k')
     o = a.parse_args()
     ks = [int(x) for x in o.k.split(',')]
     if o.cmd == 'join': join(*o.args)
+    elif o.cmd == 'publish': publish(*o.args)
     elif o.cmd == 'plan': plan(o.args[0], o.args[1], o.args[2:], ks, o.bias)
     else:
         for n in o.args[2:]:

@@ -274,13 +274,10 @@ _ENV_CACHE = {}
 
 
 def pca_grids_arg(conf):
-    """Options --regrid and --pca_templates of the FR and IFU_Gal jobs; '' (nothing changes) unless ``regrid_FR`` / ``pca_grids_FR`` are 'True'."""
+    """Options --regrid and --pca_grids of the FR and IFU_Gal jobs; '' (nothing changes) unless ``regrid_FR`` / ``pca_grids_FR`` are set."""
     regrid = ' --regrid True' if str(conf.get('regrid_FR', 'False')).strip().lower() == 'true' else ''
-    if str(conf.get('pca_grids_FR', 'False')).strip().lower() != 'true':
-        return regrid
-    if not conf.get('templates_FR_PCA'):
-        raise KeyError("pca_grids_FR is 'True' but templates_FR_PCA (the folder of the PCA grids) is not set")
-    return regrid + ' --pca_templates ' + str(Path(conf['templates_FR_PCA']))
+    pca = str(conf.get('pca_grids_FR') or 'False').strip()
+    return regrid + ('' if pca.lower() in ('false', 'none') else ' --pca_grids ' + pca)
 
 
 def plot_export_lines(conf):

@@ -1,6 +1,6 @@
 #!/bin/bash
 # PCA versions of a set of FERRE grids: plan, build, verify and join every arm product.
-# usage: build_all.sh GRIDDIR OUTDIR PREFIX "GRID IDS" "MODES"      e.g. build_all.sh templates_FR templates_FR_PCA m "1 2 3 4 5" "LIFU MOS"
+# usage: build_all.sh GRIDDIR OUTDIR PREFIX "GRID IDS" "MODES"      e.g. build_all.sh templates_FR work_folder m "1 2 3 4 5" "LIFU MOS"
 # Existing results are kept, so an interrupted run can be started again. Needs numpy and scipy.
 G=$1; O=$2; P=$3; IDS=$4; MODES=$5; B="$(dirname "$0")/build_pca.py"; mkdir -p "$O"
 for i in $IDS; do for M in $MODES; do

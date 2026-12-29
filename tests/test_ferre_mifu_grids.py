@@ -73,4 +73,4 @@ def test_ifu_wrapper(tmp_path, monkeypatch, setups):
 def test_the_pca_grid_of_mifu_is_the_mos_one(tmp_path):
     _grids(tmp_path, 'MOS', ['BLUEL11', 'REDL11'])
     files = [aps_ferre.find_template_file(str(tmp_path / f'n_rweave1-MIFU_{s}.hdr')) for s in ('BLUEL11', 'REDL11')]
-    assert os.path.basename(aps_ferre_pca.pca_file(files, '/pca')) == 'n_rweave1-MOS_BLUEL11+REDL11.hdr'
+    assert os.path.basename(aps_ferre_pca.pca_file(files, '/pca')) == 'q_rweave1-MOS_BLUEL11+REDL11.hdr'

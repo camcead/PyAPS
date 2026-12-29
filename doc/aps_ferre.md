@@ -149,24 +149,32 @@ For single-arm runs the arm suffix is omitted; for multi-arm runs each arm gets 
 own matching grid file. FERRE reads all arm grids simultaneously and fits the
 concatenated spectrum.
 
-### 4.4 PCA-compressed grids (`pca_grids_FR`, `--pca_templates`)
+### 4.4 PCA-compressed grids (`pca_grids_FR`, `--pca_grids`)
 
-Off by default. With `pca_grids_FR: 'True'` the MOS FR and the IFU_Gal stages give FERRE the compressed version of a grid
-from `templates_FR_PCA`, if there is one; otherwise the full grid. Nothing else changes: the grid prefix (`m`, `n`), the
-wavelengths, limits, FWHM and LSF files still come from the headers of the full grids, which must stay in `templates_FR`.
-The old prefix `p` is a different, unused name and is not needed.
+Off by default. With `pca_grids_FR: 'True'` the MOS FR and the IFU_Gal stages give FERRE the compressed version of a grid if
+there is one, otherwise the full grid. The compressed grid lies beside the full one and has its name with another first letter:
+
+| Full grid | PCA version | Content |
+|---|---|---|
+| `m_...` | `p_...` | 5D grids (and the white dwarfs of that family) |
+| `n_...` | `q_...` | 3D grids (and the white dwarfs of that family) |
+
+The grid prefixes `p` and `q` are a short form for `m` and `n` with the switch on. Wavelengths, limits, FWHM and LSF files
+still come from the headers of the full grids, which must stay in `templates_FR`. (The `p_` files of the years before 2026 were
+an earlier attempt and are not these.)
 
 - **LSF.** FERRE interpolates the coefficients, expands them to the pixels of the full grid and then convolves with the
   LSF of the target (`LSF=14`). The grids are compressed at their own resolution, without any extra convolution.
 - **File.** `NPCA` holds the number of pixels of each section; `NPIX` is the number of coefficients. All sections have the
   same number of components (a condition of FERRE). FERRE cannot read two PCA files in one run, so the two arms are in one
-  file, `<grid>-<MODE>_<ARM1>+<ARM2>`, with one namelist block (`MULTI`) per arm.
+  file, `p_<grid>-<MODE>_<ARM1>+<ARM2>`, with one namelist block (`MULTI`) per arm.
 - **Basis.** No mean is subtracted and the coefficients scale with the flux, so interpolating coefficients is the same as
   interpolating fluxes, up to the truncation.
 - **Accuracy.** Section widths and components are chosen so that the truncation moves the parameters by less than 0.3 of
   the noise error (rms over the grid) at S/N 100 per pixel in LR and 50 in HR.
-- **Build.** `tools/ferre_pca/build_all.sh <templates_FR> <templates_FR_PCA> m "1 2 3 4 5" "LIFU MOS"`. The full grids are
-  only read. `<name>.json` beside each file records the choice and the comparison of every spectrum with the full grid.
+- **Build.** `tools/ferre_pca/build_all.sh <templates_FR> <folder> m "1 2 3 4 5 6 7 8 9" "LIFU MOS"`, then
+  `build_pca.py publish <folder> <templates_FR>` copies the finished files under their final names. The full grids are only
+  read, and no file is overwritten. `<name>.json` beside each file records the choice and the comparison of every spectrum with the full grid.
 
 ### 4.5 Spectra on the grid pixels (`regrid_FR`, `--regrid`)
 
@@ -263,7 +271,22 @@ IFU Galactic mode processes spatially binned spectra produced by `aps_ifu_Gal`
 | Arm handling | Arms concatenated in APSOB | Explicit split at overlap centre |
 | Parallelisation | ThreadPool over grids | ThreadPool over grids per bin |
 
-### 6.2 IFU processing flow
+### 6.2 Rest velocity (`FERRE_RESTVEL`)
+
+FERRE has no velocity parameter, so a spectrum must be at rest before the fit. MOS has always done that; the IFU stage does it
+since 2026-12-29. For every bin the wavelengths (and the LSF curve, wavelength and width) are divided by 1 + v/c after the arms
+are split; no pixel is interpolated for it. The velocity is, in this order:
+
+1. `VRAD` of RVSpecFit for this bin, from the table that the RVS step of the same patch has just written (used if it is inside
+   the search range and its error is below 30 km/s);
+2. the redshift of the patch (Redrock), as MOS uses the class redshift without RVS;
+3. none: the bin is fitted as observed, with a warning.
+
+The log says for every bin without an RVS velocity what was used, and how many bins had which source. `LAMBDA_FERRE` is then in
+the rest frame of the bin, as in MOS (header keyword `FR_REST`). `FERRE_RESTVEL: 0` in the IFU configuration restores the old
+behaviour.
+
+### 6.3 IFU processing flow
 
 ```
 proc_ferre_ifu()
@@ -285,7 +308,7 @@ proc_ferre_ifu()
       └── Assemble all bins → write FITS output
 ```
 
-### 6.3 Overlap handling
+### 6.4 Overlap handling
 
 When the blue and red arms overlap in wavelength (common for WEAVE LR mode where the
 overlap region is ~5900–5950 Å), `split_spectrum_by_setup()` finds the centre of the

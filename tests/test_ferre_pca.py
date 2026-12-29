@@ -44,7 +44,10 @@ def grids(tmp_path, monkeypatch):
     for n in names:
         B.build(str(full), str(pca), n, 40, 0.3, 300)
     B.join(str(pca), *names)
-    return files, pca
+    final = tmp_path / 'final'
+    final.mkdir()
+    B.publish(str(pca), str(final), verified=False)
+    return files, final
 
 
 def _read_as_ferre(hdr):
@@ -63,7 +66,7 @@ def _read_as_ferre(hdr):
 
 def test_joined_file_expands_to_the_full_grids(grids):
     files, pca = grids
-    model, h, blocks = _read_as_ferre(str(pca / 'm_rweave1-LIFU_BLUEL11+REDL11.hdr'))
+    model, h, blocks = _read_as_ferre(str(pca / 'p_rweave1-LIFU_BLUEL11+REDL11.hdr'))
     full = np.concatenate([np.fromfile(f[:-4] + '.unf', '<f4').reshape(np.prod(N_P), -1) for f in files], 1)
     assert np.abs(model / full - 1).max() < 1e-4
     # FERRE takes the wavelengths of every arm from its own block, with the number of expanded pixels
@@ -108,9 +111,9 @@ def test_switch(grids, tmp_path, monkeypatch, ifu):
     assert [off[f'SYNTHFILE({i})'] for i in (1, 2)] == [f"'{f}'" for f in files]
     monkeypatch.setenv(aps_ferre_pca.ENV, str(pca))
     on = _nml(files, ifu, tmp_path)
-    assert on['SYNTHFILE(1)'] == f"'{pca / 'm_rweave1-LIFU_BLUEL11+REDL11.hdr'}'" and 'SYNTHFILE(2)' not in on
+    assert on['SYNTHFILE(1)'] == f"'{pca / 'p_rweave1-LIFU_BLUEL11+REDL11.hdr'}'" and 'SYNTHFILE(2)' not in on
     assert {k: v for k, v in on.items() if 'SYNTH' not in k} == {k: v for k, v in off.items() if 'SYNTH' not in k}
-    assert aps_ferre_pca.synthfiles_for_run(files[:1]) == [str(pca / 'm_rweave1-LIFU_BLUEL11.hdr')]
+    assert aps_ferre_pca.synthfiles_for_run(files[:1]) == [str(pca / 'p_rweave1-LIFU_BLUEL11.hdr')]
 
 
 def test_grid_without_or_with_wrong_pca_version_uses_the_full_files(grids, tmp_path, capsys):
@@ -121,26 +124,50 @@ def test_grid_without_or_with_wrong_pca_version_uses_the_full_files(grids, tmp_p
     Path(files[0]).write_text(text.replace('STEPS = 0.5 250.0', 'STEPS = 0.5 200.0'))
     assert aps_ferre_pca.synthfiles_for_run(files, str(pca)) == files and 'STEPS differs' in capsys.readouterr().out
     Path(files[0]).write_text(text)
-    unf = pca / 'm_rweave1-LIFU_BLUEL11+REDL11.unf'
+    unf = pca / 'p_rweave1-LIFU_BLUEL11+REDL11.unf'
     unf.write_bytes(unf.read_bytes()[:-4])
     assert aps_ferre_pca.synthfiles_for_run(files, str(pca)) == files and 'incomplete' in capsys.readouterr().out
 
 
-def test_enable_and_runner_option(tmp_path, monkeypatch):
-    monkeypatch.delenv(aps_ferre_pca.ENV, raising=False)
-    assert aps_ferre_pca.enable(None) is None and aps_ferre_pca.ENV not in os.environ
+def test_beside_the_full_grids_and_never_over_a_file(grids, tmp_path):
+    files, final = grids
+    names = sorted(x.name for x in final.iterdir())
+    assert names == sorted(f'p_rweave1-LIFU_{a}.{e}' for a in ('BLUEL11', 'REDL11', 'BLUEL11+REDL11') for e in ('hdr', 'unf'))
+    full = tmp_path / 'full'
+    before = {f.name: f.read_bytes() for f in full.iterdir()}
+    B.publish(str(tmp_path / 'pca'), str(full), verified=False)
+    assert all((full / k).read_bytes() == v for k, v in before.items()) and (full / names[0]).exists()
+    assert aps_ferre_pca.synthfiles_for_run(files, 'True') == [str(full / 'p_rweave1-LIFU_BLUEL11+REDL11.hdr')]
+    with pytest.raises(SystemExit):
+        B.publish(str(tmp_path / 'pca'), str(full), verified=False)          # the files are there already
+
+
+def test_unverified_grid_is_not_published(grids, tmp_path):
+    (tmp_path / 'other').mkdir()
+    with pytest.raises(SystemExit):
+        B.publish(str(tmp_path / 'pca'), str(tmp_path / 'other'))
+    assert not list((tmp_path / 'other').iterdir())
+
+
+def test_letters():
+    assert os.path.basename(aps_ferre_pca.pca_file(['/x/n_rweave2-MOS_BLUEH11.hdr', '/x/n_rweave2-MOS_REDH11.hdr'], '/y')) == 'q_rweave2-MOS_BLUEH11+REDH11.hdr'
+
+
+def test_enable_prefix_and_runner_option(tmp_path, monkeypatch):
+    monkeypatch.setenv(aps_ferre_pca.ENV, '')
+    for off in (None, '', 'None', 'False', False):
+        assert aps_ferre_pca.enable(off) is None and not os.environ[aps_ferre_pca.ENV]
     with pytest.raises(FileNotFoundError):
         aps_ferre_pca.enable(tmp_path / 'missing')
-    monkeypatch.setenv(aps_ferre_pca.ENV, '')
+    assert [aps_ferre_pca.full_prefix(x) for x in ('m', 'n')] == ['m', 'n'] and not os.environ[aps_ferre_pca.ENV]
+    assert [aps_ferre_pca.full_prefix(x) for x in ('p', 'q')] == ['m', 'n'] and os.environ[aps_ferre_pca.ENV] == 'True'
     assert aps_ferre_pca.enable(tmp_path) == str(tmp_path) == os.environ[aps_ferre_pca.ENV]
-    assert aps_runner.pca_grids_arg({}) == '' and aps_runner.pca_grids_arg({'pca_grids_FR': 'False', 'templates_FR_PCA': 'x'}) == ''
-    assert aps_runner.pca_grids_arg({'pca_grids_FR': 'True', 'templates_FR_PCA': '/a/b'}) == ' --pca_templates /a/b'
-    assert aps_runner.pca_grids_arg({'regrid_FR': 'True'}) == ' --regrid True'
-    with pytest.raises(KeyError):
-        aps_runner.pca_grids_arg({'pca_grids_FR': 'True'})
+    assert aps_ferre_pca.full_prefix('p') == 'm' and os.environ[aps_ferre_pca.ENV] == str(tmp_path)      # a folder stays
+    assert aps_runner.pca_grids_arg({}) == '' == aps_runner.pca_grids_arg({'pca_grids_FR': 'False'})
+    assert aps_runner.pca_grids_arg({'pca_grids_FR': 'True', 'regrid_FR': 'True'}) == ' --regrid True --pca_grids True'
+    assert aps_runner.pca_grids_arg({'pca_grids_FR': '/a/b'}) == ' --pca_grids /a/b'
 
 
-def test_record_of_the_build(grids):
-    _, pca = grids
-    j = json.loads((pca / 'm_rweave1-LIFU_BLUEL11.json').read_text())
+def test_record_of_the_build(grids, tmp_path):
+    j = json.loads((tmp_path / 'pca' / 'm_rweave1-LIFU_BLUEL11.json').read_text())
     assert sum(j['npca']) == 700 and j['components'] == 40
