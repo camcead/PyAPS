@@ -400,11 +400,15 @@ def line_field(F, info):
 
 def knots_under_stars(F, info, holes, draws=80):
     """indices of `holes` (x, y, radius) whose middle is brighter in the lines of the field than what is round them:
-    a moving star has no emission line, so a bright knot lies under it. The error is that of the same sum at wrong
+    a moving star has no emission line, so a bright knot lies under it. Only lines seen at SHARED places or more count,
+    and two of them, more than a continuum window apart, must each be brighter there: the residual of an absorption band
+    of the air is as bright as the star, in one stretch of the spectrum. The error is that of the same sum at wrong
     wavelengths in the same fibres, so the bands of the star are in it; no exposure may make it alone"""
-    lines, weight, exposures = info.get("lines") or [], info.get("weight"), np.unique(F.e)
-    if not lines or weight is None or not len(holes):
+    exposures = np.unique(F.e)
+    known = [(l, w) for l, w in zip(info.get("lines") or [], info.get("weight", ())) if len(l["peaks"]) >= SHARED]
+    if len(known) < 2 or not len(holes):
         return []
+    centre = np.array([np.mean(F.arms[l["arm"]][0][l["start"]:l["stop"]]) for l, _w in known])
     limit, rng, out = float(norm.isf(src.FALSE / len(holes))), np.random.default_rng(5), []
     for h, (x, y, radius) in enumerate(holes):
         away = np.hypot(F.x - x, F.y - y)
@@ -415,23 +419,28 @@ def knots_under_stars(F, info, holes, draws=80):
         for wave, flux, good in F.arms:
             g, f = good[near], np.where(good[near], flux[near], 0)
             rest.append(np.where(g, f - continuum(f, g, abs(wave[1] - wave[0]))[0], 0))
-        sums = np.zeros((draws + 1, len(near)))         # the first at the lines themselves
+        parts = np.zeros((len(known), draws + 1, len(near)))         # the first draw at the lines themselves
         for k in range(draws + 1):
-            for l, w in zip(lines, weight):
+            for i, (l, w) in enumerate(known):
                 wave, n = F.arms[l["arm"]][0], l["stop"] - l["start"]
                 shift = int(rng.uniform(15, 60) / abs(wave[1] - wave[0])) * rng.choice([-1, 1]) if k else 0
                 start = int(np.clip(l["start"] + shift, 0, len(wave) - n))
-                sums[k] += w * rest[l["arm"]][:, start:start + n].sum(1)
-        each = [np.mean(sums[:, middle & (F.e[near] == e)], 1) - np.median(sums[:, ring & (F.e[near] == e)], 1)
-                for e in exposures if (middle & (F.e[near] == e)).any() and (ring & (F.e[near] == e)).sum() > 3]
-        if len(each) < 2:
-            continue
+                parts[i, k] = w * rest[l["arm"]][:, start:start + n].sum(1)
 
-        def height(parts):
-            v = np.mean(parts, 0)
+        def excess(sums):
+            return [np.mean(sums[:, middle & (F.e[near] == e)], 1) - np.median(sums[:, ring & (F.e[near] == e)], 1)
+                    for e in exposures if (middle & (F.e[near] == e)).any() and (ring & (F.e[near] == e)).sum() > 3]
+
+        def height(each):
+            v = np.mean(each, 0)
             return (v[0] - np.median(v[1:])) / max(1.4826 * np.median(np.abs(v[1:] - np.median(v[1:]))), 1e-9)
 
-        if height(each) > limit and min(height(each[:i] + each[i + 1:]) for i in range(len(each))) > src.LEVEL:
+        each = excess(parts.sum(0))
+        if len(each) < 2 or height(each) <= limit \
+                or min(height(each[:i] + each[i + 1:]) for i in range(len(each))) <= src.LEVEL:
+            continue
+        seen = centre[[height(excess(p)) > src.LEVEL for p in parts]]
+        if len(seen) and np.ptp(seen) > BLOCK_ANGSTROM:
             out.append(h)
     return out
 

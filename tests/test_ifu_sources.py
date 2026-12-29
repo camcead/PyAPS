@@ -133,15 +133,16 @@ def test_a_source_of_one_line_is_found_without_a_line_list():
 
 def test_an_emission_knot_under_a_star_is_seen_and_a_bare_star_is_not():
     F = field(seed=3)
-    spectra(F)
-    wave, flux, _good = F.arms[0]
-    line = dict(arm=0, start=495, stop=506)
+    wave, flux = spectra(F)
+    lines = [dict(arm=0, start=c - 5, stop=c + 6, peaks=[None] * 4) for c in (500, 1200)]
     knot = np.exp(-0.5 * ((F.x - 60) ** 2 + (F.y - 60) ** 2) / (F.fwhm / 2.355) ** 2)
-    flux += 20.0 * knot[:, None] * np.exp(-0.5 * ((np.arange(len(wave)) - 500) / 2.0) ** 2)
+    for line in lines:
+        flux += 20.0 * knot[:, None] * np.exp(-0.5 * ((np.arange(len(wave)) - line["start"] - 5) / 2.0) ** 2)
     for x, y in ((60, 60), (35, 45)):       # two equal stars, continuum only
         flux += 200.0 * np.exp(-0.5 * ((F.x - x) ** 2 + (F.y - y) ** 2) / (F.fwhm / 2.355) ** 2)[:, None]
-    info = dict(lines=[line], weight=np.ones(1))
-    assert aps_ifu_linesearch.knots_under_stars(F, info, [(60, 60, 7.0), (35, 45, 7.0)]) == [0]
+    holes = [(60, 60, 7.0), (35, 45, 7.0)]
+    assert aps_ifu_linesearch.knots_under_stars(F, dict(lines=lines, weight=np.ones(2)), holes) == [0]
+    assert aps_ifu_linesearch.knots_under_stars(F, dict(lines=lines[:1], weight=np.ones(1)), holes) == []
 
 
 def test_noise_spectra_have_no_line():

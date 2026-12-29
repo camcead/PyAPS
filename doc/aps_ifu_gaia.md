@@ -27,8 +27,8 @@ ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
   sources, the brightest place of the extended light is in it, or the light falls outward from it in five of six
   directions faster than the wing of the star; or when the star makes less than 85 % of the light the disc would take
   away and a peak is left under it (lone stars: 87 to 120 %). A knot much fainter than the star on it is not seen
-  in white light; `seg2d_region = contrast` looks for it in the emission lines of the field, which a star does not have,
-  and puts the star back.
+  in white light; `seg2d_region = contrast` looks for it in the emission lines of the field, which a star does not have
+  (two lines seen at three places or more, over 120 A apart), and puts the star back.
   The summary counts them as `n_core`.
 * The detection, the sizes and the figure are then made from the image with the discs of the excluded stars filled.
   Every other star is left in the image and is a target like any source.
