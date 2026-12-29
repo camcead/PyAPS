@@ -1538,14 +1538,19 @@ Detection, areas and ellipses from the fibres of the single exposures (aps_ifu_b
 A **parent** is a connected region joined from: where a point source over a local plane is above its threshold, a disc of
 one beam on each, and where the light without a plane is above its threshold if that light is mostly smooth (half or more
 stays after a median over two beam widths; less means the wings of stars, which would join a whole star field). The two
-detections share the 0.5 false peaks per noise image. There is no deblending. The row is the smallest ellipse that holds
+detections share the 0.5 false peaks per noise image. A point source that only one exposure shows (a star in a
+three-point dither) is kept when both arms show it. There is no deblending. The row is the smallest ellipse that holds
 every pixel of the region and a margin of one fibre (the seeing, when wider). The ellipse is what ExGal and Gal extract:
 no factor of 8, 3 or 0.5 (the patch map marks the row as an area). `seg2d_max_targets` only warns here.
 
 With `seg2d_children` a source inside a parent gets a patch of its own (a **child**: a disc of one beam and the margin)
-when it has a peak in each arm and lies one beam or more from a brighter child. The parent keeps every pixel. Children are
-made where the parent holds no smooth light, or holds ten catalogued stars or more (a star cluster); elsewhere the parent
-is marked as a possible blend.
+when it has a peak in each arm and lies one beam or more from a brighter child. The parent keeps every pixel. Where the
+parent holds no smooth light, or is a star cluster (ten catalogued stars or more, and one per twenty beam areas), every
+such source is a child when there are two or more. On a galaxy only compact sources away from its middle are: stars and
+knots. A parent with a source that has no patch of its own is marked as a possible blend.
+
+A foreground star is cut from the galaxy patch with `seg2d_gaia_mode = catalog` and `seg2d_star_patches`; without a
+catalogue it is a child and the galaxy patch keeps its light.
 
 ### Detected areas (`seg2d_region = segment`, off by default)
 

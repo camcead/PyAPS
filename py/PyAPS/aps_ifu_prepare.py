@@ -1353,7 +1353,9 @@ class ifu_seg2d ():
             a, b, angle = aps_ifu_segment.moments_ellipse(area['region'], float(row['x']), float(row['y']), pixscale)
             row['A_world'], row['B_world'], row['angle'] = a / 3600.0, b / 3600.0, angle
             parent = ids.get(area.get('parent', -1), 0)
-            centre = dict(row=int(round(float(row['y']))), column=int(round(float(row['x']))))
+            height, width = area['region'].shape
+            centre = dict(row=min(max(int(round(float(row['y']))), 0), height - 1),
+                          column=min(max(int(round(float(row['x']))), 0), width - 1))
             self.area_regions.append(dict(area, **centre, parent_id=parent, aperture=aps_ifu_patchmap.aperture_of(row),
                                           spaxels=np.flatnonzero(area['region'])))
             print("INFO: patch area id=%d %s%s: %d spaxels, ellipse %.1f x %.1f arcsec%s%s" %
@@ -1582,6 +1584,10 @@ class ifu_seg2d ():
             self._area_ellipses(patch_table)
 
         if self.field_rules is not None:
+            if areas and self.region == 'parents':
+                # what is extended is known from the detection: a galaxy is, a child is not; else its light tells
+                self.field_rules.known_extended = [(a['aperture'], False if a['rule'] == 'child' else True)
+                                                   for a in self.area_regions if a['rule'] == 'child' or a.get('smooth')]
             patch_table = self._apply_field_rules(patch_table, extc_table)
 
         if areas and self.region == 'segment':

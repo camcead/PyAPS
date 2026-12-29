@@ -153,6 +153,7 @@ def is_isophotal(row, apertures, tolerance: float = 1.0) -> bool:
 
 #: "flag" of a star mask row and of the patch made for a star that the segmentation did not find (aps_ifu_gaia)
 STAR_MASK_FLAG, STAR_PATCH_FLAG = 4.0, 5.0
+STAR_OWN_ARCSEC = 1.5      # a patch this close to a star is the star's own (aps_ifu_catalog.MATCH_RADIUS)
 
 
 def is_star_patch(row) -> bool:
@@ -162,14 +163,15 @@ def is_star_patch(row) -> bool:
 
 def mask_rows_of(row, patch_table) -> list:
     """The mask rows that apply to a row. A star's mask never applies to the patch centred on that star (within
-    1 arcsec): it would empty the star's own spectrum."""
+    STAR_OWN_ARCSEC): it would empty the star's own spectrum."""
     out = []
     ra, dec = float(row["RA_icrs"]), float(row["DEC_icrs"])
     for mask in patch_table:
         if str(mask["type"]).strip().upper() != "M":
             continue
         apart = np.hypot((float(mask["RA_icrs"]) - ra) * np.cos(np.radians(dec)), float(mask["DEC_icrs"]) - dec)
-        if "flag" in getattr(mask, "colnames", ()) and float(mask["flag"]) == STAR_MASK_FLAG and apart * 3600.0 <= 1.0:
+        if "flag" in getattr(mask, "colnames", ()) and float(mask["flag"]) == STAR_MASK_FLAG and \
+                apart * 3600.0 <= STAR_OWN_ARCSEC:
             continue
         out.append(mask)
     return out

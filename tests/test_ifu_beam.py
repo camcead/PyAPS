@@ -165,7 +165,8 @@ def test_the_preparation_makes_parent_rows_that_take_no_size_factor(tmp_path, mo
     targets = table[table["type"] == "T"]
     assert len(targets) == len(stage.area_regions) >= 2 and table.meta[exclusion.MARGIN_CARD] == 2.6
     for area in stage.area_regions:
-        row = next(r for r in targets if np.allclose(patchmap.aperture_of(r), area["aperture"]))
+        row = next(r for r in targets
+                   if np.allclose(patchmap.aperture_of(r), area["aperture"], rtol=0.0, atol=1e-7))
         x, y = wcs.world_to_pixel_values(row["RA_icrs"], row["DEC_icrs"])
         inside = seg.inside_ellipse(SHAPE, float(x), float(y), row["A_world"] * 3600, row["B_world"] * 3600,
                                     row["angle"], PIX)
@@ -200,24 +201,29 @@ def test_two_blended_stars_become_two_children_and_the_parent_keeps_its_pixels()
     assert len(kept) == 1 and kept[0]["blend"]
 
 
-def test_a_parent_of_smooth_light_gets_no_children():
-    knots = [(38.0, 45.0, 40.0), (52.0, 45.0, 40.0)]
+def test_on_a_galaxy_only_compact_sources_away_from_its_middle_become_children():
+    stars = [(34.0, 45.0, 60.0), (58.0, 45.0, 60.0)]
     galaxy = [(45.0, 45.0, 11.0, 8.0)]
-    white, blue, red = arms_of(knots, blobs=galaxy, seed=11)
+    nucleus = [(45.0, 45.0, 60.0)]
+    white, blue, red = arms_of(stars + nucleus, blobs=galaxy, seed=11)
     noise, _record = beam.clean(white)
     point = beam.Detector(white, noise, images=40, made_up=120, false=0.25)
     light = beam.Detector(white, noise, images=40, made_up=120, false=0.25, plane=False)
     objects, segmap, areas, _info = beam.parents(point, light)
-    host = next(a for a in areas if a["region"][45, 45])
-    assert len(host["peaks"]) >= 2
+    k = next(i for i, a in enumerate(areas) if a["region"][45, 45])
+    host = areas[k]
+    assert host["smooth"] and np.hypot(host["centre"][0] - 45, host["centre"][1] - 45) <= 4
     both = [beam.ArmTest(blue), beam.ArmTest(red)]
-    assert host["smooth"]
     _more, _map, found = beam.children(point, objects, segmap, areas, both)
-    assert len(found) == len(areas) and next(a for a in found if a["region"][45, 45])["blend"]
-    # the same light full of catalogued stars is a star cluster: its secure sources get patches
-    stars = [(38.0 + i, 45.0) for i in range(beam.CROWD_STARS)]
-    _more, _map, found = beam.children(point, objects, segmap, areas, both, stars)
-    assert [a["rule"] for a in found].count("child") >= 2
+    kids = [a for a in found if a["rule"] == "child" and a["parent"] == k]
+    for x, y, _flux in stars:                               # each star on the galaxy has a patch of its own
+        assert any(a["region"][int(y), int(x)] for a in kids)
+    assert not any(a["region"][45, 45] for a in kids)       # the middle of the galaxy is the parent itself
+    assert np.array_equal(found[k]["region"], host["region"])
+    # full of catalogued stars, densely: a star cluster, whose middle is a source like any other
+    crowd = [(30.0 + i % 8 * 4, 35.0 + i // 8 * 4) for i in range(48)]
+    _more, _map, found = beam.children(point, objects, segmap, areas, both, crowd)
+    assert any(a["rule"] == "child" and a["region"][45, 45] for a in found)
 
 
 def test_the_wings_of_stars_do_not_join_them_into_one_parent():
@@ -229,3 +235,19 @@ def test_the_wings_of_stars_do_not_join_them_into_one_parent():
     _objects, segmap, areas, _info = beam.parents(point, light)
     held = [int(segmap[int(y), int(x)]) for x, y, _flux in stars]
     assert all(held) and len(set(held)) == 3 and not any(areas[k - 1]["smooth"] for k in held)
+
+
+def test_a_source_only_one_exposure_shows_is_kept_when_both_arms_show_it():
+    fibres = made([(40.0, 45.0, 60.0)], seed=1)
+    noise, record = beam.clean(fibres)
+    detector = beam.Detector(fibres, noise, images=40, made_up=120)
+    detector.second = 1e9                                   # nothing shows without its best exposure
+    assert detector.detect() == []
+    kept = detector.detect(lambda x, y: np.hypot(x - 40, y - 45) * PIX <= 2.0)
+    assert len(kept) == 1
+
+
+def test_a_refined_position_stays_inside_the_image():
+    snr = np.zeros((6, 8))
+    snr[5, 7], snr[5, 6], snr[4, 7] = 9.0, 1.0, 1.0          # a peak in the last pixel, rising outwards
+    assert beam._refine(snr, 7, 5) == (7.0, 5.0)

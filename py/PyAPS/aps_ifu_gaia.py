@@ -346,6 +346,7 @@ class FieldRules:
     """
 
     final_apertures = False     # True: the ellipses of the rows are what the stages extract (no size factor)
+    known_extended = ()         # [(aperture, bool)]: rows whose detection already tells whether they are extended
 
     def __init__(self, infile, wcs, shape, outpath, headname, use_gaia=False, field_target="current",
                  galaxy_table=None, chi2_margin=9.0, query=catalog.query_gaia, star_patches=False):
@@ -460,7 +461,9 @@ class FieldRules:
             apertures.append((mask, -1))
             if self.star_patches:
                 x, y = self.wcs.world_to_pixel(SkyCoord(float(row["RA_icrs"]) * u.deg, float(row["DEC_icrs"]) * u.deg))
-                extended.append(row["type"] == "C" or self._extended(image, float(x), float(y), mask, fwhm))
+                known = self._known_extended(row)
+                extended.append(row["type"] == "C" or
+                                (self._extended(image, float(x), float(y), mask, fwhm) if known is None else known))
                 centres.append((float(x), float(y)))
         eligible = self._eligible(apertures, extended, centres, fwhm) if self.star_patches else None
         self.masks, self.crowded, self.removed = choose_masks(apertures, self.stars, image, valid,
@@ -480,6 +483,14 @@ class FieldRules:
                                  0.0, MASK_FLAG, "M"])
             next_id += 1
         return patch_table
+
+    def _known_extended(self, row):
+        own = [float(row["RA_icrs"]), float(row["DEC_icrs"]), float(row["A_world"]) * 3600.0,
+               float(row["B_world"]) * 3600.0, float(row["angle"])]
+        for aperture, extended in self.known_extended:
+            if np.allclose(aperture, own, rtol=0.0, atol=1e-7):
+                return extended
+        return None
 
     def _extended(self, image, x, y, region, fwhm):
         """whether the light of a patch is wider than a point source's (aps_ifu_exclusion, the same measure)"""

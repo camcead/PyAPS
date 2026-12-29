@@ -10,8 +10,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 - `seg2d_region = parents`: one patch per connected region of detected light, without deblending, its ellipse the
   smallest one round the region and a margin of one fibre; no size factor in ExGal and Gal.
-- `seg2d_children`: a patch for every source seen in both arms inside a parent of stars or a star cluster; parents keep
-  all their pixels.
+- `seg2d_children`: a patch for every source seen in both arms inside a parent of stars or a star cluster, and for
+  every compact one away from the middle of a galaxy; parents keep all their pixels.
+- A star's mask row is no longer applied to a patch within 1.5" of the star (was 1"): a patch that close is the star's
+  own, and the mask emptied it.
 
 ### Added (IFU: fibre noise, and point sources fitted to the fibres, both off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 

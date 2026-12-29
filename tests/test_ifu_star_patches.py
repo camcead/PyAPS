@@ -98,6 +98,16 @@ def test_one_star_alone_moves_nothing(tmp_path):
     assert rules.peak is None and np.allclose([own[0]["DEC_icrs"]], sky(120, 96)[1])
 
 
+def test_what_the_detection_knows_of_a_patch_goes_before_the_width_of_its_light(tmp_path):
+    rules = field(tmp_path, stars=[(120, 100)], star_patches=True)
+    table = patch_table(GALAXY)
+    row = table[1]
+    rules.known_extended = [([float(row["RA_icrs"]), float(row["DEC_icrs"]), float(row["A_world"]) * 3600,
+                              float(row["B_world"]) * 3600, float(row["angle"])], False)]
+    out = rules.apply(table, scene((120, 100, 4.0)), fwhm=PSF)
+    assert [r for r in out if r["type"] == "M"] == []           # nothing is cut from a patch known to be compact
+
+
 def test_with_final_apertures_a_star_outside_the_ellipse_is_not_cut(tmp_path):
     # seg2d_region = segment or parents: the rows are extracted as they are, so no 3 x round a single target
     far = (140, 100)                                                        # 20 arcsec from a 30 arcsec patch
@@ -107,3 +117,11 @@ def test_with_final_apertures_a_star_outside_the_ellipse_is_not_cut(tmp_path):
     rules.final_apertures = True
     table = rules.apply(patch_table(GALAXY), scene((*far, 4.0)), fwhm=PSF)
     assert [r for r in table if r["type"] == "M"] == []
+
+
+def test_the_patch_of_a_detected_star_is_not_emptied_by_the_stars_mask_a_little_off():
+    from astropy.table import Table
+    table = Table(dict(RA_icrs=[150.0, 150.0, 150.0], DEC_icrs=[30.0, 30.0 + 1.3 / 3600, 30.0 + 2.0 / 3600],
+                       flag=[4.0, 0.0, 0.0], type=["M", "T", "T"]))
+    assert gaia.catalog.MATCH_RADIUS == size.STAR_OWN_ARCSEC
+    assert size.mask_rows_of(table[1], table) == [] and len(size.mask_rows_of(table[2], table)) == 1

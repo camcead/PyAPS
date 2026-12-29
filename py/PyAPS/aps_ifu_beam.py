@@ -51,7 +51,8 @@ ARM_REACH = 0.5             # FWHM: how far from a source its peak in one arm is
                             # of two sources)
 ARM_PASS = 0.05             # share of the places of the noise images of an arm that pass its limit
 SMOOTH_SHARE = 0.5          # light of a region that stays after a median over 2 PSF: below this it is in small sources
-CROWD_STARS = 10            # catalogued stars in a parent from which its smooth light is a star crowd, not a galaxy
+CROWD_STARS, CROWD_DENSITY = 10, 0.05       # catalogued stars in a parent, and per beam area of it, from which its
+                                            # smooth light is a star cluster, not a galaxy
 SUFFIX = "_beam_sources.fits"
 
 
@@ -534,13 +535,14 @@ class Detector:
         amplitudes = self._amplitudes(self.fibres.value - self.zero)
         return (amplitudes, *self._statistic(amplitudes))
 
-    def detect(self):
-        """[(x, y, S/N, S/N without the best exposure, flux)] of the point sources of the data"""
+    def detect(self, confirm=None):
+        """[(x, y, S/N, S/N without the best exposure, flux)] of the point sources of the data. `confirm(x, y)`: other
+        evidence (the two arms) that keeps a source only one exposure shows, as a star in a three-point dither does"""
         amplitudes = self._amplitudes(self.fibres.value - self.zero)
         first, second = self._statistic(amplitudes)
         return [(x, y, v, float(second[y, x]), float(amplitudes[0][y, x] * self.kernel.max()))
                 for x, y, v in peaks(first, self.threshold, 0.5 * self.fwhm, self.outline)
-                if second[y, x] >= self.second]
+                if second[y, x] >= self.second or (confirm is not None and confirm(x, y))]
 
 
 # ---------------------------------------------------------------- step 4: parents
@@ -557,14 +559,15 @@ def _position(region, weight):
 
 
 def _refine(snr, x, y):
-    """the peak of a parabola through the S/N at (x, y) and its neighbours, along each axis; within half a pixel"""
+    """the peak of a parabola through the S/N at (x, y) and its neighbours, along each axis; within half a pixel and
+    inside the image"""
     out = []
     for before, here, after, value in ((snr[y, max(x - 1, 0)], snr[y, x], snr[y, min(x + 1, snr.shape[1] - 1)], x),
                                        (snr[max(y - 1, 0), x], snr[y, x], snr[min(y + 1, snr.shape[0] - 1), x], y)):
         curve = before - 2.0 * here + after
         step = 0.5 * (before - after) / curve if np.isfinite(curve) and curve < 0 else 0.0
         out.append(value + float(np.clip(step, -0.5, 0.5)))
-    return tuple(out)
+    return min(max(out[0], 0.0), snr.shape[1] - 1.0), min(max(out[1], 0.0), snr.shape[0] - 1.0)
 
 
 def _objects(rows):
@@ -583,7 +586,7 @@ def _object(region, x, y, image, pixscale):
                 peak=float(light.max()), flag=0, npix=int(region.sum()))
 
 
-def parents(point, light):
+def parents(point, light, arms=()):
     """step 4: (objects, segmap, areas, info), one patch per connected region, without deblending.
 
     `point`: a Detector (a source over a plane); `light`: a Detector without the plane, on the same fibres, which keeps
@@ -599,12 +602,13 @@ def parents(point, light):
     image = point.image(fibres.value - light.zero)
     shining = np.clip(np.nan_to_num(image), 0.0, None)
     model = np.clip(np.nan_to_num(seg.median_filtered(image, seg.LARGE_RADIUS_PSF * point.fwhm)), 0.0, None)
-    keep = [k for k in range(1, n + 1) if second[labels == k].max() >= light.second
+    found = point.detect((lambda x, y: all(arm(x, y) for arm in arms)) if len(arms) == 2 else None)
+    held = {int(labels[y, x]) for x, y, *_rest in found}        # a source confirmed by the arms keeps its region too
+    keep = [k for k in range(1, n + 1) if (second[labels == k].max() >= light.second or k in held)
             and model[labels == k].sum() >= SMOOTH_SHARE * shining[labels == k].sum()]
     smooth = np.isin(labels, keep)
     light_labels = labels
     _amplitudes, snr, _second = point.statistic()
-    found = point.detect()
     around, _n = ndimage.label((snr >= point.threshold) & outline, structure=np.ones((3, 3)))
     region = smooth | np.isin(around, [around[y, x] for x, y, *_rest in found if around[y, x]])
     yy, xx = np.indices(fibres.shape)
@@ -632,8 +636,12 @@ def parents(point, light):
             x, y = _position(here, image)
         rows.append(_object(here, x, y, image, px))
         apart = [f for f in inside[1:] if np.hypot(f[0] - inside[0][0], f[1] - inside[0][1]) >= point.fwhm]
+        centre = None               # of the smooth light: where the middle of a galaxy is
+        if (here & smooth).any():
+            cy, cx = np.unravel_index(int(np.argmax(np.where(here & smooth, model, -np.inf))), here.shape)
+            centre = (int(cx), int(cy))
         areas.append(dict(region=here, rule="parent", truncated=bool((here & edge).any()), parent=-1,
-                          blend=bool(apart), smooth=bool((here & smooth).any()), margin=margin, peaks=inside))
+                          blend=bool(apart), smooth=centre is not None, centre=centre, margin=margin, peaks=inside))
     info = dict(psf_arcsec=round(float(point.fwhm * px), 3), margin_arcsec=round(float(margin), 3),
                 threshold=round(float(point.threshold), 3), second_limit=float(point.second),
                 threshold_light=round(float(light.threshold), 3), second_limit_light=float(light.second),
@@ -673,10 +681,11 @@ def children(point, objects, segmap, areas, arms, stars=()):
     keep every pixel (children only add).
 
     A source is secure when it passes the arm test of every arm and is one FWHM or more from a secure brighter one.
-    Children are made in a parent with two secure sources or more that holds no smooth light (its light is in small
-    sources), or holds CROWD_STARS catalogued stars or more (`stars`: their (x, y); a star cluster has smooth light
-    too). A galaxy gets none, until the false splits of galaxies are measured. A parent with a source that
-    has no patch of its own is marked as a possible blend."""
+    In a parent without smooth light (its light is in small sources), or in a star cluster (CROWD_STARS catalogued
+    stars or more and CROWD_DENSITY per beam area; `stars`: their (x, y)), every secure source gets a child when there
+    are two or more. In a galaxy (smooth light otherwise) only a compact secure source does (its light above the light
+    round it is no wider than COMPACT_WIDTH beams): a star or a knot on it, and not its middle. A parent with a source
+    that has no patch of its own is marked as a possible blend."""
     image = point.image(point.fibres.value)
     yy, xx = np.indices(point.fibres.shape)
     snr = point.statistic()[1]
@@ -690,21 +699,34 @@ def children(point, objects, segmap, areas, arms, stars=()):
             if len(arms) == 2 and all(arm(x, y) for arm in arms) and \
                     all(np.hypot(x - a[0], y - a[1]) >= point.fwhm for a in secure):
                 secure.append(source)
-        if len(secure) < 2:
-            continue
         region = area["region"]
         held = sum(bool(0 <= round(y) < region.shape[0] and 0 <= round(x) < region.shape[1]
                         and region[int(round(y)), int(round(x))]) for x, y in stars)
-        if area["smooth"] and held < CROWD_STARS:
+        beam_area = np.pi * (0.5 * point.fwhm) ** 2
+        galaxy = area["smooth"] and not (held >= CROWD_STARS and held * beam_area >= CROWD_DENSITY * region.sum())
+
+        def disc_of(source):
+            return (np.hypot(xx - source[0], yy - source[1]) <= 0.5 * point.fwhm) & region
+
+        if galaxy:
+            own = [a for a in secure if np.hypot(a[0] - area["centre"][0], a[1] - area["centre"][1]) >= point.fwhm
+                   and aps_ifu_exclusion.light_width(image, a[0], a[1], disc_of(a), point.fwhm)
+                   <= aps_ifu_exclusion.COMPACT_WIDTH * point.fwhm]
+        else:
+            own = secure if len(secure) >= 2 else []
+        if not own:
             continue
-        for source in secure:
-            disc = (np.hypot(xx - source[0], yy - source[1]) <= 0.5 * point.fwhm) & region
+        for source in own:
+            disc = disc_of(source)
             x, y = _refine(snr, source[0], source[1])
             rows.append(_object(disc, x, y, image, point.fibres.pixscale))
             new_areas.append(dict(region=disc, rule="child", truncated=area["truncated"], parent=k, blend=False,
                                   margin=area["margin"], peaks=[source]))
             segmap[disc] = len(rows)
-        new_areas[k]["blend"] = len(area["peaks"]) > len(secure)
+        left = [p for p in area["peaks"] if p not in own]
+        if galaxy:              # its middle is the parent itself
+            left = [p for p in left if np.hypot(p[0] - area["centre"][0], p[1] - area["centre"][1]) >= point.fwhm]
+        new_areas[k]["blend"] = bool(left)
     return _objects(rows), segmap, new_areas
 
 
@@ -716,19 +738,20 @@ def segment(infiles, with_children=False, stars=(), **apsob_flags):
     if aps_cube_corrections.ifu_mode(fits.getheader(infiles[0])) == "MIFU":
         shape, _header = aps_ifu_collapse.cube_grid(infiles)
         return _objects([]), np.zeros(shape, np.int32), [], dict(psf_arcsec=None, mifu=True)
-    views = [(None, None)] + ([(None, 0), (None, 1)] if with_children and len(infiles) > 1 else [])
+    views = [(None, None)] + ([(None, 0), (None, 1)] if len(infiles) > 1 else [])
     loaded = [load_fibres(infiles, **apsob_flags)] if len(views) == 1 else load_views(infiles, views, **apsob_flags)
     fibres = loaded[0]
     noise, record = clean(fibres)
     point = Detector(fibres, noise, false=0.5 * FALSE_PER_IMAGE)
     light = Detector(fibres, noise, false=0.5 * FALSE_PER_IMAGE, plane=False)
-    objects, segmap, areas, info = parents(point, light)
+    arms = [ArmTest(f) for f in loaded[1:]]
+    objects, segmap, areas, info = parents(point, light, arms)
     if with_children:
-        if len(loaded) < 3:
+        if len(arms) < 2:
             print("WARNING: one arm only: no arm test, so no children")
         else:
             n = len(areas)
-            objects, segmap, areas = children(point, objects, segmap, areas, [ArmTest(f) for f in loaded[1:]], stars)
+            objects, segmap, areas = children(point, objects, segmap, areas, arms, stars)
             info.update(n_children=len(areas) - n, n_blend=sum(a["blend"] for a in areas))
     info.update(exposures=record["exposures"], bad_fibres=record["bad_fibres"], f=record["f"])
     return objects, segmap, areas, info
