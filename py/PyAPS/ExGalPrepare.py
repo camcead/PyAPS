@@ -296,7 +296,8 @@ def bin_error_correction(infiles, aps_id_to_bin, configs, headname, outpath):
     ids = sorted(members)
     if not ids:
         return {}
-    eta, method = aps_cube_corrections.bin_error_factors(infiles[0], [np.array(members[i]) for i in ids])
+    eta, method = aps_cube_corrections.bin_error_factors(aps_cube_corrections.reference_cube(infiles),
+                                                         [np.array(members[i]) for i in ids])
     factors = dict(zip(ids, eta.tolist()))
     cards["APSBERR"] = (method, "APS: how bin errors allow for shared fibres")
     cards["APSBETA"] = (round(float(np.median(eta)), 3), "APS: median factor on the bin errors")

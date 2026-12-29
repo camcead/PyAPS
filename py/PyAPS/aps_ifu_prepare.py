@@ -49,6 +49,7 @@ from PyAPS.aps_rvs import proc_rvs
 from PyAPS.aps_utils import (
     NoSpectraError,
     APSOB,
+    read_l1_collapse,
     apply_redshift_to_fwhm_corrected,
     aps_ids_class,
     fix_non_unicode_string,
@@ -730,14 +731,12 @@ class ifu_seg2d ():
                 self.create_white_image(extnum=0)
             except:
                 print('Something goes wrong with the PS1. Try2: Using WEAVE collapsed data, instead...')
-                self.collapse_fits = deepcopy(infiles)
-                self.create_white_image(extnum=self.__collapse_extnum)
+                self.create_white_from_collapse(infiles)
 
 
         elif (white_src).upper().replace(" ", "") in ['WEAVE']:
             print('Using WEAVE (collapsed) to create white-light image')
-            self.collapse_fits = deepcopy(infiles)
-            self.create_white_image(extnum=self.__collapse_extnum)
+            self.create_white_from_collapse(infiles)
 
 
 
@@ -746,7 +745,8 @@ class ifu_seg2d ():
         if self.gaia_mode == 'catalog' or self.field_target == 'galaxy':
             header = fits.getheader(self.whiteimage)
             self.field_rules = aps_ifu_gaia.FieldRules(
-                infiles[0], WCS(header), (header['NAXIS2'], header['NAXIS1']), self.outpath, self.headname,
+                aps_cube_corrections.reference_cube(infiles), WCS(header), (header['NAXIS2'], header['NAXIS1']),
+                self.outpath, self.headname,
                 use_gaia=self.gaia_mode == 'catalog', field_target=self.field_target,
                 galaxy_table=galaxy_table, chi2_margin=star_chi2_margin)
 
@@ -801,7 +801,8 @@ class ifu_seg2d ():
 
     def wcs_info(self, frame = 'fk5'):
         wcs_param={}
-        icrs_wcs = WCS(aps_cube_corrections.file_header(self.infiles[0], self.__collapse_extnum))
+        icrs_wcs = WCS(aps_cube_corrections.file_header(aps_cube_corrections.reference_cube(self.infiles),
+                                                        self.__collapse_extnum))
 
         # We only accept ICRS frame.
         assert icrs_wcs.wcs.radesys.lower().replace(" ", "") == 'icrs'
@@ -869,6 +870,21 @@ class ifu_seg2d ():
         return self.collapse_fits
 
 
+
+    def create_white_from_collapse(self, infiles, overwrite=True):
+        """White-light image from CPS's collapsed image of every arm cube: their mean on the grid of the
+        observation (aps_utils.read_l1_collapse), NaN where an arm has no value."""
+        images = []
+        for infile in infiles:
+            image, _, header = read_l1_collapse(infile, infiles, ext=self.__collapse_extnum)
+            image[image == 0] = np.nan
+            images.append(image)
+        outfile = Path(self.outpath).joinpath(self.headname + '_white' + '.fits')
+        fits.writeto(outfile, np.mean(images, axis=0), header=header, overwrite=overwrite)
+        print("a white-light image created: %s" % (outfile))
+        self.collapse_fits = list(infiles)
+        self.whiteimage = str(outfile)
+        return self.whiteimage
 
     def create_white_image(self, extnum = 0, overwrite=True):
 
@@ -1412,7 +1428,7 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     """
     _COLLAPSE_EXT = 6
 
-    wcs   = WCS(aps_cube_corrections.file_header(infiles[0], _COLLAPSE_EXT))
+    wcs   = WCS(aps_cube_corrections.file_header(aps_cube_corrections.reference_cube(infiles), _COLLAPSE_EXT))
 
     assert wcs.wcs.radesys.lower().strip() == 'icrs', \
         "Expected ICRS coordinate system in collapsed extension WCS"
@@ -1465,7 +1481,8 @@ def _patch_map(wanted, infiles, outpath, headname, patch_file, mod_patch_file):
     cannot be written is reported and removed: the stages then use the ellipses of the table."""
     if wanted:
         try:
-            aps_ifu_patchmap.write_for_tables(infiles[0], outpath, headname, mod_patch_file, [patch_file])
+            aps_ifu_patchmap.write_for_tables(aps_cube_corrections.reference_cube(infiles), outpath, headname,
+                                              mod_patch_file, [patch_file])
             return
         except Exception as err:
             print("WARNING: patch map not written: %s: %s" % (type(err).__name__, err))

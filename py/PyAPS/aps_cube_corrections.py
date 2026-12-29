@@ -111,6 +111,85 @@ def cube_wcs(header, primary_header, mode=None):
 
 
 # --------------------------------------------------------------------------- #
+# The arm cubes of one observation
+# --------------------------------------------------------------------------- #
+# They have one pixel scale and orientation, but a cube can be some rows or columns larger than the other.
+# APS_ID = 1 + iy * nx + ix then means another place in each file, so the ids of one cube, the reference, number the
+# spaxels of them all.
+
+GRID_TOLERANCE = 0.2    # pixel (0.1 arcsec)
+
+
+def reference_cube(infiles):
+    """the cube whose grid numbers the spaxels of an observation: the bluest camera, the file APSOB takes first"""
+    infiles = [infiles] if isinstance(infiles, (str, os.PathLike)) else list(infiles)
+    if len(infiles) < 2:
+        return infiles[0]
+    return min(infiles, key=lambda f: str(fits.getheader(f, 0).get("CAMERA", "")))
+
+
+def grid_shift(reference, path, mode=None):
+    """(dx, dy): pixel (ix, iy) of the cube `reference` is pixel (ix + dx, iy + dy) of the cube `path`, to the
+    nearest pixel.
+
+    ValueError when the two differ in pixel scale or orientation. A part of a pixel by which they are apart stays (a
+    warning is printed above GRID_TOLERANCE).
+    """
+    a, b = (file_header(f, 1, mode) for f in (reference, path))
+    nx, ny = a["NAXIS1"], a["NAXIS2"]
+    x = np.array([0.0, nx - 1.0, 0.0, nx - 1.0])
+    y = np.array([0.0, 0.0, ny - 1.0, ny - 1.0])
+    ra, dec = astropy_wcs.WCS(a).celestial.all_pix2world(x, y, 0)
+    x2, y2 = astropy_wcs.WCS(b).celestial.all_world2pix(ra, dec, 0)
+    dx, dy = x2 - x, y2 - y
+    if max(np.ptp(dx), np.ptp(dy)) > GRID_TOLERANCE:      # the offset is not the same over the field
+        raise ValueError(f"{path} and {reference} are not on the same spatial grid")
+    shift = int(np.rint(dx.mean())), int(np.rint(dy.mean()))
+    apart = float(np.hypot(dx.mean() - shift[0], dy.mean() - shift[1]))
+    if apart > GRID_TOLERANCE:
+        print(f"WARNING: the pixels of {path} are {apart:.2f} pixel from those of {reference}")
+    return shift
+
+
+def grid_ids(reference, path, aps_ids, mode=None):
+    """The ids in the cube `path` of the spaxels `aps_ids` of the cube `reference` (APS_ID = 1 + iy * nx + ix);
+    0 where `path` has no such pixel."""
+    dx, dy = grid_shift(reference, path, mode)
+    a, b = (fits.getheader(f, 1) for f in (reference, path))
+    iy, ix = np.divmod(np.asarray(aps_ids, np.int64) - 1, a["NAXIS1"])
+    x, y = ix + dx, iy + dy
+    inside = (x >= 0) & (x < b["NAXIS1"]) & (y >= 0) & (y < b["NAXIS2"])
+    return np.where(inside, 1 + y * b["NAXIS1"] + x, 0)
+
+
+def on_reference_grid(reference, path, planes, mode=None):
+    """`planes` (..., ny, nx) of the cube `path` on the pixel grid of the cube `reference`; 0 where `path` has no
+    such pixel. Pixels are moved by whole pixels (grid_shift), never interpolated."""
+    dx, dy = grid_shift(reference, path, mode)
+    header = fits.getheader(reference, 1)
+    nx, ny = header["NAXIS1"], header["NAXIS2"]
+    planes = np.asarray(planes)
+    if (dx, dy) == (0, 0) and planes.shape[-2:] == (ny, nx):
+        return planes
+    out = np.zeros(planes.shape[:-2] + (ny, nx), planes.dtype)
+    x0, x1 = max(0, -dx), min(nx, planes.shape[-1] - dx)
+    y0, y1 = max(0, -dy), min(ny, planes.shape[-2] - dy)
+    if x1 > x0 and y1 > y0:
+        out[..., y0:y1, x0:x1] = planes[..., y0 + dy:y1 + dy, x0 + dx:x1 + dx]
+    return out
+
+
+def common_footprint(reference, paths, mode=None):
+    """(ny, nx) on the grid of `reference`: True where every one of `paths` has a pixel."""
+    header = fits.getheader(reference, 1)
+    common = np.ones((header["NAXIS2"], header["NAXIS1"]), bool)
+    for path in paths:
+        other = fits.getheader(path, 1)
+        common &= on_reference_grid(reference, path, np.ones((other["NAXIS2"], other["NAXIS1"]), bool), mode)
+    return common
+
+
+# --------------------------------------------------------------------------- #
 # Errors of sums of spaxels
 # --------------------------------------------------------------------------- #
 # Spaxels of a cube share fibres, so their noise is correlated and the errors of a sum of spaxels are larger
@@ -273,17 +352,17 @@ def bin_error_factors(cube_path, bins):
     return eta_from_table([len(b) for b in bins]), "table"
 
 
-def collapse_error_factors(cube_paths, aps_ids, nsetups):
+def collapse_error_factors(cube_paths, aps_ids, nsetups, ids_of=None):
     """eta for the sum or weighted mean of one set of spaxels (a collapsed patch spectrum), one per setup.
 
     cube_paths : the L1 stackcubes, one per arm and in the order of the setups; with another number of setups
-    (joined arms) the mean of the arms is used. aps_ids : APS_ID of the spaxels of the set.
+    (joined arms) the mean of the arms is used. aps_ids : APS_ID of the spaxels of the set; ids_of : {path: ids} for a
+    cube that numbers the same spaxels differently (grid_ids).
     ``APS_BIN_COVARIANCE=0`` gives 1. Returns (factors, method).
     """
     if _switched_off("APS_BIN_COVARIANCE"):
         return [1.0] * nsetups, "off"
-    pixels = [np.asarray(aps_ids, int) - 1]
-    found = [bin_error_factors(path, pixels) for path in cube_paths]
+    found = [bin_error_factors(path, [np.asarray((ids_of or {}).get(path, aps_ids), int) - 1]) for path in cube_paths]
     factors = [float(eta[0]) for eta, _ in found]
     if len(factors) != nsetups:
         factors = [float(np.mean(factors))] * nsetups

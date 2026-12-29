@@ -6,6 +6,23 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU: arm cubes of one observation that differ in size, 2026-12-28)
+
+- CPS can write the two arm cubes of one observation with different widths or heights (same pixel scale). An APS
+  id is a row and column number of a cube and APSOB used the ids of the blue cube for the red one, so it joined
+  the red spectrum of another place on the sky (or stopped with `KeyError` on a full field). The ids are now those
+  of the bluest cube (`aps_cube_corrections.reference_cube`); APSOB translates them for the other arm by sky
+  position and leaves out, with a message, the spaxels that one arm does not have. Preparation, collapse, ExGal
+  and Gal read the grid from the same cube. Cubes of equal size are read as before. Arms apart by a part of a
+  pixel (up to half) are paired pixel by pixel as before, with a warning.
+- seg2d and seg3d take cube data from `aps_utils`: `ifu_cube` (the spectra APSOB read, as a cube) and
+  `read_l1_collapse` (CPS's collapsed image on the same grid, for the settings that still use it for seg2d).
+- seg3d reads the arms once, joined by APSOB (LR and HR), and searches each arm's wavelength stretch of that cube.
+  Before, it read one arm at a time and stopped on cubes of different size. In the low-resolution overlap it now sees
+  the combined spectrum of the two arms. Its continuum-source image (before: CPS's collapse) and its line outlines
+  (before: raw cube values, second arm left out for another size) now come from that calibrated, masked cube.
+- Products of observations whose arm cubes differ in size, made before this fix, need a rerun.
+
 ### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 
 - `--patch_map` (IFU setting `patch_map`): the preparation step writes `<head>_patchmap.fits` with the spaxels of

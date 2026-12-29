@@ -3481,6 +3481,56 @@ def makeR_from_fwhm_array(wavelist, fwhm_array, cache_Rcsr,
     return R, Rcsr
 
 ###########################################################################
+# --------------------------------------------------------------------------- #
+# Cube data for code that works on images and cubes (seg2d, seg3d). The arm cubes of an observation can differ in
+# size; APSOB pairs their spaxels by sky position, and these functions put everything on the same grid, that of the
+# bluest cube (aps_cube_corrections.reference_cube), keeping only the part every arm has.
+# --------------------------------------------------------------------------- #
+def ifu_cube(targs, arm: int = 0):
+    """The spectra an APSOB object holds for cube data, as a cube.
+
+    arm : index of the arm in targs.infiles() (join_arms=False), or 0 for the joined spectrum.
+
+    Returns (wave, flux, ivar, header): flux and ivar are (nwave, ny, nx), 0 where there is no usable value; header
+    is that of the reference cube (HDU 1), with the position APS uses.
+    """
+    header = aps_cube_corrections.file_header(targs.infiles()[0], 1)
+    nx, ny = header["NAXIS1"], header["NAXIS2"]
+    wave = np.asarray(targs.wavelist()[arm], dtype=np.float64)
+    flux = np.zeros((len(wave), ny, nx))
+    ivar = np.zeros_like(flux)
+    idfx, targets = targs.idfx(), targs.data()
+    filled = 0
+    for iy in range(ny):
+        for ix in range(nx):
+            idx = idfx.get(iy * nx + ix + 1)
+            if idx is None:
+                continue
+            spec = targets[idx].spectra[arm]
+            flux[:, iy, ix] = spec.flux
+            ivar[:, iy, ix] = spec.ivar
+            filled += 1
+    print(f"ifu_cube: {filled}/{nx * ny} spaxels of the grid have a spectrum")
+    flux = np.where(np.isfinite(flux), flux, 0.0)
+    ivar = np.where(np.isfinite(ivar) & (ivar > 0), ivar, 0.0)
+    return wave, flux, ivar, header
+
+
+def read_l1_collapse(path, arms=None, ext: int = 6):
+    """CPS's collapsed (white-light) image of the L1 cube `path` and its inverse variance, on the grid of the
+    observation (see above; arms = its arm cubes, default `path` alone). The image is CPS's sum of counts: only the
+    position is corrected. For a calibrated, masked image use aps_ifu_collapse, which reads the spectra with APSOB.
+
+    Returns (image, ivar, header): header is that of the reference cube (HDU `ext`), with the position APS uses.
+    """
+    arms = list(arms) if arms is not None else [path]
+    grid = aps_cube_corrections.reference_cube(arms)
+    common = aps_cube_corrections.common_footprint(grid, arms)
+    image, ivar = (np.where(common, aps_cube_corrections.on_reference_grid(
+        grid, path, fits.getdata(path, n).astype(np.float64)), 0.0) for n in (ext, ext + 1))
+    return image, ivar, aps_cube_corrections.file_header(grid, ext)
+
+
 class APSOB:
     """
     This is a class designed by APS to deal with all types of WEAVE DATA at L1 (CASU) level
@@ -3881,6 +3931,23 @@ class APSOB:
             exclusive=exclusive,
             aps_id_sum=self._aps_id_sum,
         )
+        # The arm cubes of an observation can differ in size. The ids are those of the first (bluest) cube; for another
+        # one they are translated by sky position, and only the spaxels that every cube has are kept.
+        self._grid_ids = {}
+        if self._mode in aps_cube_corrections.CUBE_MODES and len(self._infiles) > 1:
+            ids = np.asarray(self._aps_ids, np.int64)
+            own = ids - self._aps_id_sum
+            keep = np.ones(ids.size, bool)
+            there = {}
+            for name in self._infiles[1:]:
+                there[name] = aps_cube_corrections.grid_ids(self._infiles[0], name, own, self._mode)
+                keep &= there[name] > 0
+            if not keep.all():
+                print(f"[APSOB] {int((~keep).sum())} spaxels are not in every arm cube and are left out")
+                self._aps_ids = self._aps_ids[keep]
+            for name, other in there.items():
+                if not np.array_equal(other[keep], own[keep]):
+                    self._grid_ids[name] = other[keep] + self._aps_id_sum
         self._targetlist = list()
 
         ## Create a list of x and y origins (in deg), useful for IFU mode
@@ -4185,8 +4252,13 @@ class APSOB:
             # inverse variances says (aps_cube_corrections). Fibre spectra (MOS) are independent.
             collapse_eta = [1.0] * len(self._setups)
             if self._mode in aps_cube_corrections.CUBE_MODES:
+                set_ids = [t.aps_id for t in self._targetlist]
+                other_ids = {}                  # the same spaxels in a cube that numbers them differently
+                for name, ids in self._grid_ids.items():
+                    there = dict(zip(np.asarray(self._aps_ids).tolist(), ids.tolist()))
+                    other_ids[name] = [there[int(i)] for i in set_ids]
                 collapse_eta, eta_method = aps_cube_corrections.collapse_error_factors(
-                    self._infiles, [t.aps_id for t in self._targetlist], len(self._setups))
+                    self._infiles, set_ids, len(self._setups), ids_of=other_ids)
                 print("Collapsed spectrum of %d spaxels: shared-fibre factor on the errors %s (%s)"
                       % (len(self._targetlist), ", ".join("%.2f" % e for e in collapse_eta), eta_method))
 
@@ -4885,10 +4957,11 @@ class APSOB:
         print(f"Analysing {infname} file at fibre/spaxel level")
 
         # Load file info
+        arm_ids = self._grid_ids.get(infname)       # a cube numbered differently from the first one
         aps_id_infc, id_infc, info_infc, la, wcs_infc = gen_targlist(
             infname,
             mode,
-            aps_ids=self._aps_ids,
+            aps_ids=self._aps_ids if arm_ids is None else arm_ids,
             targsrvy=None,
             targclass=None,
             mask_aps_ids=None,
@@ -5272,6 +5345,17 @@ class APSOB:
         # ========================================================================
         time2 = time.time()
         print(f"[ARM {infc}] Completed in {time2-time1:.2f}s ({n_spaxels/(time2-time1):.0f} spaxels/s)")
+
+        if arm_ids is not None:     # from here on the spaxels of this arm carry the ids of the first cube
+            rows = [id_infc[int(a)] for a in arm_ids]
+            names = np.asarray(self._aps_ids, np.int64)
+            if fwhm_interp_dict:
+                renamed = {int(info_infc["NSPEC"][r]): int(n) for r, n in zip(rows, names)}
+                fwhm_interp_dict = {renamed.get(k, k): v for k, v in fwhm_interp_dict.items()}
+            for key in ("APS_ID", "NSPEC"):
+                info_infc[key] = np.array(info_infc[key])
+                info_infc[key][rows] = names
+            id_infc = {int(n): r for n, r in zip(names, rows)}
 
         return {
             'infc': infc,

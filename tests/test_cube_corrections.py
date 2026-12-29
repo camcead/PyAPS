@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from PyAPS import ExGalPrepare, aps_cube_corrections as cc
+from PyAPS import ExGalPrepare, aps_cube_corrections as cc, aps_ifu_collapse
 
 
 def cube_header(nx=40, ny=36, pixel=0.5):
@@ -320,3 +320,55 @@ def test_monte_carlo_errors_repeat_for_the_same_data():
     assert first[0] == again[0] and np.array_equal(first[1], again[1])
     assert aps_seed.seed_monte_carlo(2 * spectrum, errors) != first[0]
     assert callable(lsindex_spec.lsindex)
+
+
+def _arm(path, camera, shape, crpix):
+    """a cube file with the headers the grid functions read"""
+    header = fits.Header()
+    header.update(CTYPE1="RA---TAN", CTYPE2="DEC--TAN", CRVAL1=150.0, CRVAL2=60.0, CRPIX1=crpix[0], CRPIX2=crpix[1],
+                  CD1_1=-0.5 / 3600, CD1_2=0.0, CD2_1=0.0, CD2_2=0.5 / 3600, CUNIT1="deg", CUNIT2="deg",
+                  APSWCSFX=True)
+    primary = fits.PrimaryHDU()
+    primary.header.update(CAMERA=camera, OBSMODE="LIFU")
+    hdus = [primary] + [fits.ImageHDU(np.zeros(shape, np.float32), header) for _ in range(6)]
+    fits.HDUList(hdus).writeto(path)
+    return str(path)
+
+
+def test_the_arm_cubes_of_one_observation_may_differ_in_size(tmp_path):
+    red = _arm(tmp_path / "red.fit", "WEAVERED", (20, 16), (8.0, 10.0))
+    blue = _arm(tmp_path / "blue.fit", "WEAVEBLUE", (20, 18), (10.0, 10.0))       # two columns more on the left
+    assert cc.reference_cube([red, blue]) == blue
+    assert cc.reference_cube(red) == red
+    assert cc.grid_shift(blue, red) == (-2, 0)
+    ids = np.array([1 + 3 * 18 + 5, 1 + 3 * 18 + 1, 1 + 19 * 18 + 17])            # (x, y) = (5, 3), (1, 3), (17, 19)
+    assert cc.grid_ids(blue, red, ids).tolist() == [1 + 3 * 16 + 3, 0, 1 + 19 * 16 + 15]
+    shape, header = aps_ifu_collapse.cube_grid([red, blue])
+    assert shape == (20, 18) and header["CRPIX1"] == 10.0
+
+
+def test_a_part_of_a_pixel_between_the_arms_is_kept_and_another_scale_refused(tmp_path, capsys):
+    blue = _arm(tmp_path / "blue.fit", "WEAVEBLUE", (20, 16), (8.0, 10.0))
+    near = _arm(tmp_path / "near.fit", "WEAVERED", (20, 16), (8.4, 10.0))
+    assert cc.grid_shift(blue, near) == (0, 0) and "0.40 pixel" in capsys.readouterr().out
+    other = _arm(tmp_path / "other.fit", "WEAVERED", (20, 16), (8.0, 10.0))
+    with fits.open(other, mode="update") as hdus:
+        for hdu in hdus[1:]:
+            hdu.header["CD1_1"], hdu.header["CD2_2"] = -1.0 / 3600, 1.0 / 3600
+    with pytest.raises(ValueError, match="not on the same spatial grid"):
+        cc.grid_shift(blue, other)
+    with pytest.raises(ValueError, match="not on the same spatial grid"):
+        aps_ifu_collapse.cube_grid([blue, other])
+
+
+def test_a_plane_of_one_arm_is_moved_to_the_reference_grid_without_interpolation(tmp_path):
+    red = _arm(tmp_path / "red.fit", "WEAVERED", (20, 16), (8.0, 10.0))
+    blue = _arm(tmp_path / "blue.fit", "WEAVEBLUE", (20, 18), (10.0, 10.0))
+    plane = np.arange(20 * 16, dtype=float).reshape(20, 16) + 1
+    moved = cc.on_reference_grid(blue, red, plane)
+    assert moved.shape == (20, 18) and np.array_equal(moved[:, 2:], plane) and not moved[:, :2].any()
+    back = cc.on_reference_grid(red, blue, np.stack([moved, moved]))           # a stack of planes, the other way
+    assert back.shape == (2, 20, 16) and np.array_equal(back[1], plane)
+    assert cc.on_reference_grid(blue, blue, moved) is moved
+    common = cc.common_footprint(blue, [blue, red])
+    assert common.shape == (20, 18) and common[:, 2:].all() and not common[:, :2].any()
