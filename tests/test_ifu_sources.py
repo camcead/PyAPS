@@ -1,0 +1,199 @@
+"""Sources from local contrast in units of the measured noise (aps_ifu_sources, aps_ifu_linesearch): made-up fibres,
+no files."""
+import numpy as np
+import pytest
+from astropy.io import fits
+from scipy import sparse
+
+from PyAPS import aps_cube_corrections, aps_ifu_linesearch, aps_ifu_prepare, aps_ifu_sources as src
+from PyAPS.aps_ifu_noise import on_array
+
+SHAPE, PIX, DIAMETER = (100, 100), 0.5, 2.6
+NOISE = 1.0
+
+
+def field(light=None, seed=0, exposures=3):
+    """a round array of fibres in three dither steps, noise 1 per fibre; `light(x, y)` in units of that noise"""
+    pitch = 6.2
+    y, x = np.mgrid[0:16, 0:15]
+    x0, y0 = (x + 0.5 * (y % 2)).ravel() * pitch + 5.0, y.ravel() * pitch * np.sqrt(0.75) + 5.0
+    F = src.Field()
+    steps = [(0.0, 0.0), (pitch / 2, pitch * np.sqrt(3) / 6), (0.0, pitch / np.sqrt(3))]
+    F.x = np.concatenate([x0 + steps[e % 3][0] for e in range(exposures)])
+    F.y = np.concatenate([y0 + steps[e % 3][1] for e in range(exposures)])
+    F.e = np.repeat(np.arange(exposures), len(x0))
+    # neighbours on the slit are apart on the sky, as in the array
+    F.fid = np.tile(np.random.default_rng(99).permutation(len(x0)), exposures)
+    F.shape, F.pixscale, F.diameter, F.seeing = SHAPE, PIX, DIAMETER, 1.0
+    F.fwhm = float(np.hypot(DIAMETER, 1.0)) / PIX
+    F.use, F.star = np.ones(len(F.x), bool), np.zeros(len(F.x), bool)
+    F.W = sparse.csr_matrix(aps_cube_corrections.cps_weight_matrix(F.x + 1, F.y + 1, SHAPE[1], SHAPE[0],
+                                                                   0.5 * DIAMETER / PIX, "old")).astype("f4")
+    src.to_light_frame(F)
+    rng = np.random.default_rng(seed)
+    F.v = NOISE * rng.standard_normal(len(F.x)) + (0.0 if light is None else light(F.x, F.y))
+    F.sky = dict(x=np.repeat([-60.0, 160.0, 50.0], 8) + np.tile(np.arange(8), 3), y=np.repeat([50.0, 50.0, 190.0], 8),
+                 v=NOISE * rng.standard_normal(24))
+    F.sky_rows, F.arms, F.sky_arms = np.ones(24, bool), [], []
+    return F
+
+
+def star(F, x, y, height):
+    """light of a point source of that height (in its best fibre) in the fibres of F"""
+    p = src.fibre_response(F, src.point_source(F), F.x - x, F.y - y)
+    return height * p / p.max()
+
+
+def galaxy(x, y):
+    return 400.0 * np.exp(-np.hypot(x - 50, (y - 50) / 0.7) / 14.0)
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(src, "NNULL", 100)
+    monkeypatch.setattr(src, "NNULL_FIRST", 40)
+
+
+def near(objects, x, y, reach=3.5):
+    return [q for q in objects if np.hypot(q["x"] - x, q["y"] - y) <= reach]
+
+
+def test_noise_alone_gives_no_patch():
+    found = [len(src.detect(field(seed=s))[0]) + len(src.detect(field(seed=s))[1]) for s in range(3)]
+    assert sum(found) <= 1
+
+
+def test_the_noise_is_the_one_put_in():
+    noise = src.Noise(field(seed=5))
+    assert 0.85 < noise.floor < 1.15
+
+
+def test_a_knot_on_a_bright_galaxy_is_found_and_the_galaxy_is_one_object():
+    F = field(galaxy, seed=1)
+    F.v = F.v + star(F, 72.0, 50.0, 45.0)               # there the galaxy is brighter than the knot
+    white = src.detect(F)
+    assert near(white[0], 72, 50) and len(white[1]) == 1
+    found = src.with_beam(F, src.assemble(F, white, ([], [])), np.isfinite(src.on_pixels(F, F.v)))
+    hosts = [q for q in found if q["kind"] == "host"]
+    knot = near([q for q in found if q["kind"] == "source"], 72, 50)[0]
+    assert len(hosts) == 1 and knot["parent"] == 0
+    assert (hosts[0]["mask"] & knot["mask"]).sum() == knot["mask"].sum()        # the parent encloses it
+
+
+def test_a_smooth_galaxy_is_not_split():
+    hot, cold = src.detect(field(galaxy, seed=2))
+    assert len(cold) == 1 and len(hot) <= 1
+
+
+def test_light_of_one_exposure_alone_is_no_source():
+    F = field(seed=3)
+    F.v[np.flatnonzero(F.e == 1)[np.argmin(np.hypot(F.x - 50, F.y - 50)[F.e == 1])]] += 60.0
+    assert not near(src.detect(F)[0], 50, 50, 6)
+
+
+def test_the_slit_residual_goes_and_a_source_stays():
+    F = field(seed=4)
+    F.v = F.v + star(F, 50.0, 50.0, 30.0)
+    plain = src.slit_pattern(F)
+    assert np.abs(plain).max() == 0.0
+    F.v = F.v + 6.0 * (F.fid < 14)
+    pattern = src.slit_pattern(F)
+    assert np.median(pattern[F.fid < 14]) == pytest.approx(6.0, abs=1.2)
+    assert np.abs(pattern[F.fid > 40]).max() == 0.0
+
+
+def test_a_split_needs_a_significant_dip():
+    x = np.arange(60)
+    R = np.tile(20 * np.exp(-0.5 * ((x - 20) / 5) ** 2) + 18 * np.exp(-0.5 * ((x - 34) / 5) ** 2), (20, 1))
+    seg = np.where(x < 27, 1, 2) * np.ones((20, 1), int)
+    one = np.ones_like(R)
+    dip = 18 - R[0, 24:30].min()
+    assert len(np.unique(src.merge_insignificant(R, seg, dip - 1, one, 0.0))) == 2
+    assert len(np.unique(src.merge_insignificant(R, seg, dip + 1, one, 0.0))) == 1
+
+
+def spectra(F, seed=7):
+    rng = np.random.default_rng(seed)
+    wave = np.arange(5000.0, 5900.0, 0.5)
+    flux = rng.standard_normal((len(F.x), len(wave))).astype("f4")
+    sky = rng.standard_normal((24, len(wave))).astype("f4")
+    F.arms, F.sky_arms = [(wave, flux, np.ones(flux.shape, bool))], [(wave, sky, np.ones(sky.shape, bool))]
+    return wave, flux
+
+
+def test_a_source_of_one_line_is_found_without_a_line_list():
+    F = field(seed=6)
+    wave, flux = spectra(F)
+    flux += (star(F, 40.0, 60.0, 9.0)[:, None] * np.exp(-0.5 * ((wave - 5321.0) / 0.7) ** 2)).astype("f4")
+    info = {}
+    hot, _cold = aps_ifu_linesearch.detect_lines(F, info)
+    assert near(hot, 40, 60) and len(hot) == 1
+    assert [round(line["wave"]) for line in info["lines"]] == [5321]
+
+
+def test_noise_spectra_have_no_line():
+    F = field(seed=8)
+    spectra(F, seed=9)
+    assert aps_ifu_linesearch.detect_lines(F, {}) == ([], [])
+
+
+def segment(monkeypatch, F, **options):
+    monkeypatch.setattr(src, "load_field", lambda *a, **k: F)
+    monkeypatch.setattr(src.fits, "getheader", lambda *a, **k: fits.Header())
+    monkeypatch.setattr(src.aps_cube_corrections, "ifu_mode", lambda header: "LIFU")
+    return src.segment(["cube"], **options)
+
+
+def test_a_failed_line_image_is_recorded_and_the_white_patches_stay(monkeypatch, capsys):
+    F = field(galaxy, seed=1)
+    F.v = F.v + star(F, 72.0, 50.0, 45.0)
+
+    def broken(*a, **k):
+        raise ValueError("no spectra")
+
+    monkeypatch.setattr(aps_ifu_linesearch, "detect_lines", broken)
+    objects, segmap, areas, info = segment(monkeypatch, F)
+    assert info["lines"]["error"] == "ValueError: no spectra" and "NO LINE IMAGE" in capsys.readouterr().out
+    assert len(objects) == len(areas) >= 2 and [a["rule"] for a in areas[:2]] == ["parent", "child"]
+    assert areas[1]["parent"] == 0 and set(np.unique(segmap)) == set(range(len(areas) + 1))
+    alone = segment(monkeypatch, F, children=False)
+    assert [a["rule"] for a in alone[2]] == ["parent"]
+
+
+def test_no_patch_without_an_observed_spaxel():
+    F = field(seed=1)
+    disc = np.hypot(*(np.indices(SHAPE) - 50.0)) < 6
+    observed = np.indices(SHAPE)[1] > 60
+    found = [dict(x=50, y=50, sn=9.0, mask=disc.copy(), kind="host", light="white", parent=-1),
+             dict(x=58, y=50, sn=9.0, mask=np.roll(disc, 8, 1), kind="source", light="white", parent=0),
+             dict(x=80, y=50, sn=9.0, mask=np.roll(disc, 30, 1), kind="source", light="white", parent=0)]
+    observed[:, :64] = False
+    kept = src.with_beam(F, found, observed)
+    assert [q["x"] for q in kept] == [50, 80] or [q["x"] for q in kept] == [80]
+    assert all((q["mask"] & observed).any() for q in kept)
+
+
+def test_a_row_without_data_leaves_the_patch_table():
+    from astropy.table import Table
+    from astropy.wcs import WCS
+
+    h = fits.Header()
+    h.update(CTYPE1="RA---TAN", CTYPE2="DEC--TAN", CRVAL1=150.0, CRVAL2=30.0, CRPIX1=50.5, CRPIX2=50.5,
+             CD1_1=-PIX / 3600, CD2_2=PIX / 3600, CUNIT1="deg", CUNIT2="deg", RADESYS="ICRS")
+    s = object.__new__(aps_ifu_prepare.ifu_seg2d)
+    s.extc_wcs, s.white_fill, s.area_regions = WCS(h), 1.0, []
+    s.observed = np.indices(SHAPE)[1] > 60
+    ra, dec = s.extc_wcs.pixel_to_world_values([80.0, 20.0], [50.0, 50.0])
+    table = Table(dict(id=[1, 2], RA_icrs=ra, DEC_icrs=dec, A_world=[5 / 3600] * 2, B_world=[5 / 3600] * 2,
+                       angle=[0.0, 0.0], type=["T", "T"]))
+    assert list(s._drop_empty(table)["id"]) == [1]
+
+
+def test_sky_fibres_inside_the_array_belong_to_it():
+    y, x = np.mgrid[0:10, 0:10] * 3.1 / 3600
+    ra = np.r_[150 + x.ravel() / np.cos(np.radians(30)), 150.05 + np.arange(6) * 3.1 / 3600]
+    dec = np.r_[30 + y.ravel(), np.full(6, 30.05)]
+    use = np.array(["T"] * 60 + ["S"] * 46)
+    assert on_array(ra, dec, use).tolist() == [True] * 100 + [False] * 6
+    bundles = np.r_[np.zeros(7), np.ones(7), 2 * np.ones(7)]        # mIFU: no group holds most fibres
+    assert on_array(150 + bundles, 30 + np.tile(np.arange(7), 3) / 3600.0, np.array(["T"] * 14 + ["S"] * 7)).sum() == 14

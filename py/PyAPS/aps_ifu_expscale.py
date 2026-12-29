@@ -125,8 +125,9 @@ def _arm_fibres(single, header, apsob_flags):
     arms, _ids, (ra, dec, use) = aps_ifu_collapse.load_arms([single], fibres=True, pair="FIBRE", **apsob_flags)
     light = aps_ifu_collapse.collapse_spectra(arms)
     ok = np.isfinite(light.image) & (light.error > 0) & np.isfinite(ra) & np.isfinite(dec)
-    sky = light.image[ok & (use == "S")]
-    ok &= use != "S"
+    array = aps_ifu_noise.on_array(ra, dec, use)       # S also marks fibres inside the array
+    sky = light.image[ok & (use == "S") & ~array]
+    ok &= array
     x, y = astropy_wcs.WCS(header).celestial.all_world2pix(ra[ok], dec[ok], 1)
     return x, y, light.image[ok] - (np.median(sky) if sky.size >= 5 else 0.0), light.error[ok]
 

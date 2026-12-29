@@ -6,6 +6,19 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: `seg2d_region = contrast`, off by default, 2026-12-29; doc/aps_ifu_contrast.md)
+
+- SEP on local-contrast images at four scales, in units of the noise measured between the exposures and sent through
+  the same filter; a second pass for extended light above the dedicated sky fibres.
+- Emission lines found in every wavelength slice, without a line list or a redshift, are always part of it.
+- One patch for a whole object, its knots as children (`seg2d_line_children`); a residual along the slit is removed.
+
+### Fixed (IFU, 2026-12-29)
+
+- A seg2d patch without a single observed spaxel is dropped from the patch table.
+- Fibres that L1 used as sky (TARGUSE = S) but that lie inside the array count as fibres of the array in the exposure
+  scaling and in the noise images; they were left out.
+
 ### Fixed (IFU: a failed Gaia query no longer stops seg2d, 2026-12-29)
 
 - Its multi-line message is written to the header on one line.

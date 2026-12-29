@@ -1731,6 +1731,12 @@ small ones: inside a large object each is a child, which takes no pixel from it.
 exposure differences the noise is measured on. The settings (`aps_ifu_coldhot.PARAMS`) are placeholders: they are not
 tuned and nothing is measured with them.
 
+### Local contrast and emission lines (`seg2d_region = contrast`, off by default)
+
+Compact sources, extended light and emission lines in units of the noise measured between the exposures; one patch for
+a whole object, its knots as children: [aps_ifu_contrast.md](aps_ifu_contrast.md). `seg2d_lines` and `seg2d_touching`
+have no effect with it: the lines are always part of it, and splits are judged by their own dip.
+
 ## Touching detections and the light of stars
 
 | Setting | Default | What it does |

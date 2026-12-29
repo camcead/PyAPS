@@ -1,0 +1,66 @@
+# Sources of a LIFU field: local contrast and emission lines (`seg2d_region = contrast`)
+
+`aps_ifu_sources.py` and `aps_ifu_linesearch.py`, used by `ifu_seg2d` with `--seg2d_region contrast` (off by default).
+Detection only: no spectrum, no measured flux and no redshift is touched or used. SEP finds the pixels.
+
+## Why one SEP pass misses what the eye sees
+
+The eye compares a spot with what is right beside it. One SEP pass over the white image compares it with one sky level
+and one noise value for the field. When a galaxy fills the field, that "noise" is the light of the galaxy, and a knot
+must be brighter than the galaxy itself to count. Smoothing without a new noise value makes it worse: the filter lowers
+the peaks, the threshold stays. The noise of the pipeline errors does not help either: in white light the scatter between
+exposures is several times the formal error, because calibration, sky residuals and sampling dominate.
+
+## Steps
+
+1. **Fibres.** All fibres of the array of every single exposure (also those with TARGUSE = S inside the array), at their
+   fibre positions, exposures brought to one level (`aps_ifu_expscale`), white light with the weights of the collapse.
+2. **Slit residual.** What fibres side by side on the slit show and their neighbours on the sky do not, is taken off.
+3. **Stars.** The discs of the masked moving stars (`seg2d_star_mask`) are filled from the light round them.
+4. **Noise.** Each fibre minus the overlap-weighted fibres of the OTHER exposures. Its size follows
+   `s0^2 + (c light)^2 + (h gradient)^2`, fitted per field, times a factor for fibres of a noisy part of the slit. A fibre
+   that one exposure alone lifts is dropped. 200 noise fields with random signs and the measured tails go through the
+   weights of the cube and through every filter below. The step from fibre to fibre that the hexagonal pattern leaves
+   on a slope of the light is taken off with a smooth model of the field.
+5. **Compact sources.** SEP runs on the difference of two smoothings, at four scales (half, one, two and four beams), in
+   units of its own noise, without a background and without a kernel. A split is kept only when its dip is significant. A
+   source must stand without any one exposure, and at the two wide scales
+   higher than the deepest dip of the empty sky: residual that is dark somewhere is bright somewhere else.
+6. **Extended light.** Compact sources filled, smoothed over two beams, compared with the level of the dedicated sky
+   fibres and its error; one region is one object, never split.
+7. **Emission lines.** The continuum of each fibre is taken off, and every wavelength slice is searched for a compact
+   source with its own noise (from the exposures and from the dedicated sky fibres), so no list of sky lines, no line
+   list and no redshift is needed. Two heights are measured per field. `chance`: what Gaussian noise reaches `FALSE` times
+   over all places and channels. `alone`: what is reached when the exposures are shifted against each other in wavelength
+   (a real line then stands in one exposure only), or when the sign of the spectra is turned. A peak above `alone` counts;
+   one between the two needs a second, independent one (same wavelength elsewhere, or another line at the same place).
+   Every peak must stand in more than one exposure. Then steps 5 and 6 run on the weighted sum of the slices that hold a
+   source. The zero of the line light is the sky bundle with the least of it: a nebula that covers sky fibres does not
+   remove itself.
+8. **One list.** Overlapping extended light of the two images is one object. A source in its light is its child (PARENT
+   of the patch map); the object encloses it. A catalogued moving star that is not cut out is never a child.
+   `--seg2d_line_children False`: no rows for children. No region is smaller than one beam. The row of the patch table is
+   the smallest ellipse round the region; the region itself is in the patch map.
+
+If the line image cannot be made, this is printed, `contrast.lines.error` in `<head>_seg2d_summary.json` says why, and
+the patches of the white light stay. If the whole step fails, the usual ellipses are used, with a warning. A field with
+holes (more than 10 %) and a single exposure keep their own rules (one pass, nothing split). A patch without an observed
+spaxel is dropped, in every mode. Extended light round a moving star that is masked, or at the edge beside a star whose
+wing enters the field, is the halo of that star and no patch (`star_halos` in the summary). `<head>_seg2d_images.fits` holds the two images that were searched.
+
+## The numbers
+
+| Number | Value | Where it comes from |
+|---|---|---|
+| beam | sqrt(fibre^2 + seeing^2) | fibre 2.6 arcsec, seeing of the header |
+| scales | 1/2, 1, 2, 4 beams | steps of two (undecimated wavelets); nothing is sharper than half a beam |
+| `FALSE` | 0.05 per field and scale | chosen: the false patches one accepts; the thresholds follow from the noise fields |
+| `LEVEL` | 2 sigma | chosen: outline of a region, and what is left of a source without one exposure |
+| peak threshold | about 4 to 5 sigma | measured per field and scale: exceeded by `FALSE` noise peaks |
+| noise `s0`, `c`, `h`, fibre factor | per field | exposures against each other |
+| smallest area | one fibre (21 pixels) | instrument |
+| ripple of one source | about 1 to 15 % of its peak | computed from the dither pattern of the field |
+| slit window | 17 places, 20 places apart | a few times the profile of a fibre bundle on the slit |
+| continuum | median of 120 A | wide against a line, narrow against the sensitivity |
+| line filters | 3 and 9 channels | instrument profile and three times it |
+| shift of the exposures | 65 A | wider than any line filter and not a distance of strong sky lines |

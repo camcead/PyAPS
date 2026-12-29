@@ -43,11 +43,39 @@ def exposure_groups(stack_files) -> list[list[str]]:
     return groups + [[single] for single in alone]
 
 
+def on_array(ra, dec, targuse, reach=5.2):
+    """fibres of the LIFU array, by position: the group of fibres linked by less than `reach` arcsec (two fibre
+    diameters) that holds more than half of all. TARGUSE = S also marks fibres INSIDE the array that L1 took for its
+    sky; they are in the cube like any other. Without such a group (mIFU): the fibres not marked S."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    ra, dec = np.asarray(ra, float), np.asarray(dec, float)
+    targuse = np.char.strip(np.char.upper(np.asarray(targuse).astype(str)))
+    ok = np.flatnonzero(np.isfinite(ra) & np.isfinite(dec))
+    plain = targuse != "S"
+    if len(ok) < 2:
+        return plain
+    d_ra = (ra[ok] - ra[ok][0] + 180.0) % 360.0 - 180.0
+    places = np.column_stack([d_ra * np.cos(np.radians(np.median(dec[ok]))), dec[ok]]) * 3600.0
+    pairs = cKDTree(places).query_pairs(reach, output_type="ndarray")
+    link = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(ok),) * 2)
+    _n, group = connected_components(link, directed=False)
+    size = np.bincount(group)
+    if size.max() <= 0.5 * len(ok):
+        return plain
+    out = np.zeros(len(ra), bool)
+    out[ok[group == size.argmax()]] = True
+    return out
+
+
 def exposure_fibres(files, pair="TARG", **apsob_flags) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(ra, dec, value) of the object fibres of one exposure; value is the fibre's white-light flux."""
     arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, pair=pair, **apsob_flags)
     white = aps_ifu_collapse.collapse_spectra(arms)
-    use = np.isfinite(white.image) & np.isfinite(ra) & np.isfinite(dec) & (targuse != "S")
+    use = np.isfinite(white.image) & np.isfinite(ra) & np.isfinite(dec)
+    use &= on_array(ra, dec, targuse)        # S also marks fibres inside the array
     return ra[use], dec[use], white.image[use]
 
 
