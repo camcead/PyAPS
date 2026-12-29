@@ -73,7 +73,7 @@ def build_regions(infile, rows, areas=()):
             area = areas[found]
             region.update(spaxels=np.asarray(area["spaxels"], dtype=np.int32), area=True, rule=area["rule"],
                           truncated=bool(area["truncated"]), parent=int(area.get("parent_id", 0)),
-                          blend=bool(area.get("blend", False)))
+                          blend=bool(area.get("blend", False)), analysis=bool(area.get("analysis", False)))
         regions.append(region)
 
     owner = np.zeros(shape if shape is not None else (0, 0), dtype=np.int32)
@@ -91,11 +91,13 @@ def build_regions(infile, rows, areas=()):
     return regions, owner, wcs2d
 
 
-def write_map(path, regions, owner, wcs2d=None):
+def write_map(path, regions, owner, wcs2d=None, header=None, leftout=None):
     """Write the map file. A source's first region is the one of its own ellipse, so OWNER follows the table."""
     primary = fits.PrimaryHDU()
     primary.header["NX"] = (owner.shape[1], "spaxels along x of the cube")
     primary.header["NY"] = (owner.shape[0], "spaxels along y of the cube")
+    for name, value in (header or {}).items():
+        primary.header[name] = value
     image = fits.ImageHDU(owner, header=wcs2d.to_header() if wcs2d is not None else None, name="OWNER")
     spaxels = np.empty(len(regions), dtype=object)
     for index, region in enumerate(regions):
@@ -116,9 +118,15 @@ def write_map(path, regions, owner, wcs2d=None):
                fits.Column(name="PARENT", format="K",
                            array=np.array([r.get("parent", 0) for r in regions], dtype=np.int64)),
                fits.Column(name="BLEND", format="L", array=np.array([r.get("blend", False) for r in regions], bool)),
+               fits.Column(name="ANALYSIS", format="L",
+                           array=np.array([r.get("analysis", False) for r in regions], bool)),
                fits.Column(name="SPAXELS", format="PJ()", array=spaxels)]
     table = fits.BinTableHDU.from_columns(columns, name="REGIONS")
-    fits.HDUList([primary, image, table]).writeto(str(path), overwrite=True, checksum=True)
+    hdus = [primary, image, table]
+    if leftout is not None:
+        hdus.append(fits.ImageHDU(np.asarray(leftout, np.int16),
+                                  header=wcs2d.to_header() if wcs2d is not None else None, name="LEFTOUT"))
+    fits.HDUList(hdus).writeto(str(path), overwrite=True, checksum=True)
 
 
 def _mark(table_path, name):
@@ -156,7 +164,7 @@ def stage_rows(patch_file, areas=()):
     return out
 
 
-def write_for_tables(infile, outpath, headname, patch_file, other_tables=(), areas=()):
+def write_for_tables(infile, outpath, headname, patch_file, other_tables=(), areas=(), header=None, leftout=None):
     """Write ``<headname>_patchmap.fits`` for the rows of `patch_file` and name it in the card of `patch_file` and
     of `other_tables`. FITS tables only. Returns the path of the map, or None."""
     tables = [Path(p) for p in (patch_file, *other_tables)]
@@ -166,7 +174,7 @@ def write_for_tables(infile, outpath, headname, patch_file, other_tables=(), are
         return None
     path = Path(outpath) / (headname + SUFFIX)
     regions, owner, wcs2d = build_regions(infile, stage_rows(patch_file, areas), areas)
-    write_map(path, regions, owner, wcs2d)
+    write_map(path, regions, owner, wcs2d, header, leftout)
     for table in tables:
         _mark(table, path.name)
     print("INFO: patch map written: %s (%d regions)" % (path, len(regions)))
@@ -186,6 +194,7 @@ class PatchRegions:
 
     def __init__(self, patch_file=None):
         self.apertures, self.spaxels, self.area, self.path = [], [], [], None
+        self.analysis, self.keep_stars = [], False       # analysis: the row's spaxels are its analysis area
         path = Path(str(patch_file)) if patch_file is not None else None
         if path is None or path.suffix not in (".fit", ".fits") or not path.is_file():
             return
@@ -198,10 +207,12 @@ class PatchRegions:
                   % (self.path.name, path.name))
             return
         table = Table.read(str(self.path), hdu="REGIONS")
+        self.keep_stars = bool(fits.getheader(str(self.path), 0).get("KEEPSTAR", False))
         for row in table:
             self.apertures.append([float(row[c]) for c in ("RA", "DEC", "A", "B", "ANGLE")])
             self.spaxels.append(np.asarray(row["SPAXELS"], dtype=np.int64))
             self.area.append(bool(row["AREA"]) if "AREA" in table.colnames else False)
+            self.analysis.append(bool(row["ANALYSIS"]) if "ANALYSIS" in table.colnames else False)
 
     def aps_ids(self, aperture):
         """APS_IDs of the spaxels of `aperture`, or None when the map does not hold this aperture"""
@@ -214,6 +225,8 @@ class PatchRegions:
         of a detected area takes its own ellipse without the stage's size factor; else the region of `aperture`"""
         own = aperture_of(row)
         index = _find(self.apertures, own)
+        if index is not None and self.analysis[index]:      # an analysis area of its own, not the ellipse
+            return (self.spaxels[index] + 1).astype(np.int32), own, True
         if index is not None and self.area[index]:
             return None, own, True
         return self.aps_ids(aperture), aperture, False

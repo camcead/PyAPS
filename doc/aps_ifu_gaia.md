@@ -32,6 +32,35 @@ ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
   masked, the other settings apply as before and the sidecar says `GAIACAT = failed`, `STARMASK = off`.
 * Not for mIFU bundles (one patch each) and not with `seg2d_mode = layered`.
 
+Only Gaia entries on the observed field (the footprint of the data, not the rectangle of the image) enter: the others
+are no source, get no patch and no mask row, are not listed in the sidecar and are not counted. The one case kept is a
+star brighter than G 16.5 just outside whose disc reaches into the field: the spaxels under it are filled for the
+detection and left out of the spectra by its mask row (`place = wing`); it is not counted as a source. The same holds
+for `seg2d_gaia_mode = catalog`.
+
+### A galaxy over half of the field (`seg2d_whole_field`, on by default, LIFU)
+
+When the ellipse of a patch covers more than `seg2d_whole_field_share` (0.5) of the observed field, ExGal and Gal
+(binning included) take the whole field for that patch instead of the ellipse. The row, its ellipse and its class and
+redshift spectrum do not change. The spaxels are in the patch map (`ANALYSIS` rows).
+
+* Left out by default: the spaxels of every moving Gaia star on the field, wherever it is.
+  `seg2d_keep_star_pixels = True` keeps star pixels in ExGal and Gal, for every patch; sizing and the class spectrum
+  still leave excluded stars out.
+* Other sources outside the ellipse keep their own patches and their pixels are part of the whole-field analysis;
+  `seg2d_whole_field_sources = False` leaves them out. No redshift is compared.
+* Not for mIFU bundles, and only with the APS white image (the grid of the cube).
+
+### What is recorded
+
+* `<head>_patchmap.fits` (written whenever the star mask is on or a patch takes the whole field): header `KEEPSTAR`,
+  `WHOLEFLD`, `WFSHARE`, `WFSRC`, `WFID` (patch id, 0 none); `REGIONS` column `ANALYSIS`; image `LEFTOUT` on the cube
+  grid, bits 1 excluded star, 2 other moving star, 4 other source (left out of the whole field), 8 wing of a star
+  outside, 16 never observed.
+* `<head>_seg2d_summary.json`: `star_mask`, `whole_field`, `holes_share`, `footprint_spaxels`.
+* `<head>_gaia_sources.fits`: columns `excluded`, `light_seen`, `place`, `moving`; HDU `NOTMOVING` lists the other Gaia
+  sources on the field.
+
 With the switch on, `seg2d_search_gaia` and `seg2d_mask_stars` are not used, and `seg2d_star_patches` is not either.
 `--seg2d_star_mask False` gives the behaviour described below.
 

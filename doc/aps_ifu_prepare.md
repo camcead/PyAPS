@@ -1722,3 +1722,11 @@ gap is properly masked.
 
 *For further information, bug reports, or feature requests open an
 issue on the PyAPS repository.*
+
+### Cold and hot (`seg2d_region = coldhot`, experimental, off by default)
+
+`aps_ifu_coldhot.py`. A cold pass (the image smoothed over 3 beams, no deblending) fixes the large objects; two that
+touch are split only where the smoothed light dips between them. A hot pass (the compact pass of `segment`) finds the
+small ones: inside a large object each is a child, which takes no pixel from it. Masked stars are taken off the
+exposure differences the noise is measured on. The settings (`aps_ifu_coldhot.PARAMS`) are placeholders: they are not
+tuned and nothing is measured with them.

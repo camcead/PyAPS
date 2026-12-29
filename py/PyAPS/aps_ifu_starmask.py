@@ -18,6 +18,9 @@ from PyAPS import aps_ifu_gaia
 CENTROID_AGREE = aps_ifu_gaia.PEAK_AGREE    # arcsec: a star's own light peak is taken this close to its position
 GROWN = 1.5                                 # a source overlaps a star when it has more light outside GROWN radii
 FILL_RING = 4.0                             # pixels (at least) of the ring a disc is filled from
+WING_GMAG = 16.5                            # brighter than this, a star outside the field still has its wing masked
+# bits of the LEFTOUT image of the patch map
+EXCLUDED_STAR, OTHER_STAR, OTHER_SOURCE, WING, NO_DATA = 1, 2, 4, 8, 16
 
 
 def beam_arcsec(infile):
@@ -30,6 +33,26 @@ def beam_arcsec(infile):
 def radii_arcsec(stars, fwhm):
     """mask radius of every star, arcsec"""
     return np.atleast_1d(catalog.mask_radius(stars["g"], fwhm)).astype(float) if len(stars["ra"]) else np.array([])
+
+
+def on_footprint(stars, wcs, footprint, radii_pix):
+    """'field' for a star on the observed footprint, 'wing' for a bright one outside it whose disc reaches into it,
+    '' for the rest, which do not enter at all"""
+    n = len(stars["ra"])
+    place = np.full(n, "", dtype="U5")
+    if not n:
+        return place
+    x, y = [np.atleast_1d(v).astype(float) for v in wcs.world_to_pixel_values(stars["ra"], stars["dec"])]
+    height, width = footprint.shape
+    yy, xx = np.nonzero(footprint)
+    for i in range(n):
+        col, row = int(round(x[i])), int(round(y[i]))
+        if 0 <= row < height and 0 <= col < width and footprint[row, col]:
+            place[i] = "field"
+        elif np.nan_to_num(stars["g"][i], nan=99.0) < WING_GMAG and len(xx) \
+                and np.hypot(xx - x[i], yy - y[i]).min() <= radii_pix[i]:
+            place[i] = "wing"
+    return place
 
 
 def place(stars, image, wcs):
@@ -91,6 +114,18 @@ def fill(image, hole):
         ty, tx = np.nonzero(local & data)
         patch = out[box]
         patch[ty, tx] = coefficients[0] + coefficients[1] * tx + coefficients[2] * ty
+    return out
+
+
+def blank(images, holes, more):
+    """`images` without data in the discs of `holes` [(x, y, radius)] widened by `more` pixels"""
+    out = []
+    for image in images:
+        yy, xx = np.indices(image.shape)
+        covered = np.zeros(image.shape, bool)
+        for x, y, radius in holes:
+            covered |= np.hypot(xx - x, yy - y) <= radius + more
+        out.append(np.where(covered, np.nan, image))
     return out
 
 

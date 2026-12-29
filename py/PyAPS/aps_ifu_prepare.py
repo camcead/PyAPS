@@ -78,6 +78,7 @@ from PyAPS import aps_ifu_layered, aps_ifu_membership, aps_ifu_segment
 from PyAPS import aps_ifu_gaia
 from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_starmask
+from PyAPS import aps_ifu_coldhot
 from PyAPS import aps_ifu_seg3d
 
 # for photutils <=1.5
@@ -622,10 +623,14 @@ class ifu_seg2d ():
     holey = False   # also for an object built without __init__
     star_mask = False
     star_holes = ()     # (x, y, radius) in white-image pixels of the discs filled before sizing
+    star_discs = ()     # (x, y, radius, bit of aps_ifu_starmask) of every star on the field
+    keep_star_pixels = whole_field = False
+    whole_field_share, whole_field_sources, holes, map_extra = 0.5, True, 0.0, None
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
-                 margin=False, star_patches=False, children=False, holes=0.0, star_mask=False):
+                 margin=False, star_patches=False, children=False, holes=0.0, star_mask=False,
+                 keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -659,8 +664,8 @@ class ifu_seg2d ():
         self.margin = bool(margin)
         self.children = bool(children)     # with region = parents: a patch for each secure source inside a parent
         self.region = str(region or 'ellipse').strip().lower()
-        if self.region not in ('ellipse', 'segment', 'parents'):
-            raise ValueError("seg2d_region must be 'ellipse', 'segment' or 'parents', not %r" % region)
+        if self.region not in ('ellipse', 'segment', 'parents', 'coldhot'):
+            raise ValueError("seg2d_region must be 'ellipse', 'segment', 'parents' or 'coldhot', not %r" % region)
         if self.region != 'ellipse':
             assert str(white_src).upper().replace(" ", "") == 'APS' and white_images is None and self.mode == 'sep', \
                 "seg2d_region = %s needs seg2d_white_src = APS and seg2d_mode = sep" % self.region
@@ -775,6 +780,9 @@ class ifu_seg2d ():
 
         # a sidecar of an earlier run would describe a run other than this one
         Path(self.outpath).joinpath(self.headname + '_gaia_sources.fits').unlink(missing_ok=True)
+        self.keep_star_pixels, self.holes = bool(keep_star_pixels), float(holes)
+        self.whole_field, self.whole_field_sources = bool(whole_field), bool(whole_field_sources)
+        self.whole_field_share = float(whole_field_share)
         self.star_mask = bool(star_mask)
         if self.star_mask and self.mode != 'sep':
             print("WARNING: seg2d_star_mask is not used with seg2d_mode = %s: no star is masked before sizing" % self.mode)
@@ -1066,6 +1074,7 @@ class ifu_seg2d ():
         # the sky and 226 noise patches came out). Calibration (estimate_seg2d_params) and this extraction
         # use the same helper, so the calibrated threshold is applied to the image it was calibrated on.
         blank_mask = np.isnan(extc_data)
+        self.observed = ~blank_mask       # pixels that hold data
         extc_mask_bool = np.isnan(extc_mask) | (np.nan_to_num(extc_mask) > 0)
         extc_clean, _blank = aps_ifu_seg3d.prepare_white(extc_data)
         extc_bkg, extc_rms, sky_info = aps_ifu_seg3d.robust_background(extc_clean, extc_mask_bool, bw=64, bh=64)
@@ -1090,6 +1099,8 @@ class ifu_seg2d ():
             segmented = self._segment_extract(extc_data, extc_mask_bool & ~blank_mask, extc_wcs)
         elif self.region == 'parents':
             segmented = self._parents_extract(extc_data)
+        elif self.region == 'coldhot':
+            segmented = self._segment_extract(extc_data, extc_mask_bool & ~blank_mask, extc_wcs, coldhot=True)
         if segmented is None:
             objects, segmap = sep.extract(extc_data_ext, ext_thresh ,minarea = minarea, deblend_nthresh= deblend_nthresh , err=extc_rms, mask=extc_mask_bool, segmentation_map=True,
                                           deblend_cont=1.0 if self.holey else 0.005)
@@ -1119,7 +1130,8 @@ class ifu_seg2d ():
 
         n_detected = len(objects)
         n_cap_dropped = 0
-        if segmented is not None and self.region == 'parents' and self.max_targets and n_detected > self.max_targets:
+        if segmented is not None and self.region in ('parents', 'coldhot') and self.max_targets \
+                and n_detected > self.max_targets:
             print("WARNING: seg2d found %d patches, more than seg2d_max_targets=%d; all are kept (seg2d_region = "
                   "parents: dropping the faintest would miss them)" % (n_detected, int(self.max_targets)))
         elif self.max_targets and n_detected > int(self.max_targets):
@@ -1304,7 +1316,7 @@ class ifu_seg2d ():
 
 
 
-    def _segment_extract(self, extc_data, masked, wcs):
+    def _segment_extract(self, extc_data, masked, wcs, coldhot=False):
         """(objects, segmap) of aps_ifu_segment on the white image with the slit residual removed, and in
         ``self.segment_areas`` the area of each object; None when it cannot be done (the ellipses of the usual
         extraction are then used)."""
@@ -1336,15 +1348,27 @@ class ifu_seg2d ():
             noise = aps_ifu_segment.field_noise(self.infiles, image, header, outline, psf / pixscale, pixscale,
                                                 str(self.whiteimage).replace('_white.fits', '_white_maps.fits'),
                                                 **self.white_flags)
+            if self.star_holes:      # the residual of an excluded star in an exposure difference is not noise
+                noise.images = aps_ifu_starmask.blank(noise.images, self.star_holes, psf / pixscale)
             parts = aps_ifu_segment.arm_images(self.infiles, image.shape, corrections[1:], **self.white_flags)
-            objects, segmap, areas, info = aps_ifu_segment.segment_field(image, noise, psf / pixscale, pixscale,
-                                                                         sigma_sky, masked, parts)
+            if coldhot:
+                objects, segmap, areas, info = aps_ifu_coldhot.segment_field(image, noise, psf / pixscale, pixscale,
+                                                                             parts, seeing=psf)
+            else:
+                objects, segmap, areas, info = aps_ifu_segment.segment_field(image, noise, psf / pixscale, pixscale,
+                                                                             sigma_sky, masked, parts)
         except Exception as err:
             print("WARNING: seg2d_region = segment failed, the ellipses are used: %s: %s" % (type(err).__name__, err))
             traceback.print_exc()
             return None
         info['slit'] = slit
         self.segment_areas, self.segment_info = areas, info
+        if coldhot:
+            print("seg2d coldhot: %d large objects, %d other parents, %d children; thresholds %.2f (cold) %.2f (hot); "
+                  "PSF %.1f arcsec, margin %.1f arcsec" % (info['n_large'], info['n_parents'] - info['n_large'],
+                  info['n_children'], info['threshold_cold'], info['threshold_hot'], info['psf_arcsec'],
+                  info['margin_arcsec']))
+            return objects, segmap
         print("seg2d segment: %d large, %d compact (%d inside another patch), %d with a possible blend, %d reaching "
               "the edge; thresholds %.2f (large) %.2f (compact); sky error %.3g; PSF %.1f arcsec"
               % (info['n_large'], info['n_compact'], info['n_children'], info['n_blend'], info['n_truncated'],
@@ -1396,30 +1420,110 @@ class ifu_seg2d ():
         """The image the detection, the sizes and the figure are made from: the discs of the stars that overlap an
         extended source filled from the light round them (aps_ifu_starmask). Never the data of a spectrum."""
         rules = self.field_rules
-        stars = rules.stars
         image = np.where(np.isfinite(data) & (data != 0), data, np.nan).astype(float)
-        if not len(stars['ra']):
-            rules.exclude({}, np.array([], bool))
-            print("seg2d star mask: no star in the field")
-            return data
-        rules.place_stars(image)
-        x, y, seen = aps_ifu_starmask.place(stars, image, wcs)
+        footprint = aps_ifu_segment.field_outline(np.isfinite(image))
         fwhm = aps_ifu_starmask.beam_arcsec(aps_cube_corrections.reference_cube(self.infiles))
         scale = aps_ifu_gaia.pixel_scale(wcs)
+        if len(rules.stars['ra']):
+            rules.place_stars(image)
+            rules.restrict(footprint, aps_ifu_starmask.radii_arcsec(rules.stars, fwhm) / scale)
+        stars = rules.stars
+        if not len(stars['ra']):
+            rules.exclude({}, np.array([], bool))
+            print("seg2d star mask: no star on the field")
+            return data
+        x, y, seen = aps_ifu_starmask.place(stars, image, wcs)
         radii = aps_ifu_starmask.radii_arcsec(stars, fwhm)
         discs = aps_ifu_starmask.discs(x, y, radii / scale, image.shape)
         all_filled = aps_ifu_starmask.fill(image, aps_ifu_starmask.union(discs, range(len(discs)), image.shape))
         segmap, extended = self._extended_sources(all_filled, wcs, ext_thresh, minarea, fwhm / scale)
-        over = aps_ifu_starmask.overlapping(segmap, extended, discs, x, y, radii / scale)
+        wing = [i for i in range(len(x)) if rules.where[i] == "wing"]
+        over = [i for i in aps_ifu_starmask.overlapping(segmap, extended, discs, x, y, radii / scale) if i not in wing]
         ra, dec = wcs.pixel_to_world_values(x, y)
         stars['ra'], stars['dec'] = np.atleast_1d(ra).astype(float), np.atleast_1d(dec).astype(float)
-        rules.exclude({i: float(radii[i]) for i in over}, seen)
-        self.star_holes = [(float(x[i]), float(y[i]), float(radii[i] / scale)) for i in over]
-        inside = sum(bool(d.any()) for d in discs)
-        print("seg2d star mask: %d moving Gaia stars on the image, %d overlap an extended source (excluded from "
-              "everything), %d are targets like any source" % (inside, len(over), inside - len(over)))
-        sizing = aps_ifu_starmask.fill(image, aps_ifu_starmask.union(discs, over, image.shape))
+        holes = sorted(over + wing)
+        rules.exclude({i: float(radii[i]) for i in holes}, seen)
+        self.star_holes = [(float(x[i]), float(y[i]), float(radii[i] / scale)) for i in holes]
+        self.star_discs = [(float(x[i]), float(y[i]), float(radii[i] / scale),
+                            aps_ifu_starmask.WING if i in wing else aps_ifu_starmask.EXCLUDED_STAR if i in over
+                            else aps_ifu_starmask.OTHER_STAR) for i in range(len(x))]
+        inside = len(x) - len(wing)
+        print("seg2d star mask: %d moving Gaia stars on the field, %d overlap an extended source (excluded from "
+              "everything), %d are targets like any source; %d wing(s) of a bright star outside"
+              % (inside, len(over), inside - len(over), len(wing)))
+        sizing = aps_ifu_starmask.fill(image, aps_ifu_starmask.union(discs, holes, image.shape))
         return np.where(np.isnan(sizing), data, sizing)
+
+    def _whole_field(self, patch_table, wcs, footprint):
+        """What the patch map records beside the rows: the pixels left out, by reason, and for a patch whose ellipse
+        covers more than ``whole_field_share`` of the observed field its analysis area: the whole field, which ExGal
+        and Gal then take instead of the ellipse (the row and its classification are unchanged)."""
+        self.map_extra = None
+        if footprint is None or getattr(self, "white_fill", None) is None:    # not the APS image on the cube grid
+            return
+        cube = aps_cube_corrections.reference_cube(self.infiles)
+        if aps_cube_corrections.ifu_mode(fits.getheader(cube)) == "MIFU":
+            return
+        yy, xx = np.indices(footprint.shape)
+        left = np.zeros(footprint.shape, np.int16)
+        for x, y, radius, bit in self.star_discs:
+            left[(np.hypot(xx - x, yy - y) <= radius) & footprint] |= bit
+        left[aps_ifu_segment.field_outline(footprint) & ~footprint] |= aps_ifu_starmask.NO_DATA
+
+        def ellipse(row):
+            return aps_ifu_gaia.ellipse_pixels(wcs, footprint.shape, float(row['RA_icrs']), float(row['DEC_icrs']),
+                                               float(row['A_world']) * 3600.0, float(row['B_world']) * 3600.0,
+                                               float(row['angle'])) & footprint
+
+        chosen, share = None, 0.0
+        targets = [k for k in range(len(patch_table)) if str(patch_table['type'][k]).strip() == 'T']
+        for k in targets:
+            part = float(ellipse(patch_table[k]).sum()) / max(int(footprint.sum()), 1)
+            if part > share:
+                chosen, share = k, part
+        summary = dict(on=self.whole_field, share_setting=self.whole_field_share,
+                       keep_star_pixels=self.keep_star_pixels, sources_included=self.whole_field_sources,
+                       patch_id=0, patch_share=round(share, 3), n_spaxels=0)
+        if self.whole_field and chosen is not None and share > self.whole_field_share:
+            row = patch_table[chosen]
+            own = ellipse(row)
+            if not self.whole_field_sources:
+                for k in targets:
+                    if k != chosen:
+                        left[ellipse(patch_table[k]) & ~own] |= aps_ifu_starmask.OTHER_SOURCE
+            out = aps_ifu_starmask.OTHER_SOURCE
+            if not self.keep_star_pixels:
+                out |= aps_ifu_starmask.EXCLUDED_STAR | aps_ifu_starmask.OTHER_STAR | aps_ifu_starmask.WING
+            analysis = footprint & ((left & out) == 0)
+            aperture = aps_ifu_patchmap.aperture_of(row)
+            self.area_regions = [a for a in self.area_regions if a['aperture'] != aperture]
+            self.area_regions.append(dict(aperture=aperture, spaxels=np.flatnonzero(analysis), rule='field',
+                                          truncated=True, parent_id=0, blend=False, analysis=True, region=analysis))
+            summary.update(patch_id=int(row['id']), n_spaxels=int(analysis.sum()))
+            print("seg2d whole field: patch id=%d covers %.0f%% of the observed field (more than %.0f%%): ExGal and "
+                  "Gal take %d of its %d spaxels" % (row['id'], 100 * share, 100 * self.whole_field_share,
+                                                    analysis.sum(), footprint.sum()))
+        wing = sum(bit == aps_ifu_starmask.WING for *_d, bit in self.star_discs)
+        excluded = sum(bit == aps_ifu_starmask.EXCLUDED_STAR for *_d, bit in self.star_discs)
+        rules = self.field_rules
+        stars = dict(on=self.star_mask)
+        if rules is not None and rules.use_gaia:
+            others = rules.stars.get('others') or dict(ra=[])
+            stars.update(catalogue_ok='error' not in rules.stars['provenance'], n_stars=len(self.star_discs) - wing,
+                         n_excluded=excluded, n_free=len(self.star_discs) - wing - excluded, n_wing=wing,
+                         n_not_moving=len(others['ra']))
+        self.seg2d_summary.update(star_mask=stars, whole_field=summary, holes_share=round(self.holes, 3),
+                                  footprint_spaxels=int(footprint.sum()))
+        try:
+            import json as _json
+            with open(Path(self.outpath).joinpath(self.headname + '_seg2d_summary.json'), 'w') as _fh:
+                _json.dump(self.seg2d_summary, _fh, indent=1, sort_keys=True)
+        except Exception as _e:
+            print("WARNING: SEG2D summary not written: %s" % _e)
+        if self.star_mask or self.keep_star_pixels or summary['patch_id']:
+            self.map_extra = dict(leftout=left, header=dict(
+                KEEPSTAR=self.keep_star_pixels, WHOLEFLD=self.whole_field, WFSHARE=self.whole_field_share,
+                WFSRC=self.whole_field_sources, WFID=summary['patch_id']))
 
     def _area_rows(self, extc_table, pxsc):
         """Give each row the ellipse with the moments of its area, about its position; ``self.area_regions`` keeps
@@ -1659,11 +1763,12 @@ class ifu_seg2d ():
 
         # parents: the field rules see the apertures that are extracted
         areas = self.region != 'ellipse' and self.segment_areas and extc_table is not None
-        if areas and self.region == 'parents':
+        fibre_areas = areas and self.region in ('parents', 'coldhot')     # the row is the ellipse round its area
+        if fibre_areas:
             self._area_ellipses(patch_table)
 
         if self.field_rules is not None:
-            if areas and self.region == 'parents':
+            if fibre_areas:
                 # what is extended is known from the detection: a galaxy is, a child is not; else its light tells
                 self.field_rules.known_extended = [(a['aperture'], False if a['rule'] == 'child' else True)
                                                    for a in self.area_regions if a['rule'] == 'child' or a.get('smooth')]
@@ -1674,8 +1779,10 @@ class ifu_seg2d ():
         if areas:
             self._star_areas(patch_table)
 
-        if self.margin and self.region != 'parents' and extc_table is not None:
+        if self.margin and self.region not in ('parents', 'coldhot') and extc_table is not None:
             self._margin_ellipses(patch_table, extc_table)
+
+        self._whole_field(patch_table, self.extc_wcs, getattr(self, 'observed', None))
 
         ### Step 5 (method 1): Create empty columns for redshift/classification info
         # patch_table.add_column(np.nan, name='Z')
@@ -1823,12 +1930,12 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     return targets_fits
 
 
-def _patch_map(wanted, infiles, outpath, headname, patch_file, mod_patch_file, areas=()):
+def _patch_map(wanted, infiles, outpath, headname, patch_file, mod_patch_file, areas=(), extra=None):
     """Write the patch map of the tables just written (``--patch_map``), or remove that of an earlier run. A map that
     cannot be written is reported and removed: the stages then use the ellipses of the table."""
     if wanted:
         try:
-            aps_ifu_patchmap.write_for_tables(aps_cube_corrections.reference_cube(infiles), outpath, headname, mod_patch_file, [patch_file], areas)
+            aps_ifu_patchmap.write_for_tables(aps_cube_corrections.reference_cube(infiles), outpath, headname, mod_patch_file, [patch_file], areas, **(extra or {}))
             return
         except Exception as err:
             print("WARNING: patch map not written: %s: %s" % (type(err).__name__, err))
@@ -2120,6 +2227,10 @@ def ifu_worker_prepare(
     seg2d_mask_stars=True,
     seg2d_gaia_mode="off",
     seg2d_star_mask=True,
+    seg2d_keep_star_pixels=False,
+    seg2d_whole_field=True,
+    seg2d_whole_field_share=0.5,
+    seg2d_whole_field_sources=True,
     seg2d_field_target="current",
     seg2d_galaxy_table=None,
     seg2d_star_chi2_margin=9.0,
@@ -2429,7 +2540,7 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     # 3. 2D segmentation (preparation mode only)
     # ------------------------------------------------------------------
-    area_regions = []
+    area_regions, map_extra = [], None
     if seg2d_region != 'ellipse' and not patch_map:
         print("INFO: seg2d_region = %s needs the patch map: patch_map is switched on" % seg2d_region)
         patch_map = True
@@ -2458,6 +2569,10 @@ def ifu_worker_prepare(
             deblend_params=seg2d_deblend_params,
             gaia_mode=seg2d_gaia_mode,
             star_mask=seg2d_star_mask,
+            keep_star_pixels=seg2d_keep_star_pixels,
+            whole_field=seg2d_whole_field,
+            whole_field_share=seg2d_whole_field_share,
+            whole_field_sources=seg2d_whole_field_sources,
             field_target=seg2d_field_target,
             galaxy_table=seg2d_galaxy_table,
             star_chi2_margin=seg2d_star_chi2_margin,
@@ -2469,6 +2584,11 @@ def ifu_worker_prepare(
         )
         patch_file  = ifu_seg2d_out.get_targets_fname()
         area_regions = getattr(ifu_seg2d_out, "area_regions", ())      # a stand-in object may not have it
+        map_extra = getattr(ifu_seg2d_out, "map_extra", None)
+        if map_extra is not None and not patch_map:
+            print("INFO: the analysis areas and the pixels left out are recorded in the patch map: patch_map is "
+                  "switched on")
+            patch_map = True
         field_rules = getattr(ifu_seg2d_out, "field_rules", None)
         class_patch = True   # always classify after segmentation
 
@@ -2743,7 +2863,7 @@ def ifu_worker_prepare(
         aps_ifu_positions.mark_tables(outpath, headname, [patch_file, mod,
                                                           Path(outpath) / f"{headname}_seg3d_candidates.fits"])
         if preparation_mode:
-            _patch_map(patch_map, infiles, outpath, headname, patch_file, mod, area_regions)
+            _patch_map(patch_map, infiles, outpath, headname, patch_file, mod, area_regions, map_extra)
 
     n_usable = aps_ifu_patch_status.count_usable(wp_table)
     if patch_errors:
@@ -2843,6 +2963,14 @@ def ifu_runner(options=None):
             (("--seg2d_star_mask",), dict(type=str2bool, default=True,
                 help="LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an "
                      "extended source is excluded from every spectrum (doc/aps_ifu_gaia.md)")),
+            (("--seg2d_keep_star_pixels",), dict(type=str2bool, default=False,
+                help="keep the pixels of the masked stars in ExGal and Gal (never in sizing or classification)")),
+            (("--seg2d_whole_field",), dict(type=str2bool, default=True,
+                help="LIFU: ExGal and Gal take the whole field for a patch whose ellipse covers more than "
+                     "--seg2d_whole_field_share of it")),
+            (("--seg2d_whole_field_share",), dict(type=float, default=0.5)),
+            (("--seg2d_whole_field_sources",), dict(type=str2bool, default=True,
+                help="whether the pixels of other sources outside that ellipse are part of the whole-field analysis")),
             (("--seg2d_field_target",), dict(type=str, default="current", choices=("current", "galaxy"),
                 help="'galaxy': keep the whole-field target when a galaxy fills the field")),
             (("--seg2d_galaxy_table",), dict(type=none_or_str, default=None,
@@ -2881,7 +3009,7 @@ def ifu_runner(options=None):
             (("--seg3d_merge_extreme_safety_margin",), dict(type=none_or_str, default=1.1)),
             (("--seg3d_merge_outline",), dict(type=str2bool, default=False)),
             (("--patch_map",), dict(type=str2bool, default=False)),
-            (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment", "parents"))),
+            (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment", "parents", "coldhot"))),
             (("--seg2d_margin",), dict(type=str2bool, default=False)),
             (("--seg2d_children",), dict(type=str2bool, default=False,
                 help="with seg2d_region=parents: a patch for every secure source inside a parent whose light is in "
@@ -2982,6 +3110,10 @@ def ifu_runner(options=None):
         seg2d_mask_stars=args.seg2d_mask_stars,
         seg2d_gaia_mode=args.seg2d_gaia_mode,
         seg2d_star_mask=args.seg2d_star_mask,
+        seg2d_keep_star_pixels=args.seg2d_keep_star_pixels,
+        seg2d_whole_field=args.seg2d_whole_field,
+        seg2d_whole_field_share=args.seg2d_whole_field_share,
+        seg2d_whole_field_sources=args.seg2d_whole_field_sources,
         seg2d_field_target=args.seg2d_field_target,
         seg2d_galaxy_table=args.seg2d_galaxy_table,
         seg2d_star_chi2_margin=args.seg2d_star_chi2_margin,

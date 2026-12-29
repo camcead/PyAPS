@@ -5,11 +5,12 @@ from astropy.io import fits
 
 from PyAPS import aps_ifu_beam as beam
 from PyAPS import aps_ifu_gaia as gaia
+from PyAPS import aps_ifu_patchmap as patchmap
 from PyAPS import aps_ifu_size as size
 from PyAPS import aps_ifu_starmask as starmask
 
 from test_ifu_failures import capture_tasks, patch_table as class_table
-from test_ifu_gaia import field, image, patch_table, sky
+from test_ifu_gaia import field, image, make_wcs, patch_table, sky
 
 
 def disc(shape, x, y, r):
@@ -80,3 +81,83 @@ def test_the_fibres_under_an_excluded_star_take_the_light_round_it():
                          1.3, 1.0)
     beam.fill_holes(fibres, [(30.0, 30.0, 6.0)])
     np.testing.assert_allclose(fibres.value, 2.0 + 0.1 * x, rtol=1e-6)
+
+
+def test_gaia_entries_outside_the_observed_field_do_not_enter(tmp_path):
+    rules = field(tmp_path, stars=[(50, 50), (153, 100), (190, 100)])      # G 15: a mask radius of 9 pixels
+    footprint = np.zeros((200, 200), bool)
+    footprint[:, :150] = True
+    rules.restrict(footprint, starmask.radii_arcsec(rules.stars, 2.4) / 0.5)
+    assert list(rules.where) == ["field", "wing"] and len(rules.stars["ra"]) == 2
+    rules.exclude({1: 4.55}, np.array([True, False]))
+    out = rules.apply(patch_table((50, 50, 8)), image())
+    masks = out[out["type"] == "M"]
+    assert len(masks) == 1 and masks["RA_icrs"][0] == pytest.approx(sky(153, 100)[0])      # the wing only
+    side = fits.getdata(rules.sidecar(), 1)
+    assert list(side["place"]) == ["field", "wing"] and len(side) == 2
+
+
+def stage(tmp_path, **settings):
+    """a preparation with only what _whole_field reads: a field of 100 x 100 pixels of 0.5 arcsec"""
+    from PyAPS import aps_ifu_prepare
+
+    out = aps_ifu_prepare.ifu_seg2d.__new__(aps_ifu_prepare.ifu_seg2d)
+    cube = str(tmp_path / "cube.fits")
+    fits.PrimaryHDU(header=fits.Header([("OBSMODE", "LIFU")])).writeto(cube, overwrite=True)
+    out.infiles, out.outpath, out.headname, out.white_fill, out.seg2d_summary = [cube], str(tmp_path), "s", 1.0, {}
+    out.area_regions, out.field_rules, out.star_mask = [], None, True
+    out.whole_field, out.whole_field_share, out.whole_field_sources, out.keep_star_pixels = True, 0.5, True, False
+    out.star_discs = [(40.0, 50.0, 6.0, starmask.EXCLUDED_STAR), (92.0, 92.0, 4.0, starmask.OTHER_STAR)]
+    for name, value in settings.items():
+        setattr(out, name, value)
+    return out
+
+
+def table_of(*rows):
+    """patch rows (x, y, diameter in pixels) on the grid of make_wcs, as T rows with ids 1.."""
+    table = patch_table(*[(x, y, d * 0.5) for x, y, d in rows])
+    table.remove_row(0)
+    return table
+
+
+@pytest.mark.parametrize("keep, sources", [(False, True), (True, True), (False, False)])
+def test_a_galaxy_over_half_the_field_is_analysed_over_the_whole_field(tmp_path, keep, sources):
+    footprint = np.zeros((200, 200), bool)
+    footprint[:100, :100] = True
+    step = stage(tmp_path, keep_star_pixels=keep, whole_field_sources=sources)
+    table = table_of((50, 50, 90.0), (90, 12, 10.0))
+    step._whole_field(table, make_wcs(), footprint)
+    [area] = step.area_regions
+    analysis = area["region"]
+    assert area["analysis"] and area["aperture"] == patchmap.aperture_of(table[0])
+    assert analysis[2, 2] and not analysis[150, 150]                      # a corner outside the ellipse, in the field
+    assert analysis[50, 40] == keep and analysis[92, 92] == keep          # the star pixels
+    assert analysis[12, 90] == sources                                    # the other source
+    assert step.seg2d_summary["whole_field"]["patch_id"] == 1
+    assert step.map_extra["header"]["KEEPSTAR"] == keep and step.map_extra["header"]["WFID"] == 1
+    assert step.map_extra["leftout"][50, 40] == starmask.EXCLUDED_STAR
+
+
+def test_a_galaxy_below_the_share_keeps_its_ellipse(tmp_path):
+    footprint = np.zeros((200, 200), bool)
+    footprint[:100, :100] = True
+    step = stage(tmp_path)
+    step._whole_field(table_of((50, 50, 40.0)), make_wcs(), footprint)
+    assert step.area_regions == [] and step.map_extra["header"]["WFID"] == 0
+
+
+def test_the_stages_take_the_analysis_spaxels_of_the_map(tmp_path):
+    table = table_of((50, 50, 90.0))
+    row = table[0]
+    path = tmp_path / "s_patchmap.fits"
+    owner = np.zeros((200, 200), np.int32)
+    spaxels = np.array([0, 5, 77], np.int32)
+    patchmap.write_map(path, [dict(id=1, type="T", aperture=patchmap.aperture_of(row), spaxels=spaxels, area=True,
+                                   analysis=True, rule="field")], owner, header=dict(KEEPSTAR=True))
+    targets = tmp_path / "s_targets.fits"
+    fits.table_to_hdu(table).writeto(targets)
+    patchmap._mark(targets, path.name)
+    regions = patchmap.PatchRegions(targets)
+    ids, aperture, is_area = regions.for_row(row, patchmap.aperture_of(row, 3.0))
+    assert list(ids) == [1, 6, 78] and is_area and aperture == patchmap.aperture_of(row)
+    assert regions.keep_stars

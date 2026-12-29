@@ -773,11 +773,11 @@ def ifu_Gal(
         if is_area:
             exclusive = None     # the ellipse of a detected area is taken whole, also where it shares spaxels
         if patch_map.path is not None:
-            source = "ellipse around the detected area" if is_area else "patch map" if region is not None else "ellipse (not in the map)"
+            source = "analysis area of the patch map" if is_area and region is not None else "ellipse around the detected area" if is_area else "patch map" if region is not None else "ellipse (not in the map)"
             print("** GAL: id=%d  spaxels from the %s" % (trgs["id"], source))
 
         # excluded stars (mask rows of flag 4) are not in any spectrum, as in ExGal
-        stars = [] if patch_array_mode else [m for m in mask_rows_of(trgs, wp_table) if float(m["flag"]) == STAR_MASK_FLAG]
+        stars = [] if patch_array_mode or patch_map.keep_stars else [m for m in mask_rows_of(trgs, wp_table) if float(m["flag"]) == STAR_MASK_FLAG]
         mask_patch_area = [[float(m["RA_icrs"]), float(m["DEC_icrs"]), float(m["A_world"]) * 3600.0,
                             float(m["B_world"]) * 3600.0, float(m["angle"])] for m in stars] or None
 

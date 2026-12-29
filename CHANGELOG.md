@@ -6,11 +6,20 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: `seg2d_region = coldhot`, experimental and off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+
+- A cold pass for large objects (no deblending, split only at a dip) and a hot pass for compact ones, which are
+  children inside a large object. Its settings are not yet tuned or measured.
+
 ### Added (IFU: foreground stars are masked before anything is sized, on by default, 2026-12-29; doc/aps_ifu_gaia.md)
 
 - `seg2d_star_mask` (`--seg2d_star_mask`, LIFU): moving Gaia stars are masked for the detection and the sizes. A star on
   an extended source is excluded from every spectrum (class and redshift, ExGal, Gal); any other star is a target.
 - ExGal and now also Gal leave out the spaxels of star mask rows (`flag = 4`).
+- Gaia entries outside the observed footprint are dropped (except the wing of a bright star just outside).
+- `seg2d_whole_field` (on): for a patch whose ellipse covers more than `seg2d_whole_field_share` (0.5) of the
+  field, ExGal and Gal take the whole field (`seg2d_keep_star_pixels`, `seg2d_whole_field_sources` say what stays
+  in). The patch map records the analysis area and the pixels left out, by reason.
 
 ### Added (IFU: seg2d parents and children from the fibres, both off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 

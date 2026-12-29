@@ -96,22 +96,27 @@ def stars_of_field(wcs, shape, mjd, path, galaxies=(), query=catalog.query_gaia)
     """
     ra, dec, radius = field_cone(wcs, shape)
     table, provenance = catalog.get_catalogue(ra, dec, radius, str(path), query=query)
-    empty = dict(ra=np.array([]), dec=np.array([]), g=np.array([]), source_id=np.array([], np.int64),
-                 point_like=np.array([], bool), provenance=provenance)
+    nothing = dict(ra=np.array([]), dec=np.array([]), g=np.array([]), source_id=np.array([], np.int64))
+    empty = dict(nothing, point_like=np.array([], bool), provenance=provenance, others=nothing)
     if table is None or not len(table):
         return empty
     if mjd is None:
         provenance = dict(provenance, warning="no observation date: positions at the catalogue epoch")
         mjd = 51544.5 + 365.25 * (float(table["ref_epoch"][0]) - 2000.0)
     star = catalog.classify(table, [g[:5] for g in galaxies]) == catalog.STAR
+    rest = table[~star]
+    rest_ra, rest_dec = catalog.positions_at(rest, mjd) if len(rest) else (np.array([]), np.array([]))
+    others = dict(ra=np.asarray(rest_ra), dec=np.asarray(rest_dec),
+                  g=np.ma.filled(np.ma.asarray(rest["phot_g_mean_mag"], dtype=float), np.nan),
+                  source_id=np.asarray(rest["source_id"], np.int64))
     table = table[star]
     if not len(table):
-        return dict(empty, provenance=provenance)
+        return dict(empty, provenance=provenance, others=others)
     star_ra, star_dec = catalog.positions_at(table, mjd)
     return dict(ra=np.asarray(star_ra), dec=np.asarray(star_dec),
                 g=np.ma.filled(np.ma.asarray(table["phot_g_mean_mag"], dtype=float), np.nan),
                 source_id=np.asarray(table["source_id"], np.int64), point_like=point_like(table),
-                provenance=provenance)
+                provenance=provenance, others=others)
 
 
 def point_like(table):
@@ -348,6 +353,7 @@ class FieldRules:
     final_apertures = False     # True: the ellipses of the rows are what the stages extract (no size factor)
     excluded = None             # {star: radius arcsec}: the stars masked before sizing (seg2d_star_mask), else None
     seen = None                 # which stars show their own light peak (seg2d_star_mask)
+    where = None                # 'field' or 'wing' of every star kept, once the footprint is known (restrict)
     known_extended = ()         # [(aperture, bool)]: rows whose detection already tells whether they are extended
 
     def __init__(self, infile, wcs, shape, outpath, headname, use_gaia=False, field_target="current",
@@ -399,6 +405,21 @@ class FieldRules:
         if self.peak is not None:
             move_stars(self.stars, *self.peak)
 
+    def restrict(self, footprint, radii_pix):
+        """drop every Gaia entry outside the observed footprint: it is no source, gets no row and is not counted. A
+        bright star just outside whose disc reaches in is kept as 'wing' (aps_ifu_starmask.on_footprint)"""
+        from PyAPS.aps_ifu_starmask import on_footprint        # aps_ifu_starmask imports this module
+        place = on_footprint(self.stars, self.wcs, footprint, radii_pix)
+        keep = place != ""
+        for name in ("ra", "dec", "g", "source_id", "point_like"):
+            if name in self.stars:
+                self.stars[name] = self.stars[name][keep]
+        self.where = place[keep]
+        others = self.stars.get("others")
+        if others is not None and len(others["ra"]):
+            inside = on_footprint(others, self.wcs, footprint, np.zeros(len(others["ra"]))) == "field"
+            self.stars["others"] = {name: value[inside] for name, value in others.items()}
+
     def exclude(self, radii, seen):
         """the stars that get a mask row whatever the apertures are; `radii` {star: radius arcsec}"""
         self.excluded, self.seen = dict(radii), np.asarray(seen, bool)
@@ -416,6 +437,10 @@ class FieldRules:
         ra = np.asarray(patch_table["RA_icrs"], float)[rows]
         dec = np.asarray(patch_table["DEC_icrs"], float)[rows]
         fixed = self.excluded is not None       # positions settled before the detection
+        if self.use_gaia and self.where is None and len(self.stars["ra"]):
+            from PyAPS.aps_ifu_starmask import radii_arcsec
+            from PyAPS.aps_ifu_segment import field_outline
+            self.restrict(field_outline(valid), radii_arcsec(self.stars, fwhm) / pixel_scale(self.wcs))
         if self.star_patches and self.moved is None:
             self.moved = shift_to_cube(self.stars, self.position, np.where(valid, image, np.nan), self.wcs)
         if fixed:
@@ -639,6 +664,8 @@ class FieldRules:
         if self.excluded is not None:
             table["excluded"] = np.array([i in self.excluded for i in range(n)], bool)
             table["light_seen"] = self.seen if len(self.seen) == n else np.zeros(n, bool)
+        table["place"] = np.asarray(self.where if self.where is not None else ["field"] * n, dtype="U5")
+        table["moving"] = np.ones(n, bool)          # only moving sources are stars here (the others: HDU NOTMOVING)
         hdu = fits.table_to_hdu(table)
         provenance = self.stars["provenance"]
         header = hdu.header
@@ -659,6 +686,11 @@ class FieldRules:
         header["CHI2MARG"] = (self.chi2_margin, "chi2 margin of the star over a galaxy")
         header["AREACUT"] = (max(self.removed, default=0.0), "largest fraction of an aperture cut")
         header["CROWDED"] = (len(self.crowded), "apertures with mask discs left out")
-        hdu.writeto(self.sidecar(), overwrite=True, checksum=True)
+        others = self.stars.get("others") or dict(ra=[], dec=[], g=[], source_id=[])
+        rest = fits.table_to_hdu(Table(dict(source_id=np.asarray(others["source_id"], np.int64),
+                                            ra=np.asarray(others["ra"], float), dec=np.asarray(others["dec"], float),
+                                            g=np.asarray(others["g"], float))))
+        rest.name = "NOTMOVING"
+        fits.HDUList([fits.PrimaryHDU(), hdu, rest]).writeto(self.sidecar(), overwrite=True, checksum=True)
         if state == "failed":
             print("WARNING: no Gaia catalogue: stars are NOT known in this field (%s)" % self.sidecar().name)
