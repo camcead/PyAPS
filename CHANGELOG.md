@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Security (lock file: certifi 2026.11.20, pillow 13.0.0, 2026-12-29)
+
+- `requirements-lock-20261006.txt`: the versions of certifi and pillow with published critical flaws are raised.
+
 ### Changed (IFU: LIFU fields with holes, 2026-12-29)
 
 - The share of the field never observed (gaps between fibres inside the outline, from the collapsed image of each stack
