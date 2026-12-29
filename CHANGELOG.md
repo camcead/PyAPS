@@ -6,6 +6,12 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: fibre noise, and point sources fitted to the fibres, both off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+
+- `seg2d_fibre_noise`: gains of the exposures, bad fibres and the fibre noise, recorded in the seg2d summary.
+- `seg2d_beam`: the same, and `<head>_beam_sources.fits`, point sources fitted over a local plane, with noise images and
+  a threshold at 0.5 false peaks per image. The patch table is not changed.
+
 ### Changed (IFU: the sky along the slit is read through APSOB, 2026-12-29)
 
 - `aps_ifu_segment.slit_fit` reads the single exposures through `aps_utils.APSOB` as every other cube read does.

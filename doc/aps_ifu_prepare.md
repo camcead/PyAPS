@@ -1497,11 +1497,34 @@ round the area plus margin is taken. None gets smaller. The patch table header t
 `aps_ifu_exclusion.exclude_map(patch_table, header, shape, image=white, error=white_error, psf_arcsec=...)` gives the
 pixels the line search (seg3d) leaves alone, True = not searched: every detection ellipse with its margin, the star mask
 rows, and of the whole-field row only the pixels whose light is above the noise (with the margin). `image` is the white
-image with no sky level taken off. `cap` (radius in PSF widths) limits what a compact patch excludes; no value is set.
+image with no sky level taken off; only a negative median of it (a sky subtracted too strongly) is taken off. `cap` (radius in PSF widths) limits what a compact patch excludes; no value is set.
 
 With `noise_images=` (the exposure-difference images, `aps_ifu_segment.noise_images`) the noise of the lit pixels is
 measured from the data. Without them it comes from the variance, which can be several times too small: on one development
 field full of stars the variance calls 92 % of the field lit and the exposure differences 19 %.
+
+### Fibre noise and point sources from the fibres (`seg2d_fibre_noise`, `seg2d_beam`, off by default)
+
+Both work beside the patch table and change neither it nor a spectrum (aps_ifu_beam). They read the single exposures
+behind the cube with APSOB. An mIFU bundle is left alone.
+
+`--seg2d_fibre_noise True` records in `<head>_seg2d_summary.json`, key `fibre_noise`:
+
+- the gain and offset of each exposure: offset from the faintest fibres, gain from the light of each exposure over the
+  same patches of sky; no gain is taken where fewer than 30 fibres have light;
+- the fibres left out: more light than the other exposures allow for a source anywhere on them
+  and than any of their fibres within 2.5" has, or far below the sky (twice the
+  value Gaussian noise gives once per field, about 7 sigma);
+- the noise of a fibre, `sigma^2 = (f e)^2 + (c L)^2`: `e` its variance error, `L` the light around it, `f` measured from
+  overlapping fibres and sky fibres, `c` = 0.05.
+
+On made-up fields with three or more stars the gains come back within about 10 per cent.
+
+`--seg2d_beam True` adds `<head>_beam_sources.fits`. At every pixel a point source plus a tilted plane (the local sky or
+galaxy light) is fitted; the noise comes from images made of the residuals of fibres with no source near. The threshold
+leaves 0.5 false peaks per noise image, and a second limit, on the S/N with the best exposure left out, is the value
+that finds most made-up sources in this field's noise. The header records both and the S/N at which 50 and 90 per cent
+of made-up sources are found.
 
 ### Detected areas (`seg2d_region = segment`, off by default)
 

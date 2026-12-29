@@ -42,7 +42,7 @@ from reproject import reproject_interp
 from scipy.interpolate import interp1d
 
 import PyAPS
-from PyAPS import aps_constants, aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_positions, aps_ifu_skyqc
+from PyAPS import aps_constants, aps_ifu_beam, aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_positions, aps_ifu_skyqc
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
@@ -2064,6 +2064,8 @@ def ifu_worker_prepare(
     seg2d_region='ellipse',
     seg2d_margin=False,
     seg2d_star_patches=False,
+    seg2d_fibre_noise=False,
+    seg2d_beam=False,
     class_patch=False,
     class_templates=None,
     class_templates_ARC=None,
@@ -2139,6 +2141,11 @@ def ifu_worker_prepare(
         else changes (see aps_ifu_deblend.py, doc/aps_ifu_seg2d_robust.md section 7).
     seg2d_radii_factor : float
         Ellipse radii scale factor (~3 sigma = 7).
+    seg2d_fibre_noise : bool
+        Record gains, bad fibres and fibre noise of the single exposures in the seg2d summary (aps_ifu_beam).
+    seg2d_beam : bool
+        Also write ``<headname>_beam_sources.fits``, point sources fitted over a local plane; the patch table
+        is not changed.
     class_patch : bool
         Run the Redrock classifier to assign redshifts and classes.
     class_templates : str or None
@@ -2292,6 +2299,14 @@ def ifu_worker_prepare(
         area_regions = getattr(ifu_seg2d_out, "area_regions", ())      # a stand-in object may not have it
         field_rules = getattr(ifu_seg2d_out, "field_rules", None)
         class_patch = True   # always classify after segmentation
+
+        if seg2d_fibre_noise or seg2d_beam:       # beside the patch table, which it does not change
+            try:
+                aps_ifu_beam.run(infiles, outpath, headname, beam=seg2d_beam, sens_corr=sens_corr,
+                                 mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps, tellurics=tellurics,
+                                 vacuum=vacuum, arms_ratio=arms_ratio)
+            except Exception as exc:     # a measurement beside the products: they are made without it
+                print("WARNING: the fibre noise and point-source step failed: %s: %s" % (type(exc).__name__, exc))
 
     # ------------------------------------------------------------------
     # 3b. 3D matched-filter segmentation (optional, opt-in, additive --
@@ -2691,6 +2706,11 @@ def ifu_runner(options=None):
             (("--seg2d_star_patches",), dict(type=str2bool, default=False,
                 help="with seg2d_gaia_mode=catalog: cut a point-like star only from an extended patch that holds it, "
                      "and give every star that is cut a patch of its own")),
+            (("--seg2d_fibre_noise",), dict(type=str2bool, default=False,
+                help="record the fibre noise, gains and bad fibres of the single exposures in the seg2d summary")),
+            (("--seg2d_beam",), dict(type=str2bool, default=False,
+                help="also write <head>_beam_sources.fits: point sources fitted over a local plane, with the noise "
+                     "of seg2d_fibre_noise; the patch table is not changed")),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
@@ -2812,6 +2832,8 @@ def ifu_runner(options=None):
         seg2d_region=args.seg2d_region,
         seg2d_margin=args.seg2d_margin,
         seg2d_star_patches=args.seg2d_star_patches,
+        seg2d_fibre_noise=args.seg2d_fibre_noise,
+        seg2d_beam=args.seg2d_beam,
         class_patch=args.class_patch,
         class_templates=args.class_templates,
         class_templates_ARC=args.class_templates_ARC,

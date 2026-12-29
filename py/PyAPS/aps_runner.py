@@ -1516,6 +1516,9 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_region = get_ifu_param(conf_json, conf, 'seg2d_region', 'ellipse')
     # on: every seg2d ellipse holds its detected pixels and a margin round them
     seg2d_margin = get_ifu_param(conf_json, conf, 'seg2d_margin', 'False')
+    # on: measurements beside the patch table, from the single exposures (doc/aps_ifu_prepare.md)
+    seg2d_fibre_noise = get_ifu_param(conf_json, conf, 'seg2d_fibre_noise', 'False')
+    seg2d_beam = get_ifu_param(conf_json, conf, 'seg2d_beam', 'False')
 
 
 
@@ -1593,6 +1596,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --patch_map '          + patch_map
         + ' --seg2d_region '       + seg2d_region
         + ' --seg2d_margin '       + seg2d_margin
+        + ' --seg2d_fibre_noise '  + str(seg2d_fibre_noise)
+        + ' --seg2d_beam '         + str(seg2d_beam)
         + ' --class_z_rad '            + class_z_rad
         + ' --class_patch '            + conf['class_patch']
         + ' --class_templates '        + f"{Path(conf['IFU_templates_CLASS_PCA'])}{os.sep}"
