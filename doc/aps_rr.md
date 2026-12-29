@@ -1291,3 +1291,41 @@ agreeing Redrock candidate becomes rank 0 and is marked (bit 13). After a swap D
 they move (total proper motion above 1.29 mas/yr or parallax above 0.32 mas: only 1 in 1000 fibres known to be galaxies or
 QSOs exceed either, on 5643 development fibres). It runs before the TARGCLASS hint, which
 then leaves those targets alone. It uses no redshift from any survey. Do not use it for IFU patches.
+
+## Measured profile (`--rr_profile measured`, off by default)
+One switch for the settings found best on test sets with public redshifts. An option given explicitly wins.
+
+| Setting | MOS | IFU |
+|---|---|---|
+| `--rr_solver` | `tied` | `perarm` (unchanged) |
+| `--rr_arm_balance` | False | True (unchanged) |
+| `--rr_sky_var` | True | no effect (a cube has no sky fibres) |
+| `--rr_swap_rule` | `none` | `none` |
+| `--rr_conflict_cut` | 100 | inf |
+
+**Tied solver.** All arms share one set of template coefficients, in the coarse scan, the fine scan and the archetype
+fit. What is not the source is fitted with it as additive terms with Gaussian priors, eliminated analytically, and
+their penalty is part of chi2:
+- offset and slope per arm, width 0.15 of the arm's flux level (`APS_RR_ARM_LEVEL_SIGMA`). The flux ratio of the arms in
+  their overlap scatters by 0.15 (LIFU patches) and 0.17 (MOS stacks);
+- a step at the CCD gap of each arm, width 0.05 of the level (`APS_RR_CCD_STEP_SIGMA`). Medians on MOS stacks in dark
+  fields: 0.01 to 0.04 (LR), 0.05 to 0.10 in HR. Without it a step looks like a 4000 A break or a Lyman-alpha break just at the gap;
+- the shared shapes of the sky residuals (below), one amplitude each for all arms, width 1 (one standard deviation of
+  the sky fibres).
+
+The stored model spectrum holds the template part and the offset and slope per arm, not the step and the sky shapes.
+
+**Sky residuals (`--rr_sky_var`, MOS).** Both parts come from the sky fibres (TARGUSE `S`) of the same file.
+- Variance: at each wavelength the variance of the sky fibres beyond their own errors is added to all fibres. The L1 errors
+  are right between the sky lines (scatter 0.95 of the error) but the cores of bright OH lines at 7300-8100 A reach
+  20 to 60 times the error in 10 to 28 % of the fibres.
+- Shapes: principal components of the sky fibres that stand above the noise (at most 6). In moonlit fields the
+  continuum level of the sky fibres scatters by more than the level of the faint targets, with a solar spectrum.
+
+With fewer than 10 sky fibres nothing is added.
+
+**Conflict mark (`--rr_conflict_cut`).** ZWARN bit 12 is set when the best redshift of the coarse scan is not the one of the
+answer (1500 km/s) and DELTACHI2 / max(1, reduced chi2) is below the cut. 100 is the level that 1 of 180 LR sky fibres,
+which hold no source, exceeds. In cubes chi2 gaps are large for wrong answers too, so there every conflict is marked.
+
+**No swap (`--rr_swap_rule none`).** The archetype fallback changes nothing; its trigger bits 16-18 are still set.

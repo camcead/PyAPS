@@ -267,10 +267,16 @@ _RR_SOLVER = _os.environ.get('APS_RR_SOLVER', 'perarm').lower()
 # APS_RR_SWAP_RULE / APS_RR_GAP_CUT.
 #   swap rule 'flag': swapped answers are marked (no redshift change);
 #             'keep': the archetype answer is also kept when its chi2 is lower.
+#             'none': no swap and no mark; the trigger bits 16-18 are still set.
 #   gap cut > 0: mark rank 0 when DELTACHI2 / max(1, reduced chi2) is below it.
-_SWAP_RULES = ('off', 'flag', 'keep')
+_SWAP_RULES = ('off', 'flag', 'keep', 'none')
 _RR_SWAP_RULE = _os.environ.get('APS_RR_SWAP_RULE', 'off').lower()
 _RR_GAP_CUT = float(_os.environ.get('APS_RR_GAP_CUT', '0') or 0)
+# Conflict mark: the coarse scan's best redshift is another one than the answer, and DELTACHI2 / max(1, reduced chi2) is
+# below this cut (0: off; inf: every conflict). Set by rrweave_worker(rr_conflict_cut=), --rr_conflict_cut or
+# APS_RR_CONFLICT_CUT.
+_RR_CONFLICT_CUT = float(_os.environ.get('APS_RR_CONFLICT_CUT', '0') or 0)
+_CONFLICT_DV = 1500.0    # km/s; about four steps of the QSO grid (345 km/s), seven of the GALAXY grid
 _ZWARN_APS_WEAK = 4096   # bit 12; Redrock uses bits 0-11 only
 _ZWARN_APS_HINT = 8192   # bit 13: rank 0 was chosen with a class hint
 
@@ -292,6 +298,60 @@ _ASTROM_PLX_CUT = 0.32   # mas
 # On by default, as before. Off: the pipeline's own errors. Set by rrweave_worker(rr_arm_balance=),
 # --rr_arm_balance or APS_RR_ARM_BALANCE.
 _RR_ARM_BALANCE = _os.environ.get('APS_RR_ARM_BALANCE', '1').lower() not in ('0', 'false', 'no', 'off')
+
+
+# Sky residual variance: add to every fibre the variance that the sky fibres of the same file show beyond their own
+# errors (APSOB sky_residual_var). Set by rrweave_worker(rr_sky_var=), --rr_sky_var or APS_RR_SKY_VAR.
+_RR_SKY_VAR = _os.environ.get('APS_RR_SKY_VAR', '0').lower() not in ('0', 'false', 'no', 'off')
+
+
+# Profile: one switch for the settings found best on the test sets, by observing mode ('' = off). An option given
+# explicitly (argument or environment) wins over the profile. See doc/aps_rr.md, "Measured profile".
+_RR_PROFILE = _os.environ.get('APS_RR_PROFILE', '').lower()
+_PROFILES = {'measured': {
+    'MOS': dict(_RR_SOLVER='tied', _RR_ARM_BALANCE=False, _RR_SKY_VAR=True, _RR_SWAP_RULE='none', _RR_CONFLICT_CUT=100.0),
+    'IFU': dict(_RR_SWAP_RULE='none', _RR_CONFLICT_CUT=float('inf'))}}
+_RR_BEFORE_PROFILE = None
+
+
+def _use_profile(name, files, given):
+    """Set the module switches of profile `name` for the mode of `files`, except those in `given`. The values from
+    before are put back at the next call, so a profile does not leak into a later run of the same process."""
+    global _RR_BEFORE_PROFILE
+    if _RR_BEFORE_PROFILE is not None:
+        globals().update(_RR_BEFORE_PROFILE)
+        _RR_BEFORE_PROFILE = None
+    if not name:
+        return {}
+    if name not in _PROFILES:
+        raise ValueError("rr_profile must be one of %s, not %r" % (tuple(_PROFILES), name))
+    first = files if isinstance(files, (str, os.PathLike)) else files[0]
+    mode = str(fits.getheader(first, 0).get('OBSMODE', '')).strip().upper()
+    values = {k: v for k, v in _PROFILES[name]['MOS' if mode == 'MOS' else 'IFU'].items()
+              if k not in given and 'APS' + k not in _os.environ}
+    _RR_BEFORE_PROFILE = {k: globals()[k] for k in values}
+    globals().update(values)
+    print("  [APS] Redrock profile %s (%s): %s" % (name, mode or 'no OBSMODE', values))
+    return values
+
+
+def _mark_conflicts(zfitall, scandata, cut):
+    """Set bit 12 on each rank 0 whose redshift is not the best one of the coarse scan, unless its chi2 gap is large."""
+    n_marked = 0
+    for i in np.where(np.asarray(zfitall['ZNUM']) == 0)[0]:
+        scans = scandata.get(int(zfitall['APS_ID'][i]))
+        if not scans:
+            continue
+        best = min(scans.values(), key=lambda d: np.min(d['zchi2']))
+        z_coarse, z = float(best['redshifts'][np.argmin(best['zchi2'])]), float(zfitall['Z'][i])
+        if 299792.458 * abs(z_coarse - z) / (1.0 + z) <= _CONFLICT_DV:
+            continue
+        dof = max(float(zfitall['NPIXELS'][i]) - float(zfitall['NCOEFF'][i]), 1.0)
+        if not float(zfitall['DELTACHI2'][i]) / max(float(zfitall['CHI2'][i]) / dof, 1.0) >= cut:
+            zfitall['ZWARN'][i] |= _ZWARN_APS_WEAK
+            n_marked += 1
+    print(f"  conflict mark: {n_marked} targets")
+    return n_marked
 
 
 def _rank0_deltachi2(chi2, z, zwarn, classes):
@@ -388,6 +448,125 @@ def _mark_small_gap(zfitall, cut):
 _RR_DIAG = None
 
 
+# 'tied' solver: one set of template coefficients for all arms, plus a small additive offset and slope per arm and an
+# offset of the second CCD against the first in each arm. Their Gaussian priors have these widths, as fractions of the
+# spectrum's own flux level, so they do not depend on flux units. Measured values: see doc/aps_rr.md.
+_RR_ARM_LEVEL_SIGMA = float(_os.environ.get('APS_RR_ARM_LEVEL_SIGMA', '0.15'))
+_RR_CCD_STEP_SIGMA = float(_os.environ.get('APS_RR_CCD_STEP_SIGMA', '0.05'))
+_SOLVERS = ('perarm', 'joint', 'tied')
+_CCD_GAP_MIN_FRACTION = 0.03    # a masked run this long (share of the arm) is the CCD gap; sky line masks are < 1 %
+
+
+def _arm_level(flux, weights):
+    """Flux level of one arm: |median flux|, but not below its own error."""
+    good = weights > 0
+    if not good.any():
+        return 0.0
+    error = 1.2533 / np.sqrt(weights[good].sum())
+    return max(abs(float(np.median(flux[good]))), float(error))
+
+
+def _ccd_split(weights):
+    """Index of the first pixel after the CCD gap of an arm (its longest interior run without weight), or None."""
+    good = np.where(weights > 0)[0]
+    if len(good) < 2:
+        return None
+    runs = np.diff(good)
+    k = int(np.argmax(runs))
+    return int(good[k + 1]) if runs[k] > _CCD_GAP_MIN_FRACTION * len(weights) else None
+
+
+# Shapes of the sky residuals per wavelength grid, from the sky fibres of the file (read_spectra; empty for cubes).
+_SKY_COMPONENTS = {}
+
+
+class _LevelTerms:
+    """The additive terms of a spectrum that are not the source: level of each arm, step at the CCD gap, sky residuals.
+    They are eliminated from the normal equations. Every column is scaled to a unit Gaussian prior."""
+
+    def __init__(self, spectra, sizes, weights, flux):
+        edges = np.concatenate([[0], np.cumsum(sizes)]).astype(int)
+        self.arms, columns, self.scale = [], [], []
+        for k, s in enumerate(spectra):
+            sl = slice(edges[k], edges[k + 1])
+            level = _arm_level(flux[sl], weights[sl])
+            if level <= 0:
+                continue
+            self.arms.append((s, sl))
+            self.scale.append(_RR_ARM_LEVEL_SIGMA * level)
+            shapes = [np.ones(sizes[k]), np.linspace(-1.0, 1.0, sizes[k])]
+            split = _ccd_split(weights[sl]) if _RR_CCD_STEP_SIGMA > 0 else None
+            if split is not None:
+                shapes.append(_RR_CCD_STEP_SIGMA / _RR_ARM_LEVEL_SIGMA * (np.arange(sizes[k]) >= split))
+            for shape in shapes:
+                col = np.zeros(edges[-1])
+                col[sl] = self.scale[-1] * shape
+                columns.append(col)
+        if not self.arms:
+            return
+        self.first = []                       # position of each arm's offset column
+        pos = 0
+        for s, sl in self.arms:
+            self.first.append(pos)
+            pos += 2 + (_RR_CCD_STEP_SIGMA > 0 and _ccd_split(weights[sl]) is not None)
+        sky = [_SKY_COMPONENTS.get(s.wavehash) for s in spectra]
+        if all(c is not None and len(c) == n for c, n in zip(sky, sizes)):
+            columns.extend(np.vstack(sky).T)
+        N = np.array(columns).T
+        self.w, self.wf = weights, weights * flux
+        self.WN = weights[:, None] * N
+        self.Kinv = np.linalg.inv(N.T.dot(self.WN) + np.eye(N.shape[1]))
+        self.Nf = self.WN.T.dot(flux)
+        self.const = float(np.dot(flux, self.wf)) - float(self.Nf.dot(self.Kinv).dot(self.Nf))
+
+    def normal(self, tdata, i, columns):
+        """M, y of the template coefficients after elimination, and the cross terms with the eliminated columns."""
+        M, y, TN = 0.0, 0.0, 0.0
+        for s, sl in self.arms:
+            T = s.Rcsr.dot(tdata[s.wavehash][i][:, :columns])
+            M = M + T.T.dot(self.w[sl, None] * T)
+            y = y + T.T.dot(self.wf[sl])
+            TN = TN + T.T.dot(self.WN[sl])
+        return M - TN.dot(self.Kinv).dot(TN.T), y - TN.dot(self.Kinv).dot(self.Nf), TN
+
+    def legendre(self, c, TN):
+        """Offset and slope per arm (P0, P1 coefficients) that go with the template coefficients c."""
+        a = self.Kinv.dot(self.Nf - TN.T.dot(c))
+        return [scale * a[k:k + 2] for scale, k in zip(self.scale, self.first)]
+
+
+def _tied_calc_zchi2_batch(spectra, tdata, weights, flux, wflux, nz, nbasis, solve_matrices_algorithm=None, n_arch=0):
+    """chi2 and coefficients of the 'tied' solve. The level terms are eliminated analytically; the returned chi2 is the
+    minimum of chi2 + prior penalty, so a step between arms or CCDs has a cost. n_arch > 0: the first n_arch columns are
+    archetypes (amplitudes >= 0) and the others Redrock's per-arm Legendre terms, which the level terms replace."""
+    from redrock.zscan import HUGE_CHI2, solve_matrices
+    from scipy.linalg import cholesky, solve_triangular
+    from scipy.optimize import nnls
+    terms = _LevelTerms(spectra, [tdata[s.wavehash].shape[1] for s in spectra], weights, flux)
+    zchi2, zcoeff = np.full(nz, HUGE_CHI2), np.zeros((nz, nbasis))
+    if not terms.arms:
+        return zchi2, zcoeff
+    ncol = n_arch or nbasis
+    for i in range(nz):
+        M, y, TN = terms.normal(tdata, i, ncol)
+        try:
+            if n_arch:
+                d = np.sqrt(np.maximum(np.diag(M), 0.0))
+                if not np.all(d > 0):
+                    continue
+                L = cholesky(M / np.outer(d, d) + 1e-10 * np.eye(ncol), lower=True)
+                c = nnls(L.T, solve_triangular(L, y / d, lower=True))[0] / d
+            else:
+                c = solve_matrices(M, y, solve_algorithm=solve_matrices_algorithm or 'PCA', use_gpu=False)
+        except (np.linalg.LinAlgError, NotImplementedError):
+            continue
+        zcoeff[i, :ncol] = c
+        zchi2[i] = terms.const - 2.0 * c.dot(y) + c.dot(M).dot(c)
+        if n_arch and len(terms.arms) == len(spectra):
+            zcoeff[i, ncol:] = np.concatenate(terms.legendre(c, TN))
+    return zchi2, zcoeff
+
+
 def _patched_calc_zchi2_batch(spectra, tdata, weights, flux, wflux, nz,
                                nbasis, solve_matrices_algorithm=None,
                                solver_args=None, use_gpu=False,
@@ -430,6 +609,10 @@ def _patched_calc_zchi2_batch(spectra, tdata, weights, flux, wflux, nz,
     total weight, which is not equivalent to regularising one shared vector.
     See doc/aps_rr.md ("Per-arm chi2 modification").
     """
+
+    if _RR_SOLVER == 'tied' and not use_gpu and len(spectra) > 1:
+        n_arch = 0 if solver_args is None else nbasis - 2 * len(spectra)
+        return _tied_calc_zchi2_batch(spectra, tdata, weights, flux, wflux, nz, nbasis, solve_matrices_algorithm, n_arch)
 
     # Single arm, GPU, or user-selected joint solve: upstream implementation
     if len(spectra) <= 1 or use_gpu or _RR_SOLVER == 'joint':
@@ -594,6 +777,16 @@ _rr_zscan.calc_zchi2_batch = _patched_calc_zchi2_batch
 import redrock.zscan
 
 redrock.zscan.calc_zchi2_batch = _patched_calc_zchi2_batch
+
+# The fine scan (redrock.fitz) keeps the upstream solver, except in 'tied' mode, where both scans must minimise the
+# same function.
+import redrock.fitz as _rr_fitz
+
+
+def _bind_fine_scan():
+    """Give redrock.fitz the solver that goes with _RR_SOLVER (called at the start of every run)."""
+    _rr_fitz.calc_zchi2_batch = _patched_calc_zchi2_batch if _RR_SOLVER == 'tied' else _original_calc_zchi2_batch
+
 
 print("  [APS] Redrock zscan.calc_zchi2_batch patched (coarse scan + per-camera archetype solve): per-arm independent solve "
       "(solver=%s; override via the APS_RR_SOLVER env variable or the rr_solver argument)" % _RR_SOLVER)
@@ -966,7 +1159,7 @@ def read_spectra(infiles, aps_ids=None, targsrvy= None, targclass = None, mask_a
         skysub_mask_residuals=skysub_mask_residuals,
         spaxel_weighted_lsf=spaxel_weighted_lsf, extinction_corr=extinction_corr,
         extinction_ebv_scale=extinction_ebv_scale, extinction_mapdir=extinction_mapdir,
-        normalize_ivar=_RR_ARM_BALANCE)
+        normalize_ivar=_RR_ARM_BALANCE, sky_residual_var=_RR_SKY_VAR)
 
 
     # spec = _APSOB.data()[_APSOB.apstoid(778)].spectra[1]
@@ -980,7 +1173,12 @@ def read_spectra(infiles, aps_ids=None, targsrvy= None, targclass = None, mask_a
         print(f"INFO: Using resolution_mode='{resolution_mode}' for LSF handling.")
 
     # return _APSOB.pack_2_redrock(cache_Rcsr=cache_Rcsr)
-    return _APSOB.pack_2_redrock(cache_Rcsr=cache_Rcsr, use_interpolated_fwhm=True, fwhm_key='fwhm', resolution_mode=resolution_mode, ncpus=ncpus)
+    targets, apsmeta = _APSOB.pack_2_redrock(cache_Rcsr=cache_Rcsr, use_interpolated_fwhm=True, fwhm_key='fwhm', resolution_mode=resolution_mode, ncpus=ncpus)
+    _SKY_COMPONENTS.clear()
+    shapes = getattr(_APSOB, '_sky_components', None)
+    if shapes is not None and len(targets) and len(targets[0].spectra) == len(shapes):
+        _SKY_COMPONENTS.update({s.wavehash: c for s, c in zip(targets[0].spectra, shapes) if len(c) == len(s.wave)})
+    return targets, apsmeta
 ##########################################################
 
 def gen_zfitall(zfit, apsmeta,comm = None):
@@ -1674,6 +1872,9 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
                 f"={z_reference:.4f})")
         trigger_str = ' + '.join(trigger_parts)
 
+        if _RR_SWAP_RULE == 'none':
+            continue
+
         # ----------------------------------------------------------------
         # Fallback rank selection
         #
@@ -1910,6 +2111,9 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
 
     if _RR_GAP_CUT > 0:
         _mark_small_gap(zfitall, _RR_GAP_CUT)
+
+    if _RR_CONFLICT_CUT > 0:
+        _mark_conflicts(zfitall, scandata, _RR_CONFLICT_CUT)
 
     return zfitall, n_fallback
 
@@ -2688,14 +2892,20 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
     star_z_prior_sigma=None, rr_solver=None, raise_errors=False,
     rr_swap_rule=None, rr_gap_cut=None, rr_arm_balance=None,
-    rr_class_hint=None, rr_astrom_hint=None):
+    rr_class_hint=None, rr_astrom_hint=None, rr_sky_var=None,
+    rr_conflict_cut=None, rr_profile=None):
 
     """
     Function description:
 
     """
 
-    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT, _RR_ARM_BALANCE, _RR_CLASS_HINT, _RR_ASTROM_HINT
+    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT, _RR_ARM_BALANCE, _RR_CLASS_HINT, _RR_ASTROM_HINT, _RR_SKY_VAR, _RR_CONFLICT_CUT
+    given = {name for name, value in (('_RR_SOLVER', rr_solver), ('_RR_SWAP_RULE', rr_swap_rule), ('_RR_SKY_VAR', rr_sky_var),
+                                      ('_RR_ARM_BALANCE', rr_arm_balance), ('_RR_CONFLICT_CUT', rr_conflict_cut)) if value is not None}
+    _use_profile((_RR_PROFILE if rr_profile is None else str(rr_profile)).lower(), infiles, given)
+    if rr_conflict_cut is not None:
+        _RR_CONFLICT_CUT = float(rr_conflict_cut)
     if rr_astrom_hint is not None:
         _RR_ASTROM_HINT = str(rr_astrom_hint).lower()
     if _RR_ASTROM_HINT not in _CLASS_HINTS:
@@ -2714,7 +2924,12 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
         _RR_GAP_CUT = float(rr_gap_cut)
     if rr_solver is not None:
         _RR_SOLVER = str(rr_solver).lower()
+    if _RR_SOLVER not in _SOLVERS:
+        raise ValueError("rr_solver must be one of %s, not %r" % (_SOLVERS, _RR_SOLVER))
+    if rr_sky_var is not None:
+        _RR_SKY_VAR = bool(rr_sky_var)
     print("  [APS] multi-arm Redrock chi2 solver: %s" % _RR_SOLVER)
+    _bind_fine_scan()
 
     C_LIGHT = 299792.458   # km/s
     # ----------------------------------------------------------------
@@ -3496,10 +3711,11 @@ def rrweave(options=None, comm=None):
                                                    "than post-hoc. Ignored if --priors is also set. "
                                                    "~0.0067 corresponds to ~2000 km/s.")),
             (("--rr_solver",), dict(type=str, default=None, required=False,
-                                     choices=['perarm', 'joint'],
+                                     choices=list(_SOLVERS),
                                      help="multi-arm CPU chi2 solver: 'perarm' = PyAPS per-arm "
                                           "independent coefficients, chi2 summed (default); "
-                                          "'joint' = upstream Redrock shared-coefficient solve. "
+                                          "'joint' = upstream Redrock shared-coefficient solve; "
+                                          "'tied' = shared coefficients plus an offset and slope per arm, both scans. "
                                           "Default: $APS_RR_SOLVER or 'perarm'.")),
             (("--rr_class_hint",), dict(type=str, default=None, required=False, choices=list(_CLASS_HINTS),
                                      help="TARGCLASS as a hint: 'warn' marks a disagreement; 'choose' takes the best "
@@ -3507,12 +3723,23 @@ def rrweave(options=None, comm=None):
             (("--rr_astrom_hint",), dict(type=str, default=None, required=False, choices=list(_CLASS_HINTS),
                                      help="MOS only: hint STAR for targets with significant FIBTABLE proper motion or "
                                           "parallax; 'warn' or 'choose'. Default: $APS_RR_ASTROM_HINT or off.")),
+            (("--rr_profile",), dict(type=str, default=None, required=False, choices=['', *_PROFILES],
+                                     help="'measured': the settings found best on the test sets for the observing mode; "
+                                          "options given explicitly win. Default: $APS_RR_PROFILE or none.")),
+            (("--rr_conflict_cut",), dict(type=float, default=None, required=False,
+                                     help="mark (ZWARN bit 12) answers whose redshift is not the coarse scan's best, unless "
+                                          "DELTACHI2 / max(1, reduced chi2) reaches this; inf: all of them. "
+                                          "Default: $APS_RR_CONFLICT_CUT or 0 (off).")),
+            (("--rr_sky_var",), dict(type=str2bool, default=None, required=False,
+                                     help="add the excess variance of the sky fibres of the same file (sky line "
+                                          "residuals) to all spectra. Default: $APS_RR_SKY_VAR or off.")),
             (("--rr_arm_balance",), dict(type=str2bool, default=None, required=False,
                                      help="rescale each arm's inverse variance to equal weight. Default: "
                                           "$APS_RR_ARM_BALANCE or on.")),
             (("--rr_swap_rule",), dict(type=str, default=None, required=False, choices=list(_SWAP_RULES),
                                      help="archetype fallback: 'flag' marks swapped answers (ZWARN bit 12); "
-                                          "'keep' also keeps the archetype answer with the lower chi2. "
+                                          "'keep' also keeps the archetype answer with the lower chi2; "
+                                          "'none' never swaps. "
                                           "Default: $APS_RR_SWAP_RULE or off.")),
             (("--rr_gap_cut",), dict(type=float, default=None, required=False,
                                      help="mark (ZWARN bit 12) answers with DELTACHI2 / max(1, reduced chi2) "
@@ -3657,7 +3884,8 @@ def rrweave(options=None, comm=None):
         extinction_corr=args.extinction_corr, extinction_ebv_scale=args.extinction_ebv_scale, extinction_mapdir=args.extinction_mapdir,
         star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_swap_rule=args.rr_swap_rule, rr_gap_cut=args.rr_gap_cut,
         rr_arm_balance=args.rr_arm_balance, rr_class_hint=args.rr_class_hint,
-        rr_astrom_hint=args.rr_astrom_hint)
+        rr_astrom_hint=args.rr_astrom_hint, rr_sky_var=args.rr_sky_var,
+        rr_conflict_cut=args.rr_conflict_cut, rr_profile=args.rr_profile)
 
     ## Please note, if you set return_outputs=True, then the rrweave_worker function will return
     ## scandata, zbest, zspec, zfitall
