@@ -8,8 +8,9 @@ aps_utils = pytest.importorskip("PyAPS.aps_utils")
 
 
 class Arm:
-    def __init__(self, h, n):
+    def __init__(self, h, n, lo=None, hi=None):
         self.wavehash, self.Rcsr = h, sp.identity(n, format="csr")
+        self.wave = np.linspace(lo or (3700.0 if h == "0" else 5900.0), hi or (5900.0 if h == "0" else 9280.0), n)
 
 
 def basis(n, shift=0.0):
@@ -40,7 +41,7 @@ def test_defaults_off():
 
 def test_equals_the_explicit_penalised_fit(data):
     f, w, T, _ = data
-    w[1][380:420] = 0                                      # CCD gap of the second arm
+    w[1][380:430] = 0                                      # CCD gap of the second arm
     chi2, coeff = solve(f, w, T)
     F, W = np.concatenate(f), np.concatenate(w)
     terms = aps_rr._LevelTerms([Arm("0", 600), Arm("1", 800)], [600, 800], W, F)
@@ -48,7 +49,7 @@ def test_equals_the_explicit_penalised_fit(data):
     for k, sl in enumerate((slice(0, 600), slice(600, 1400))):
         level = 0.15 * abs(np.median(f[k][w[k] > 0]))
         N[sl, 2 * k], N[sl, 2 * k + 1] = level, level * np.linspace(-1, 1, sl.stop - sl.start)
-    N[600 + 420:, 4] = aps_rr._RR_CCD_STEP_SIGMA / 0.15 * level
+    N[600 + 430:, 4] = aps_rr._RR_CCD_STEP_SIGMA / 0.15 * level
     A = np.hstack([np.vstack(T), N])
     P = np.diag([0.0] * 4 + [1.0] * 5)
     x = np.linalg.solve(A.T @ (W[:, None] * A) + P, A.T @ (W * F))
@@ -133,27 +134,173 @@ def test_conflict_mark():
     t = Table(dict(APS_ID=[1, 1, 2, 3], ZNUM=[0, 1, 0, 0], Z=[0.3001, 0.7, 0.7, 0.7], ZWARN=[0] * 4, CHI2=[200.0] * 4,
                    DELTACHI2=[5.0, 0.0, 50.0, 150.0], NPIXELS=[110] * 4, NCOEFF=[10] * 4))
     aps_rr._mark_conflicts(t, scan, 60.0)                  # reduced chi2 is 2: gaps of 25 and 75
-    assert list(t["ZWARN"]) == [0, 0, 4096, 0]
+    assert list(t["ZWARN"]) == [0, 0, aps_rr._ZWARN_APS_WEAK, 0]
     aps_rr._mark_conflicts(t, scan, float("inf"))
-    assert list(t["ZWARN"]) == [0, 0, 4096, 4096]
+    assert list(t["ZWARN"]) == [0, 0, aps_rr._ZWARN_APS_WEAK, aps_rr._ZWARN_APS_WEAK]
+    # a bright target: the gap is huge, but the fallback check found another class (16) or redshift (18); ratio (17) is no reason
+    t["DELTACHI2"], t["ZWARN"], t["ZNUM"] = [1e5] * 4, [1 << 16, 0, 1 << 17, 1 << 18], [0, 1, 0, 0]
+    aps_rr._mark_conflicts(t, scan, 60.0)
+    assert [bool(x & 4) for x in t["ZWARN"]] == [True, False, False, True]
 
 
-def test_profile_by_mode_and_no_leak(tmp_path, monkeypatch):
+def mode_file(path, mode):
     from astropy.io import fits
-    names = ("_RR_SOLVER", "_RR_ARM_BALANCE", "_RR_SKY_VAR", "_RR_SWAP_RULE", "_RR_CONFLICT_CUT", "_RR_BEFORE_PROFILE")
-    for name in names:
+    hdu = fits.PrimaryHDU()
+    hdu.header["OBSMODE"] = mode
+    hdu.writeto(path)
+    return path
+
+
+def test_profile_by_mode(tmp_path, monkeypatch):
+    for name in aps_rr._SWITCHES:
         monkeypatch.setattr(aps_rr, name, getattr(aps_rr, name))
         monkeypatch.delenv("APS" + name, raising=False)
-    before = [getattr(aps_rr, n) for n in names]
-    for mode in ("MOS", "LIFU"):
-        hdu = fits.PrimaryHDU()
-        hdu.header["OBSMODE"] = mode
-        hdu.writeto(tmp_path / (mode + ".fits"))
-    aps_rr._use_profile("measured", [tmp_path / "MOS.fits"], {"_RR_SWAP_RULE"})
-    assert aps_rr._RR_SOLVER == "tied" and not aps_rr._RR_ARM_BALANCE and aps_rr._RR_SWAP_RULE == "off"
-    aps_rr._use_profile("measured", [tmp_path / "LIFU.fits"], set())
-    assert aps_rr._RR_SOLVER == "perarm" and aps_rr._RR_ARM_BALANCE and aps_rr._RR_SWAP_RULE == "none"
-    aps_rr._use_profile("", [], set())
-    assert [getattr(aps_rr, n) for n in names] == before
+    mos, lifu = mode_file(tmp_path / "MOS.fits", "MOS"), mode_file(tmp_path / "LIFU.fits", "LIFU")
+    aps_rr._use_profile("measured", [mos], {"_RR_SWAP_RULE"})
+    assert aps_rr._RR_SOLVER == "tied" and not aps_rr._RR_ARM_BALANCE and aps_rr._RR_SWAP_RULE == "off" and aps_rr._RR_DUST == "all" and aps_rr._RR_RANGE_PRIOR
+    monkeypatch.setattr(aps_rr, "_RR_SOLVER", "perarm")
+    monkeypatch.setattr(aps_rr, "_RR_DUST", "off")
+    aps_rr._use_profile("measured", [lifu], set())
+    assert aps_rr._RR_SOLVER == "perarm" and aps_rr._RR_DUST == "off" and aps_rr._RR_SWAP_RULE == "none"
     with pytest.raises(ValueError):
         aps_rr._use_profile("nonsense", [], set())
+
+
+def test_options_do_not_act_on_the_next_call(tmp_path, monkeypatch):
+    """rrweave_worker puts every switch back, also when it fails, and gives Redrock its own functions back."""
+    import redrock.fitz as fitz
+    import redrock.zfind as zfind
+    import redrock.zscan as zscan
+    for name in aps_rr._SWITCHES:
+        monkeypatch.delenv("APS" + name, raising=False)
+    before = [getattr(aps_rr, n) for n in aps_rr._SWITCHES]
+    seen = {}
+
+    def stop(*args, **kwargs):
+        seen.update({n: getattr(aps_rr, n) for n in aps_rr._SWITCHES}, fitz=zfind.fitz, scan=zscan.calc_zchi2)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(aps_rr, "read_spectra", stop)
+    mos = mode_file(tmp_path / "MOS.fits", "MOS")
+    for options in (dict(rr_profile="measured"), dict(rr_solver="joint", rr_gap_cut=9.0, rr_class_hint="warn", rr_dust="all")):
+        with pytest.raises(RuntimeError):
+            aps_rr.rrweave_worker([str(mos)], None, raise_errors=True, **options)
+        assert [getattr(aps_rr, n) for n in aps_rr._SWITCHES] == before
+        assert zfind.fitz is aps_rr._original_fitz and zscan.calc_zchi2 is aps_rr._original_calc_zchi2
+        assert fitz.calc_zchi2_batch is aps_rr._original_calc_zchi2_batch
+        if options.get("rr_profile"):
+            assert seen["_RR_SOLVER"] == "tied" and seen["_RR_DUST"] == "all" and seen["fitz"] is not aps_rr._original_fitz
+    assert seen["_RR_SOLVER"] == "joint" and seen["_RR_GAP_CUT"] == 9.0 and seen["fitz"] is aps_rr._original_fitz
+
+
+def test_headers_say_how_the_product_was_made(tmp_path, monkeypatch):
+    from astropy.io import fits
+    from astropy.table import Table
+    monkeypatch.setattr(aps_rr, "_RR_SOLVER", "tied")
+    monkeypatch.setattr(aps_rr, "_RR_CONFLICT_CUT", float("inf"))
+    monkeypatch.setattr(aps_rr, "_SKY_COMPONENTS", {"0": np.zeros((5, 3))})
+    aps_rr.rr_write_fits(str(tmp_path / "z.fits"), Table(dict(Z=[0.1])), [])
+    for ext in (0, 1):
+        h = fits.getheader(tmp_path / "z.fits", ext)
+        assert h["RRSOLVER"] == "tied" and h["RRPROF"] == "none" and h["RRSKYN"] == 3 and h["RRCONFL"] == "inf" and h["RRDUST"] == "off" and not h["RRRANGE"]
+
+
+def test_ccd_split_ignores_telluric_bands():
+    wave = np.linspace(5900.0, 9280.0, 3000)
+    w = np.ones(3000)
+    w[(wave > 8130) & (wave < 8350)] = 0
+    assert aps_rr._ccd_split(wave, w) is None              # a long masked run, but not a CCD gap
+    w[(wave > 7540) & (wave < 7680)] = 0
+    assert abs(wave[aps_rr._ccd_split(wave, w)] - 7680) < 3
+    blue = np.linspace(3700.0, 5900.0, 3000)
+    assert abs(blue[aps_rr._ccd_split(blue, ((blue < 5450) | (blue > 5565)).astype(float))] - 5565) < 3
+
+
+def test_one_arm_alone_uses_the_tied_solver(data):
+    f, w, T, c = data
+    w[1][380:430] = 0
+    step, W, arm = f[1] + 0.5 * (np.arange(800) >= 430), w[1], [Arm("r", 800, 5900.0, 9280.0)]
+    args = (arm, {"r": T[1][None]}, W, step, W * step, 1, 4)
+    chi2, coeff = aps_rr._patched_calc_zchi2_batch(*args)
+    plain = aps_rr._original_calc_zchi2_batch(*args, solve_matrices_algorithm="PCA")[0][0]
+    assert chi2[0] < 0.9 * plain and np.allclose(coeff[0][2:], c[2:], atol=0.06)
+
+
+class TestDust:
+    """rr_dust: STAR templates reddened by a fitted E(B-V) between 0 and the map value of the line of sight."""
+
+    @staticmethod
+    def spectrum(ebv, noise=0.02, seed=1):
+        """A star-like and a galaxy-like template on two arms; the data are the first one behind dust."""
+        rng = np.random.default_rng(seed)
+        arms = [Arm("0", 2000, 3700, 5900), Arm("1", 3000, 5900, 9280)]
+        star = [(1.0 + 0.5 * np.sin(a.wave / 37.0))[:, None] for a in arms]
+        dust = [10 ** (-0.4 * ebv * aps_rr._dust_curve(a)) for a in arms]
+        flux = [10 * t[:, 0] * d + rng.normal(0, noise, len(a.wave)) for t, d, a in zip(star, dust, arms)]
+        return arms, star, flux, [np.full(len(a.wave), noise ** -2) for a in arms]
+
+    @pytest.fixture(autouse=True)
+    def clean(self, monkeypatch):
+        pytest.importorskip("desiutil.dust")
+        monkeypatch.setattr(aps_rr, "_RR_SOLVER", "tied")
+        monkeypatch.setattr(aps_rr, "_SKY_COMPONENTS", {})
+        monkeypatch.setattr(aps_rr, "_DUST_CURVES", {})
+
+    def fit(self, arms, T, flux, weights, **kw):
+        w, f = np.concatenate(weights), np.concatenate(flux)
+        return aps_rr._patched_calc_zchi2_batch(arms, {a.wavehash: t[None] for a, t in zip(arms, T)}, w, f, w * f, 1, T[0].shape[1], **kw)
+
+    @pytest.mark.parametrize("ebv", [0.0, 0.31, 1.5, 3.0])
+    def test_finds_the_reddening(self, ebv):
+        arms, T, flux, weights = self.spectrum(ebv)
+        terms = aps_rr._LevelTerms(arms, [len(f) for f in flux], np.concatenate(weights), np.concatenate(flux))
+        for positive in (True, False):
+            assert abs(terms.best_ebv(T, 3.5, positive) - ebv) < 0.1
+
+    @pytest.mark.parametrize("mode,cls,limit,good", [("star", "STAR", 2.0, True), ("star", "STAR", 0.5, False), ("star", "GALAXY", 2.0, False),
+                                                     ("all", "GALAXY", 1.5, True), ("all", "QSO", 0.5, False), ("off", "STAR", 2.0, False)])
+    def test_who_is_reddened_and_by_how_much(self, mode, cls, limit, good, monkeypatch):
+        arms, T, flux, weights = self.spectrum(1.5)
+        for a in arms:
+            a.aps_ebv = limit                              # SFD value of the line of sight
+        monkeypatch.setattr(aps_rr, "_RR_DUST", mode)
+        monkeypatch.setattr(aps_rr, "_FIT_CLASS", cls)
+        chi2, coeff = self.fit(arms, T, flux, weights)
+        assert (chi2[0] < 2 * 5000) == good
+        if good:
+            assert abs(coeff[0][0] / 10 - 1) < 0.1         # the unreddened amplitude
+
+    def test_no_effect_without_dust_on_the_line_of_sight(self, monkeypatch):
+        arms, T, flux, weights = self.spectrum(0.0)
+        monkeypatch.setattr(aps_rr, "_FIT_CLASS", "STAR")
+        off = self.fit(arms, T, flux, weights)
+        monkeypatch.setattr(aps_rr, "_RR_DUST", "star")
+        for a in arms:
+            a.aps_ebv = 0.04
+        on = self.fit(arms, T, flux, weights)
+        assert off[0][0] == on[0][0] and np.array_equal(off[1], on[1])
+
+    def test_missing_map_is_not_an_error(self, monkeypatch):
+        class Target:
+            meta, spectra = {"TARGRA": [10.0], "TARGDEC": [20.0]}, [Arm("0", 10)]
+
+        def missing(*a, **k):
+            raise FileNotFoundError("no map")
+        monkeypatch.setattr(aps_rr, "get_sfd_ebv", missing)
+        assert aps_rr._set_line_of_sight_dust([Target()])[0] == 0 and not hasattr(Target.spectra[0], "aps_ebv")
+
+
+@pytest.mark.parametrize("gap,changed", [(11.5, True), (13.5, False), (-5.0, False)])
+def test_range_prior(gap, changed):
+    """A STAR that is behind a QSO by less than 2 ln(ratio of the ranges searched) = 12.4 wins, and is marked."""
+    from astropy.table import Table
+    z = {"QSO:::LOZ": np.linspace(0.05, 1.6, 9), "QSO:::HIZ": np.linspace(1.4, 6.993, 9), "STAR:::K": np.linspace(-0.002, 0.00205, 9)}
+    chi2 = np.array([1000.0, 1000.0 + gap] if gap > 0 else [1000.0 + gap, 1000.0])
+    order = ["QSO", "STAR"] if gap > 0 else ["STAR", "QSO"]
+    t = Table(dict(APS_ID=[7, 7], ZNUM=[0, 1], Z=[2.0, 0.0] if gap > 0 else [0.0, 2.0], ZERR=[1e-4, 1e-4], ZWARN=[0, 0], CLASS=order,
+                   CHI2=chi2, DELTACHI2=[abs(gap), 0.0], NPIXELS=[900, 900], NCOEFF=[4, 5]))
+    assert aps_rr._apply_range_prior(t, {7: {k: dict(redshifts=v) for k, v in z.items()}}) == int(changed)
+    assert t["CLASS"][0] == ("STAR" if changed or gap < 0 else "QSO")
+    assert bool(t["ZWARN"][0] & aps_rr._ZWARN_APS_WEAK) == changed
+    if changed:
+        assert t["Z"][0] == 0 and t["DELTACHI2"][0] == -gap

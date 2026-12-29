@@ -15,6 +15,7 @@ os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
 import argparse
 import datetime
+import functools
 import json
 import re
 import sys
@@ -45,7 +46,9 @@ from PyAPS.aps_utils import (
     NoSpectraError,
     add_extra_columns,
     check_and_fix_overlap,
+    dust_transmission_curve,
     gen_targlist,
+    get_sfd_ebv,
     l1_fileinfo,
     makeR,
     none_or_str,
@@ -262,7 +265,7 @@ import os as _os
 _RR_SOLVER = _os.environ.get('APS_RR_SOLVER', 'perarm').lower()
 
 # Archetype fallback rule and weak-answer mark. Both are off by default and add
-# only ZWARN bit 12 (in the doubtful mask, bits 0-15 and 20). Set by
+# only ZWARN bits 2 and 27 (_ZWARN_APS_WEAK). Set by
 # rrweave_worker(rr_swap_rule=, rr_gap_cut=), --rr_swap_rule / --rr_gap_cut, or
 # APS_RR_SWAP_RULE / APS_RR_GAP_CUT.
 #   swap rule 'flag': swapped answers are marked (no redshift change);
@@ -277,8 +280,10 @@ _RR_GAP_CUT = float(_os.environ.get('APS_RR_GAP_CUT', '0') or 0)
 # APS_RR_CONFLICT_CUT.
 _RR_CONFLICT_CUT = float(_os.environ.get('APS_RR_CONFLICT_CUT', '0') or 0)
 _CONFLICT_DV = 1500.0    # km/s; about four steps of the QSO grid (345 km/s), seven of the GALAXY grid
-_ZWARN_APS_WEAK = 4096   # bit 12; Redrock uses bits 0-11 only
-_ZWARN_APS_HINT = 8192   # bit 13: rank 0 was chosen with a class hint
+# A doubtful answer found by APS gets two bits: SMALL_DELTA_CHI2 (bit 2, in the WEAVE data model and in every documented
+# mask: "verify the classification") and bit 27, which says that APS set it and not Redrock.
+_ZWARN_APS_WEAK = 4 | (1 << 27)
+_ZWARN_APS_HINT = 1 << 28   # rank 0 was chosen with a class hint; information, not a warning
 
 # TARGCLASS hint: 'off' (default), 'warn' or 'choose' (see _apply_class_hint). Set by
 # rrweave_worker(rr_class_hint=), --rr_class_hint or APS_RR_CLASS_HINT.
@@ -305,22 +310,51 @@ _RR_ARM_BALANCE = _os.environ.get('APS_RR_ARM_BALANCE', '1').lower() not in ('0'
 _RR_SKY_VAR = _os.environ.get('APS_RR_SKY_VAR', '0').lower() not in ('0', 'false', 'no', 'off')
 
 
+# Galactic dust in the templates ('tied' solver, MOS). 'star': a STAR template may be reddened by any E(B-V) from 0 to the
+# SFD value of its line of sight, as a star can be anywhere along it. 'all': also GALAXY and QSO templates, by the full
+# SFD value. The data are not changed. Set by rrweave_worker(rr_dust=), --rr_dust or APS_RR_DUST.
+_DUST_MODES = ('off', 'star', 'all')
+_RR_DUST = _os.environ.get('APS_RR_DUST', 'off').lower()
+_DUST_MIN_EBV = 0.05    # below this the reddening over a whole LR spectrum (0.17 mag) is within the arm slope terms
+_DUST_STEP = 0.02       # mag, grid of the E(B-V) search
+
+
+# Search range prior: Redrock takes the class with the lowest chi2, although a GALAXY or QSO template tries a redshift range
+# that is 250 to 500 times wider than that of a STAR and so finds a lower chi2 in noise alone. With this switch the classes
+# are compared by chi2 + 2 ln(range), the posterior for equal class priors that are flat in velocity over each range. Set by
+# rrweave_worker(rr_range_prior=), --rr_range_prior or APS_RR_RANGE_PRIOR.
+_RR_RANGE_PRIOR = _os.environ.get('APS_RR_RANGE_PRIOR', '0').lower() not in ('0', 'false', 'no', 'off')
+
+
 # Profile: one switch for the settings found best on the test sets, by observing mode ('' = off). An option given
 # explicitly (argument or environment) wins over the profile. See doc/aps_rr.md, "Measured profile".
 _RR_PROFILE = _os.environ.get('APS_RR_PROFILE', '').lower()
 _PROFILES = {'measured': {
-    'MOS': dict(_RR_SOLVER='tied', _RR_ARM_BALANCE=False, _RR_SKY_VAR=True, _RR_SWAP_RULE='none', _RR_CONFLICT_CUT=100.0),
+    'MOS': dict(_RR_SOLVER='tied', _RR_ARM_BALANCE=False, _RR_SKY_VAR=True, _RR_SWAP_RULE='none', _RR_CONFLICT_CUT=100.0,
+                _RR_DUST='all', _RR_RANGE_PRIOR=True),
     'IFU': dict(_RR_SWAP_RULE='none', _RR_CONFLICT_CUT=float('inf'))}}
-_RR_BEFORE_PROFILE = None
+
+
+# Module switches that one run may change; rrweave_worker puts them back when it ends.
+_SWITCHES = ('_RR_SOLVER', '_RR_SWAP_RULE', '_RR_GAP_CUT', '_RR_ARM_BALANCE', '_RR_CLASS_HINT', '_RR_ASTROM_HINT',
+             '_RR_SKY_VAR', '_RR_CONFLICT_CUT', '_RR_DUST', '_RR_RANGE_PRIOR', '_RR_PROFILE')
+
+
+def _keeps_switches(func):
+    """The options of one call do not act on later calls in the same process."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        before = {name: globals()[name] for name in _SWITCHES}
+        try:
+            return func(*args, **kwargs)
+        finally:
+            globals().update(before)
+            _bind_fine_scan()
+    return wrapper
 
 
 def _use_profile(name, files, given):
-    """Set the module switches of profile `name` for the mode of `files`, except those in `given`. The values from
-    before are put back at the next call, so a profile does not leak into a later run of the same process."""
-    global _RR_BEFORE_PROFILE
-    if _RR_BEFORE_PROFILE is not None:
-        globals().update(_RR_BEFORE_PROFILE)
-        _RR_BEFORE_PROFILE = None
+    """Set the module switches of profile `name` for the mode of `files`, except those in `given`."""
     if not name:
         return {}
     if name not in _PROFILES:
@@ -329,16 +363,38 @@ def _use_profile(name, files, given):
     mode = str(fits.getheader(first, 0).get('OBSMODE', '')).strip().upper()
     values = {k: v for k, v in _PROFILES[name]['MOS' if mode == 'MOS' else 'IFU'].items()
               if k not in given and 'APS' + k not in _os.environ}
-    _RR_BEFORE_PROFILE = {k: globals()[k] for k in values}
     globals().update(values)
     print("  [APS] Redrock profile %s (%s): %s" % (name, mode or 'no OBSMODE', values))
     return values
 
 
+def _switch_cards():
+    """Header cards that say how a Redrock product was made."""
+    sky = max([c.shape[1] for c in _SKY_COMPONENTS.values()], default=0)
+    return {'RRPROF': (_RR_PROFILE or 'none', 'Redrock settings profile'),
+            'RRSOLVER': (_RR_SOLVER, 'multi-arm solver (perarm, joint, tied)'),
+            'RRARMBAL': (bool(_RR_ARM_BALANCE), 'arms rescaled to equal weight'),
+            'RRSKYVAR': (bool(_RR_SKY_VAR), 'sky fibre residual terms used'),
+            'RRSKYN': (int(sky), 'number of sky residual shapes in the fit'),
+            'RRDUST': (_RR_DUST, 'Galactic dust in templates (off, star, all)'),
+            'RRRANGE': (bool(_RR_RANGE_PRIOR), 'classes compared with the search range prior'),
+            'RRSWAP': (_RR_SWAP_RULE, 'archetype fallback rule'),
+            'RRCONFL': (str(_RR_CONFLICT_CUT), 'conflict mark cut (0 = off)'),
+            'RRGAPCUT': (float(_RR_GAP_CUT), 'chi2 gap mark cut (0 = off)'),
+            'RRTCHINT': (_RR_CLASS_HINT, 'TARGCLASS hint'),
+            'RRASHINT': (_RR_ASTROM_HINT, 'astrometry hint')}
+
+
 def _mark_conflicts(zfitall, scandata, cut):
-    """Set bit 12 on each rank 0 whose redshift is not the best one of the coarse scan, unless its chi2 gap is large."""
+    """Mark (_ZWARN_APS_WEAK) each rank 0 whose redshift is not the best one of the coarse scan, unless its chi2 gap is large.
+    A gap grows with the brightness of the target, right or wrong, so it does not excuse the two conflicts that the
+    fallback check found (bit 16: another class; bit 18: another redshift of the same class): those are always marked."""
     n_marked = 0
     for i in np.where(np.asarray(zfitall['ZNUM']) == 0)[0]:
+        if int(zfitall['ZWARN'][i]) & (65536 | 262144):
+            zfitall['ZWARN'][i] |= _ZWARN_APS_WEAK
+            n_marked += 1
+            continue
         scans = scandata.get(int(zfitall['APS_ID'][i]))
         if not scans:
             continue
@@ -365,6 +421,47 @@ def _rank0_deltachi2(chi2, z, zwarn, classes):
     other = (dv > np.minimum(limit[0], limit)) & ((zwarn & badfit_mask) == 0)
     other[0] = False
     return float(np.min(chi2[other] - chi2[0])) if np.any(other) else 0.0
+
+
+def _put_first(zfitall, rows, pick):
+    """Exchange candidate `pick` of one target with its rank 0 (rows[0])."""
+    top = rows[0]
+    for col in ('Z', 'ZERR', 'ZWARN', 'CLASS', 'SUBCLASS', 'CHI2', 'DELTACHI2', 'COEFF', 'NCOEFF', 'NPIXELS'):
+        if col in zfitall.colnames:
+            a, b = np.array(zfitall[col][top]), np.array(zfitall[col][pick])
+            zfitall[col][top], zfitall[col][pick] = b, a
+    zfitall['DELTACHI2'][top] = _rank0_deltachi2(zfitall['CHI2'][rows], zfitall['Z'][rows],
+                                                zfitall['ZWARN'][rows], zfitall['CLASS'][rows])
+
+
+def _apply_range_prior(zfitall, scandata):
+    """Compare the classes of each target by chi2 + 2 ln(redshift range searched, in ln(1+z)). A rank 0 that changes class is
+    marked (_ZWARN_APS_WEAK), because its chi2 is not the lowest one. No fit value is changed."""
+    from redrock.zfind import badfit_mask
+    n_changed = 0
+    for aps_id in np.unique(zfitall['APS_ID']):
+        scans = scandata.get(int(aps_id))
+        if not scans:
+            continue
+        ends = {}
+        for name, scan in scans.items():
+            z = np.asarray(scan['redshifts'], float)
+            ends.setdefault(str(name).split(':')[0].strip(), []).extend([np.log1p(z.min()), np.log1p(z.max())])
+        rows = np.where(zfitall['APS_ID'] == aps_id)[0]
+        rows = rows[np.argsort(np.asarray(zfitall['ZNUM'])[rows])]
+        score = np.full(len(rows), np.inf)
+        for k, i in enumerate(rows):
+            e = ends.get(str(zfitall['CLASS'][i]).strip())
+            if e and max(e) > min(e) and not int(zfitall['ZWARN'][i]) & badfit_mask:
+                score[k] = float(zfitall['CHI2'][i]) + 2.0 * np.log(max(e) - min(e))
+        best = int(np.argmin(score))
+        if not np.isfinite(score[0]) or str(zfitall['CLASS'][rows[best]]).strip() == str(zfitall['CLASS'][rows[0]]).strip():
+            continue
+        _put_first(zfitall, rows, rows[best])
+        zfitall['ZWARN'][rows[0]] |= _ZWARN_APS_WEAK
+        n_changed += 1
+    print(f"  search range prior: class of rank 0 changed for {n_changed} targets")
+    return n_changed
 
 
 def _fits_class_hint(hint, cls, z):
@@ -396,9 +493,9 @@ def _moving_cnames(files):
 
 
 def _apply_class_hint(zfitall, mode, ranks=3, stars=None, skip=()):
-    """A class hint: TARGCLASS, or STAR for the CNAMEs in `stars` when that is given. 'warn': mark (bit 12) a rank 0
+    """A class hint: TARGCLASS, or STAR for the CNAMEs in `stars` when that is given. 'warn': mark (_ZWARN_APS_WEAK) a rank 0
     that disagrees with it. 'choose': instead put the best of the first `ranks` Redrock candidates that agrees in
-    rank 0 and mark it with bit 13; bit 12 if none does. Targets without a hint, or with a CNAME in `skip`, are left
+    rank 0 and set _ZWARN_APS_HINT; _ZWARN_APS_WEAK if none does. Targets without a hint, or with a CNAME in `skip`, are left
     alone. No fit value is changed, only which candidate is rank 0."""
     if stars is None and 'TARGCLASS' not in zfitall.colnames:
         return 0
@@ -420,13 +517,8 @@ def _apply_class_hint(zfitall, mode, ranks=3, stars=None, skip=()):
         if mode != 'choose' or pick is None:
             zfitall['ZWARN'][top] |= _ZWARN_APS_WEAK
             continue
-        for col in ('Z', 'ZERR', 'ZWARN', 'CLASS', 'SUBCLASS', 'CHI2', 'DELTACHI2', 'COEFF', 'NCOEFF', 'NPIXELS'):
-            if col in zfitall.colnames:
-                a, b = np.array(zfitall[col][top]), np.array(zfitall[col][pick])
-                zfitall[col][top], zfitall[col][pick] = b, a
+        _put_first(zfitall, rows, pick)
         zfitall['ZWARN'][top] |= _ZWARN_APS_HINT
-        zfitall['DELTACHI2'][top] = _rank0_deltachi2(zfitall['CHI2'][rows], zfitall['Z'][rows],
-                                                    zfitall['ZWARN'][rows], zfitall['CLASS'][rows])
         n_changed += 1
     name = 'class' if stars is None else 'astrometry'
     print(f"  {name} hint ({mode}): rank 0 taken from another candidate for {n_changed} targets")
@@ -434,7 +526,7 @@ def _apply_class_hint(zfitall, mode, ranks=3, stars=None, skip=()):
 
 
 def _mark_small_gap(zfitall, cut):
-    """Set bit 12 on each rank 0 whose DELTACHI2 / max(1, reduced chi2) < cut."""
+    """Mark (_ZWARN_APS_WEAK) each rank 0 whose DELTACHI2 / max(1, reduced chi2) < cut."""
     rank0 = np.where(np.asarray(zfitall['ZNUM']) == 0)[0]
     dof = np.maximum(np.asarray(zfitall['NPIXELS'])[rank0].astype(float)
                      - np.asarray(zfitall['NCOEFF'])[rank0], 1.0)
@@ -469,14 +561,20 @@ def _arm_level(flux, weights):
     return max(abs(float(np.median(flux[good]))), float(error))
 
 
-def _ccd_split(weights):
-    """Index of the first pixel after the CCD gap of an arm (its longest interior run without weight), or None."""
+# Centres of the CCD gaps (the middle entry of every arm in aps_constants.gap_bands)
+_CCD_GAPS = np.array(sorted({0.5 * sum(v[1]) for v in aps_constants.gap_bands.values() if len(v) == 3}))
+
+
+def _ccd_split(wave, weights):
+    """Index of the first pixel after the CCD gap of an arm (the masked run that holds a known gap), or None. Other long
+    masked runs, such as telluric bands, are not gaps."""
     good = np.where(weights > 0)[0]
     if len(good) < 2:
         return None
-    runs = np.diff(good)
-    k = int(np.argmax(runs))
-    return int(good[k + 1]) if runs[k] > _CCD_GAP_MIN_FRACTION * len(weights) else None
+    for k in np.where(np.diff(good) > _CCD_GAP_MIN_FRACTION * len(weights))[0]:
+        if np.any((_CCD_GAPS > wave[good[k]]) & (_CCD_GAPS < wave[good[k + 1]])):
+            return int(good[k + 1])
+    return None
 
 
 # Shapes of the sky residuals per wavelength grid, from the sky fibres of the file (read_spectra; empty for cubes).
@@ -489,7 +587,7 @@ class _LevelTerms:
 
     def __init__(self, spectra, sizes, weights, flux):
         edges = np.concatenate([[0], np.cumsum(sizes)]).astype(int)
-        self.arms, columns, self.scale = [], [], []
+        self.arms, columns, self.scale, self.first = [], [], [], []      # first: position of each arm's offset column
         for k, s in enumerate(spectra):
             sl = slice(edges[k], edges[k + 1])
             level = _arm_level(flux[sl], weights[sl])
@@ -497,8 +595,9 @@ class _LevelTerms:
                 continue
             self.arms.append((s, sl))
             self.scale.append(_RR_ARM_LEVEL_SIGMA * level)
+            self.first.append(len(columns))
             shapes = [np.ones(sizes[k]), np.linspace(-1.0, 1.0, sizes[k])]
-            split = _ccd_split(weights[sl]) if _RR_CCD_STEP_SIGMA > 0 else None
+            split = _ccd_split(s.wave, weights[sl]) if _RR_CCD_STEP_SIGMA > 0 else None
             if split is not None:
                 shapes.append(_RR_CCD_STEP_SIGMA / _RR_ARM_LEVEL_SIGMA * (np.arange(sizes[k]) >= split))
             for shape in shapes:
@@ -507,11 +606,6 @@ class _LevelTerms:
                 columns.append(col)
         if not self.arms:
             return
-        self.first = []                       # position of each arm's offset column
-        pos = 0
-        for s, sl in self.arms:
-            self.first.append(pos)
-            pos += 2 + (_RR_CCD_STEP_SIGMA > 0 and _ccd_split(weights[sl]) is not None)
         sky = [_SKY_COMPONENTS.get(s.wavehash) for s in spectra]
         if all(c is not None and len(c) == n for c, n in zip(sky, sizes)):
             columns.extend(np.vstack(sky).T)
@@ -522,15 +616,42 @@ class _LevelTerms:
         self.Nf = self.WN.T.dot(flux)
         self.const = float(np.dot(flux, self.wf)) - float(self.Nf.dot(self.Kinv).dot(self.Nf))
 
-    def normal(self, tdata, i, columns):
+    def templates(self, tdata, i, columns):
+        """The first `columns` templates of trial redshift i at the resolution of each arm."""
+        return [s.Rcsr.dot(tdata[s.wavehash][i][:, :columns]) for s, _ in self.arms]
+
+    def redden(self, T, ebv):
+        return [t * (10.0 ** (-0.4 * ebv * _dust_curve(s)))[:, None] for t, (s, _) in zip(T, self.arms)]
+
+    def _eliminate(self, M, y, TN):
+        A = TN.dot(self.Kinv)
+        return M - A.dot(np.swapaxes(TN, -1, -2)) if M.ndim == 2 else M - np.einsum('eaj,ebj->eab', A, TN), y - A.dot(self.Nf)
+
+    def normal(self, T):
         """M, y of the template coefficients after elimination, and the cross terms with the eliminated columns."""
         M, y, TN = 0.0, 0.0, 0.0
-        for s, sl in self.arms:
-            T = s.Rcsr.dot(tdata[s.wavehash][i][:, :columns])
-            M = M + T.T.dot(self.w[sl, None] * T)
-            y = y + T.T.dot(self.wf[sl])
-            TN = TN + T.T.dot(self.WN[sl])
-        return M - TN.dot(self.Kinv).dot(TN.T), y - TN.dot(self.Kinv).dot(self.Nf), TN
+        for t, (s, sl) in zip(T, self.arms):
+            M = M + t.T.dot(self.w[sl, None] * t)
+            y = y + t.T.dot(self.wf[sl])
+            TN = TN + t.T.dot(self.WN[sl])
+        return (*self._eliminate(M, y, TN), TN)
+
+    def best_ebv(self, T, ebv_max, positive, nbin=100):
+        """The E(B-V) between 0 and ebv_max with which the templates T fit best. The normal equations are summed in nbin
+        wavelength bins per arm, in each of which the dust factor is taken as constant, so that a whole grid costs about
+        one solve; the caller solves again at the answer without that approximation."""
+        M, y, TN, curve = [], [], [], []
+        for t, (s, sl) in zip(T, self.arms):
+            size = -(-len(t) // nbin)
+            pad = lambda x: np.concatenate([x, np.zeros((size * nbin - len(x), x.shape[1]))]).reshape(nbin, size, -1)
+            right = np.swapaxes(pad(t), 1, 2) @ pad(np.hstack([self.w[sl, None] * t, self.wf[sl, None], self.WN[sl]]))
+            M.append(right[:, :, :t.shape[1]]); y.append(right[:, :, t.shape[1]]); TN.append(right[:, :, t.shape[1] + 1:])
+            c = _dust_curve(s)
+            curve.append(np.interp((np.arange(nbin) + 0.5) * size, np.arange(len(c)), c))
+        grid = np.linspace(0.0, ebv_max, max(int(np.ceil(ebv_max / _DUST_STEP)), 1) + 1)
+        factor = 10.0 ** (-0.4 * grid[:, None] * np.concatenate(curve))
+        M, y, TN = (np.tensordot(f, np.concatenate(x), 1) for f, x in ((factor ** 2, M), (factor, y), (factor, TN)))
+        return _peak(grid, _gains(*self._eliminate(M, y, TN), positive))
 
     def legendre(self, c, TN):
         """Offset and slope per arm (P0, P1 coefficients) that go with the template coefficients c."""
@@ -538,31 +659,121 @@ class _LevelTerms:
         return [scale * a[k:k + 2] for scale, k in zip(self.scale, self.first)]
 
 
+def _solve_scaled(M, y, positive):
+    """Coefficients of the normal equations (amplitudes >= 0 if `positive`) and the chi2 they gain; (None, -inf) if they
+    cannot be solved."""
+    from scipy.linalg import cho_solve, cholesky, solve_triangular
+    from scipy.optimize import nnls
+    d = np.sqrt(np.maximum(np.diag(M), 0.0))
+    if not np.all(d > 0):
+        return None, -np.inf
+    try:
+        L = cholesky(M / np.outer(d, d) + 1e-10 * np.eye(len(d)), lower=True)
+        c = nnls(L.T, solve_triangular(L, y / d, lower=True))[0] / d if positive else cho_solve((L, True), y / d) / d
+    except (np.linalg.LinAlgError, RuntimeError, ValueError):
+        return None, -np.inf
+    return c, float(2.0 * c.dot(y) - c.dot(M).dot(c))
+
+
+def _peak(x, value):
+    """Position of the maximum of value on the even grid x, from the parabola through the highest point and its neighbours."""
+    k = int(np.argmax(value))
+    if 0 < k < len(x) - 1:
+        a, b, c = value[k - 1:k + 2]
+        if np.isfinite(a + b + c) and a + c - 2 * b < 0:
+            return float(x[k] + 0.5 * (x[1] - x[0]) * (a - c) / (a + c - 2 * b))
+    return float(x[k])
+
+
+def _gains(M, y, positive):
+    """chi2 gained by each of a stack of normal equations (see _solve_scaled)."""
+    d = np.sqrt(np.maximum(np.einsum('eaa->ea', M), 1e-300))
+    if positive and M.shape[1] > 1:
+        return np.array([_solve_scaled(m, v, True)[1] for m, v in zip(M, y)])
+    v = y / d
+    if positive:
+        return np.maximum(v[:, 0], 0.0) ** 2
+    try:
+        c = np.linalg.solve(M / (d[:, :, None] * d[:, None, :]) + 1e-10 * np.eye(M.shape[1]), v[:, :, None])[:, :, 0]
+    except np.linalg.LinAlgError:
+        return np.array([_solve_scaled(m, w, False)[1] for m, w in zip(M, y)])
+    return np.einsum('ea,ea->e', c, v)
+
+
+_DUST_CURVES = {}       # A(wavelength) / E(B-V)_SFD per wavelength grid
+_FIT_CLASS = ''         # class of the template being fitted (set around Redrock's two scans, see _bind_fine_scan)
+
+
+def _dust_curve(spectrum):
+    key = spectrum.wavehash
+    if key not in _DUST_CURVES or len(_DUST_CURVES[key]) != len(spectrum.wave):
+        _DUST_CURVES[key] = -2.5 * np.log10(dust_transmission_curve(spectrum.wave, 1.0))
+    return _DUST_CURVES[key]
+
+
+def _set_line_of_sight_dust(targets):
+    """Give every spectrum of MOS targets the SFD E(B-V) of its position (aps_ebv), for rr_dust."""
+    pos = np.array([[float(np.ravel(t.meta.get(k, np.nan))[0]) for k in ('TARGRA', 'TARGDEC')] for t in targets])
+    ebv, good = np.zeros(len(targets)), np.isfinite(pos).all(axis=1)
+    try:
+        if good.any():
+            ebv[good] = np.nan_to_num(get_sfd_ebv(pos[good, 0], pos[good, 1]))
+    except Exception as err:      # no map installed: classify without the dust term, as before
+        print("  WARNING: rr_dust: no dust map, templates are not reddened (%s: %s)" % (type(err).__name__, err))
+        return ebv
+    for t, e in zip(targets, ebv):
+        for sp in t.spectra:
+            sp.aps_ebv = float(e)
+    print("  Galactic dust: SFD E(B-V) %.3f to %.3f (median %.3f)" % (ebv.min(), ebv.max(), np.median(ebv)))
+    return ebv
+
+
+def _template_dust(spectrum, class_name):
+    """Line-of-sight E(B-V) that rr_dust applies to templates of this class (for STAR the upper limit), or 0."""
+    ebv = getattr(spectrum, 'aps_ebv', 0.0) if _RR_DUST == 'all' or (_RR_DUST == 'star' and class_name == 'STAR') else 0.0
+    return ebv if ebv > _DUST_MIN_EBV else 0.0
+
+
+def _model_dust(target, archetype, z, class_name, subtypes, amplitudes):
+    """Dust factor per arm of the stored model of one answer of the 'tied' solver (the fit does not return it), or None."""
+    spectra = target.spectra
+    ebv = _template_dust(spectra[0], class_name) if _RR_SOLVER == 'tied' else 0.0
+    if ebv == 0:
+        return None
+    if class_name == 'STAR':
+        terms = _LevelTerms(spectra, [len(s.wave) for s in spectra], np.concatenate([s.ivar for s in spectra]), np.concatenate([s.flux for s in spectra]))
+        if not terms.arms:
+            return None
+        T = [sum(archetype.eval(n, np.array([a]), s.wave, z, R=s.R) for n, a in zip(subtypes, amplitudes))[:, None] for s, _ in terms.arms]
+        ebv = terms.best_ebv(T, ebv, True)
+    return [10.0 ** (-0.4 * ebv * _dust_curve(s)) for s in spectra]
+
+
 def _tied_calc_zchi2_batch(spectra, tdata, weights, flux, wflux, nz, nbasis, solve_matrices_algorithm=None, n_arch=0):
     """chi2 and coefficients of the 'tied' solve. The level terms are eliminated analytically; the returned chi2 is the
     minimum of chi2 + prior penalty, so a step between arms or CCDs has a cost. n_arch > 0: the first n_arch columns are
     archetypes (amplitudes >= 0) and the others Redrock's per-arm Legendre terms, which the level terms replace."""
     from redrock.zscan import HUGE_CHI2, solve_matrices
-    from scipy.linalg import cholesky, solve_triangular
-    from scipy.optimize import nnls
     terms = _LevelTerms(spectra, [tdata[s.wavehash].shape[1] for s in spectra], weights, flux)
     zchi2, zcoeff = np.full(nz, HUGE_CHI2), np.zeros((nz, nbasis))
     if not terms.arms:
         return zchi2, zcoeff
     ncol = n_arch or nbasis
+    ebv = _template_dust(spectra[0], _FIT_CLASS)
     for i in range(nz):
-        M, y, TN = terms.normal(tdata, i, ncol)
-        try:
-            if n_arch:
-                d = np.sqrt(np.maximum(np.diag(M), 0.0))
-                if not np.all(d > 0):
-                    continue
-                L = cholesky(M / np.outer(d, d) + 1e-10 * np.eye(ncol), lower=True)
-                c = nnls(L.T, solve_triangular(L, y / d, lower=True))[0] / d
-            else:
+        T = terms.templates(tdata, i, ncol)
+        if ebv > 0:
+            T = terms.redden(T, terms.best_ebv(T, ebv, bool(n_arch)) if _FIT_CLASS == 'STAR' else ebv)
+        M, y, TN = terms.normal(T)
+        if n_arch:
+            c = _solve_scaled(M, y, True)[0]
+            if c is None:
+                continue
+        else:
+            try:
                 c = solve_matrices(M, y, solve_algorithm=solve_matrices_algorithm or 'PCA', use_gpu=False)
-        except (np.linalg.LinAlgError, NotImplementedError):
-            continue
+            except (np.linalg.LinAlgError, NotImplementedError):
+                continue
         zcoeff[i, :ncol] = c
         zchi2[i] = terms.const - 2.0 * c.dot(y) + c.dot(M).dot(c)
         if n_arch and len(terms.arms) == len(spectra):
@@ -605,15 +816,15 @@ def _patched_calc_zchi2_batch(spectra, tdata, weights, flux, wflux, nz,
                reproduce zchi2. A per-arm uniform IVAR rescale leaves the
                per-arm coefficients unchanged (no prior), but NOT zchi2.
 
-    Single-spectrum input, GPU mode, or APS_RR_SOLVER='joint' delegate to the
-    upstream implementation unchanged.
+    Single-spectrum input (except with the 'tied' solver), GPU mode, or
+    APS_RR_SOLVER='joint' delegate to the upstream implementation unchanged.
 
     Prior handling: the prior matrix is scaled by each arm's fraction of the
     total weight, which is not equivalent to regularising one shared vector.
     See doc/aps_rr.md ("Per-arm chi2 modification").
     """
 
-    if _RR_SOLVER == 'tied' and not use_gpu and len(spectra) > 1:
+    if _RR_SOLVER == 'tied' and not use_gpu:
         n_arch = 0 if solver_args is None else nbasis - 2 * len(spectra)
         return _tied_calc_zchi2_batch(spectra, tdata, weights, flux, wflux, nz, nbasis, solve_matrices_algorithm, n_arch)
 
@@ -786,9 +997,31 @@ redrock.zscan.calc_zchi2_batch = _patched_calc_zchi2_batch
 import redrock.fitz as _rr_fitz
 
 
+import redrock.zfind as _rr_zfind
+_original_calc_zchi2, _original_fitz = _rr_zscan.calc_zchi2, _rr_fitz.fitz
+
+
+def _with_class(func, get_class):
+    """func, with the class of the template it fits in _FIT_CLASS while it runs."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        global _FIT_CLASS
+        _FIT_CLASS = get_class(args)
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _FIT_CLASS = ''
+    return wrapper
+
+
 def _bind_fine_scan():
-    """Give redrock.fitz the solver that goes with _RR_SOLVER (called at the start of every run)."""
-    _rr_fitz.calc_zchi2_batch = _patched_calc_zchi2_batch if _RR_SOLVER == 'tied' else _original_calc_zchi2_batch
+    """Give redrock.fitz the solver that goes with _RR_SOLVER, and tell the solver the template class when it needs it
+    (called at the start and at the end of every run)."""
+    tied = _RR_SOLVER == 'tied'
+    _rr_fitz.calc_zchi2_batch = _patched_calc_zchi2_batch if tied else _original_calc_zchi2_batch
+    dust = tied and _RR_DUST != 'off'
+    _rr_zscan.calc_zchi2 = _with_class(_original_calc_zchi2, lambda a: a[2].template.template_type) if dust else _original_calc_zchi2
+    _rr_zfind.fitz = _with_class(_original_fitz, lambda a: a[3].template_type) if dust else _original_fitz
 
 
 print("  [APS] Redrock zscan.calc_zchi2_batch patched (coarse scan + per-camera archetype solve): per-arm independent solve "
@@ -1085,6 +1318,10 @@ def rr_write_fits(outfile, ztable, dtemplates, darchetypes=None, match_table=Non
     ztable.meta['RR_V'] = (__version__, 'Redrock version')
     ztable.meta['APS_V'] = (APSVERS,'PyAPS version')
     ztable.meta['APS_RR_V'] = (aps_constants.__aps_rr_version__,'PyAPS Redrock wrapper version')
+
+    for key, card in _switch_cards().items():
+        header[key] = card
+        ztable.meta[key] = card
 
     # header['MIN_WAVE'] = lmin
     # header.comments['MIN_WAVE']= 'Min wavelength (Ang), used by APS_REDROCK'
@@ -1876,9 +2113,6 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
                 f"={z_reference:.4f})")
         trigger_str = ' + '.join(trigger_parts)
 
-        if _RR_SWAP_RULE == 'none':
-            continue
-
         # ----------------------------------------------------------------
         # Fallback rank selection
         #
@@ -1955,6 +2189,11 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
         # ----------------------------------------------------------------
         # Apply fallback
         # ----------------------------------------------------------------
+        if _RR_SWAP_RULE == 'none':
+            if fallback_idx is None or fallback_idx == 0:      # nothing to swap with: the same mark as with swaps
+                zfitall['ZWARN'][mask_znum0] |= APS_ZWARN_NO_VALID_RANK
+            continue
+
         if (_RR_SWAP_RULE == 'keep' and fallback_idx is not None and fallback_idx > 0
                 and arch_chi2 < float(targ_rows['CHI2'][fallback_idx])):
             zfitall['ZWARN'][mask_znum0] |= _ZWARN_APS_WEAK
@@ -2104,6 +2343,9 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
         print(f"    Details:")
         for entry in fallback_log:
             print(entry)
+
+    if _RR_RANGE_PRIOR:
+        _apply_range_prior(zfitall, scandata)
 
     stars = set()
     if _RR_ASTROM_HINT != 'off':
@@ -2545,6 +2787,7 @@ def gen_zspec(zbest, targets, apsmeta, dtemplates, rank=0,
         # ----------------------------------------------------------------
         # Generate one model per rank, per arm
         # ----------------------------------------------------------------
+        rank_shape = {}
         for dwc, s in enumerate(apsmeta['setups']):
             try:
                 wave = dtg.spectra[dwc].wave.copy()
@@ -2602,6 +2845,13 @@ def gen_zspec(zbest, targets, apsmeta, dtemplates, rank=0,
                                     R=dtg.spectra[dwc].R
                                 ) * (1 + z_val)
                                 model += arch_model_i
+
+                            # Dust term and arm scale of the 'tied' solver, found once for all arms of this answer
+                            key = (z_val, class_val, sub_val)
+                            if key not in rank_shape:
+                                rank_shape[key] = _model_dust(dtg, tp, z_val, class_val, subtypes, archcoeff)
+                            if rank_shape[key] is not None:
+                                model *= rank_shape[key][dwc]
 
                             # --------------------------------------------
                             # RE-FIT PER-ARM LEGENDRE CONTINUUM CORRECTION
@@ -2888,6 +3138,7 @@ def _pca_reliability_check(scandata, aps_id,
 
 ##########################################################
 
+@_keeps_switches
 def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fname = None ,zspec_fname=None, aps_ids=None, ntop=1,
     targsrvy= None, targclass = None, mask_aps_ids=None , area=None, mask_areas=None, wlranges=None, sens_corr=True,
     mask_gaps=True, safe_mask_gaps=True, vacuum=True, tellurics=False, fill_gap=False, arms_ratio=None, join_arms=False, ncpus= 1, comm=None,
@@ -2897,17 +3148,28 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     star_z_prior_sigma=None, rr_solver=None, raise_errors=False,
     rr_swap_rule=None, rr_gap_cut=None, rr_arm_balance=None,
     rr_class_hint=None, rr_astrom_hint=None, rr_sky_var=None,
-    rr_conflict_cut=None, rr_profile=None):
+    rr_conflict_cut=None, rr_profile=None, rr_dust=None, rr_range_prior=None):
 
     """
     Function description:
 
     """
 
-    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT, _RR_ARM_BALANCE, _RR_CLASS_HINT, _RR_ASTROM_HINT, _RR_SKY_VAR, _RR_CONFLICT_CUT
+    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT, _RR_ARM_BALANCE, _RR_CLASS_HINT, _RR_ASTROM_HINT, _RR_SKY_VAR, _RR_CONFLICT_CUT, _RR_DUST, _RR_RANGE_PRIOR, _RR_PROFILE
     given = {name for name, value in (('_RR_SOLVER', rr_solver), ('_RR_SWAP_RULE', rr_swap_rule), ('_RR_SKY_VAR', rr_sky_var),
-                                      ('_RR_ARM_BALANCE', rr_arm_balance), ('_RR_CONFLICT_CUT', rr_conflict_cut)) if value is not None}
-    _use_profile((_RR_PROFILE if rr_profile is None else str(rr_profile)).lower(), infiles, given)
+                                      ('_RR_ARM_BALANCE', rr_arm_balance), ('_RR_CONFLICT_CUT', rr_conflict_cut), ('_RR_DUST', rr_dust), ('_RR_RANGE_PRIOR', rr_range_prior)) if value is not None}
+    if rr_profile is not None:
+        _RR_PROFILE = str(rr_profile).lower()
+    _use_profile(_RR_PROFILE, infiles, given)
+    if rr_range_prior is not None:
+        _RR_RANGE_PRIOR = bool(rr_range_prior)
+    if rr_dust is not None:
+        _RR_DUST = str(rr_dust).lower()
+    if _RR_DUST not in _DUST_MODES:
+        raise ValueError("rr_dust must be one of %s, not %r" % (_DUST_MODES, _RR_DUST))
+    if extinction_corr and _RR_DUST != 'off':
+        print("  WARNING: extinction_corr already takes the full SFD dust out of the spectra: rr_dust is switched off")
+        _RR_DUST = 'off'
     if rr_conflict_cut is not None:
         _RR_CONFLICT_CUT = float(rr_conflict_cut)
     if rr_astrom_hint is not None:
@@ -3060,6 +3322,9 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
             arms_ratio=arms_ratio, join_arms=join_arms, collapse=collapse, catdir=catdir, caldir=caldir, configdir=configdir,ncpus= ncpus, skysub_mask_residuals=skysub_mask_residuals,
             spaxel_weighted_lsf=spaxel_weighted_lsf, extinction_corr=extinction_corr,
             extinction_ebv_scale=extinction_ebv_scale, extinction_mapdir=extinction_mapdir)
+
+        if _RR_DUST != 'off' and _RR_SOLVER == 'tied':
+            _set_line_of_sight_dust(targets)
 
         if raise_errors and not any(np.any(sp.ivar > 0) for tg in targets for sp in tg.spectra):
             raise NoSpectraError("no valid pixel in the selected spectra")
@@ -3731,9 +3996,16 @@ def rrweave(options=None, comm=None):
                                      help="'measured': the settings found best on the test sets for the observing mode; "
                                           "options given explicitly win. Default: $APS_RR_PROFILE or none.")),
             (("--rr_conflict_cut",), dict(type=float, default=None, required=False,
-                                     help="mark (ZWARN bit 12) answers whose redshift is not the coarse scan's best, unless "
+                                     help="mark (ZWARN bits 2 and 27) answers whose redshift is not the coarse scan's best, unless "
                                           "DELTACHI2 / max(1, reduced chi2) reaches this; inf: all of them. "
                                           "Default: $APS_RR_CONFLICT_CUT or 0 (off).")),
+            (("--rr_dust",), dict(type=str, default=None, required=False, choices=list(_DUST_MODES),
+                                     help="MOS, solver 'tied': redden STAR templates by a fitted E(B-V) between 0 and the SFD "
+                                          "value ('star'), and GALAXY and QSO templates by the SFD value too ('all'). "
+                                          "Default: $APS_RR_DUST or off.")),
+            (("--rr_range_prior",), dict(type=str2bool, default=None, required=False,
+                                     help="compare the classes by chi2 + 2 ln(redshift range searched) instead of chi2 alone. "
+                                          "Default: $APS_RR_RANGE_PRIOR or off.")),
             (("--rr_sky_var",), dict(type=str2bool, default=None, required=False,
                                      help="add the excess variance of the sky fibres of the same file (sky line "
                                           "residuals) to all spectra. Default: $APS_RR_SKY_VAR or off.")),
@@ -3741,12 +4013,12 @@ def rrweave(options=None, comm=None):
                                      help="rescale each arm's inverse variance to equal weight. Default: "
                                           "$APS_RR_ARM_BALANCE or on.")),
             (("--rr_swap_rule",), dict(type=str, default=None, required=False, choices=list(_SWAP_RULES),
-                                     help="archetype fallback: 'flag' marks swapped answers (ZWARN bit 12); "
+                                     help="archetype fallback: 'flag' marks swapped answers (ZWARN bits 2 and 27); "
                                           "'keep' also keeps the archetype answer with the lower chi2; "
                                           "'none' never swaps. "
                                           "Default: $APS_RR_SWAP_RULE or off.")),
             (("--rr_gap_cut",), dict(type=float, default=None, required=False,
-                                     help="mark (ZWARN bit 12) answers with DELTACHI2 / max(1, reduced chi2) "
+                                     help="mark (ZWARN bits 2 and 27) answers with DELTACHI2 / max(1, reduced chi2) "
                                           "below this. Default: $APS_RR_GAP_CUT or 0 (off).")),
         ],
     )
@@ -3889,7 +4161,8 @@ def rrweave(options=None, comm=None):
         star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_swap_rule=args.rr_swap_rule, rr_gap_cut=args.rr_gap_cut,
         rr_arm_balance=args.rr_arm_balance, rr_class_hint=args.rr_class_hint,
         rr_astrom_hint=args.rr_astrom_hint, rr_sky_var=args.rr_sky_var,
-        rr_conflict_cut=args.rr_conflict_cut, rr_profile=args.rr_profile)
+        rr_conflict_cut=args.rr_conflict_cut, rr_profile=args.rr_profile, rr_dust=args.rr_dust,
+        rr_range_prior=args.rr_range_prior)
 
     ## Please note, if you set return_outputs=True, then the rrweave_worker function will return
     ## scandata, zbest, zspec, zfitall

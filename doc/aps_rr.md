@@ -479,9 +479,9 @@ values previously listed here didn't match the installed redrock version
 and would have misidentified which bit is which. `_apply_archetype_fallback`'s
 tier-2 BAD_MINFIT relaxation, `APS_MINFIT_RELAXED` bit 26 below, tests
 `redrock_zwarn & ~1024`, i.e. bit 10.) Bits 12-15 are reserved for future
-Redrock use and are never set by APS.
+Redrock use and are never set by APS. APS sets bit 2 itself in one case: together with bit 27 (below).
 
-### APS extended bits (16-23)
+### APS extended bits (16-28)
 
 | Bit | Value | Name | Description |
 |-----|-------|------|-------------|
@@ -496,6 +496,8 @@ Redrock use and are never set by APS.
 | 24 | 16777216 | APS_TARGETING_OVERRIDE | Class-mismatch trigger suppressed / ratio threshold widened because targeting corroborated the archetype's class over the coarse scan's |
 | 25 | 33554432 | APS_ARCHETYPE_Z_IMPROVED | Z-shift trigger suppressed, z_reference set to the archetype's own z, because its chi2 was at least as good as the coarse scan's own best |
 | 26 | 67108864 | APS_MINFIT_RELAXED | Fallback rank substitution found no same-class candidate passing the strict ZWARN<=2 filter, but found one whose only extra flag is BAD_MINFIT (bit 10) — used as a second-tier candidate rather than keeping a worse-chi2 wrong-class answer |
+| 27 | 134217728 | APS_DOUBTFUL | A check of APS (`--rr_swap_rule`, `--rr_gap_cut`, `--rr_conflict_cut`, `--rr_range_prior` or a class hint) finds the answer doubtful. Always set together with bit 2, so that every mask that already rejects SMALL_DELTA_CHI2 (`0x3FF`, `ZWARN == 0`) also rejects these; bit 27 tells them from Redrock's own bit 2 |
+| 28 | 268435456 | APS_CLASS_HINT_USED | Rank 0 was chosen with a class hint (`choose`); information, not a warning |
 
 **Which bits mark a doubtful redshift:** bits 0-15 and 20. **Bit 21 does not** (28 December 2026): in tests on
 targets and IFU patches observed twice, fits carrying it agreed between the two visits more often than fits without
@@ -1281,10 +1283,10 @@ simultaneously via an internal threading lock.
 
 ## Fallback rule and weak-answer mark (off by default)
 `--rr_swap_rule flag` marks answers that the archetype fallback swapped; `keep` also keeps the archetype answer
-when its chi2 is lower. `--rr_gap_cut N` marks answers with DELTACHI2 / max(1, reduced chi2) below N. The mark is
-ZWARN bit 12. `--rr_arm_balance False` switches the equal-weight rescaling of the arms off.
-`--rr_class_hint warn|choose` uses TARGCLASS as a hint: a disagreeing answer is marked (bit 12), or the best
-agreeing Redrock candidate becomes rank 0 and is marked (bit 13). After a swap DELTACHI2 is recomputed over the final list. With both off nothing changes.
+when its chi2 is lower; `none` never swaps. `--rr_gap_cut N` marks answers with DELTACHI2 / max(1, reduced chi2) below N. The mark is
+ZWARN bits 2 and 27. `--rr_arm_balance False` switches the equal-weight rescaling of the arms off.
+`--rr_class_hint warn|choose` uses TARGCLASS as a hint: a disagreeing answer is marked (bits 2 and 27), or the best
+agreeing Redrock candidate becomes rank 0 and is marked (bit 28). After a swap DELTACHI2 is recomputed over the final list. With both off nothing changes.
 
 
 `--rr_astrom_hint warn|choose` (MOS only) does the same with a STAR hint for targets whose FIBTABLE astrometry says
@@ -1293,15 +1295,29 @@ QSOs exceed either, on 5643 development fibres). It runs before the TARGCLASS hi
 then leaves those targets alone. It uses no redshift from any survey. Do not use it for IFU patches.
 
 ## Measured profile (`--rr_profile measured`, off by default)
-One switch for the settings found best on test sets with public redshifts. An option given explicitly wins.
+One switch for the settings found best on test sets with public redshifts. An option given explicitly wins. It can be
+given to `aps_rr.py`, `aps_ifu_prepare.py` and `aps_squeze.py`, as the optional key `rr_profile` of the script
+parameters file (MOS Redrock and IFU preparation steps), or as `APS_RR_PROFILE`. The options of one call do not act on
+later calls in the same process.
 
 | Setting | MOS | IFU |
 |---|---|---|
 | `--rr_solver` | `tied` | `perarm` (unchanged) |
 | `--rr_arm_balance` | False | True (unchanged) |
 | `--rr_sky_var` | True | no effect (a cube has no sky fibres) |
+| `--rr_dust` | `all` | `off` |
+| `--rr_range_prior` | True | False (no gain in cubes) |
 | `--rr_swap_rule` | `none` | `none` |
 | `--rr_conflict_cut` | 100 | inf |
+
+**Header keys.** Both extensions of every Redrock product say how it was made: `RRPROF` (profile), `RRSOLVER`, `RRARMBAL`,
+`RRSKYVAR`, `RRSKYN` (number of sky residual shapes fitted), `RRDUST`, `RRRANGE`, `RRSWAP`, `RRCONFL`, `RRGAPCUT`,
+`RRTCHINT`, `RRASHINT`.
+
+**CHI2 and DELTACHI2 are on another scale with this profile.** Without the arm balancing they use the errors of the L1
+files (plus the sky residual variance), and the tied solver adds the penalty of the level terms to chi2 and does not
+give each arm its own coefficients. Do not compare them with, or use cuts tuned on, products made with other settings:
+check `RRSOLVER` and `RRARMBAL` first.
 
 **Tied solver.** All arms share one set of template coefficients, in the coarse scan, the fine scan and the archetype
 fit. What is not the source is fitted with it as additive terms with Gaussian priors, eliminated analytically, and
@@ -1309,11 +1325,13 @@ their penalty is part of chi2:
 - offset and slope per arm, width 0.15 of the arm's flux level (`APS_RR_ARM_LEVEL_SIGMA`). The flux ratio of the arms in
   their overlap scatters by 0.15 (LIFU patches) and 0.17 (MOS stacks);
 - a step at the CCD gap of each arm, width 0.05 of the level (`APS_RR_CCD_STEP_SIGMA`). Medians on MOS stacks in dark
-  fields: 0.01 to 0.04 (LR), 0.05 to 0.10 in HR. Without it a step looks like a 4000 A break or a Lyman-alpha break just at the gap;
+  fields: 0.01 to 0.04 (LR), 0.05 to 0.10 in HR. Without it a step looks like a 4000 A break or a Lyman-alpha break just
+  at the gap. Its place is the masked run that holds a known gap (`aps_constants.gap_bands`), never a masked telluric band;
 - the shared shapes of the sky residuals (below), one amplitude each for all arms, width 1 (one standard deviation of
   the sky fibres).
 
-The stored model spectrum holds the template part and the offset and slope per arm, not the step and the sky shapes.
+A file with one arm only uses the same solver. The stored model spectrum holds the template part (with its dust) and the
+offset and slope per arm, not the step and the sky shapes.
 
 **Sky residuals (`--rr_sky_var`, MOS).** Both parts come from the sky fibres (TARGUSE `S`) of the same file.
 - Variance: at each wavelength the variance of the sky fibres beyond their own errors is added to all fibres. The L1 errors
@@ -1324,8 +1342,49 @@ The stored model spectrum holds the template part and the offset and slope per a
 
 With fewer than 10 sky fibres nothing is added.
 
-**Conflict mark (`--rr_conflict_cut`).** ZWARN bit 12 is set when the best redshift of the coarse scan is not the one of the
+**Galactic dust (`--rr_dust star|all`, MOS, tied solver).** Redrock's templates are free of dust. With one set of
+coefficients for all arms a reddened star has no matching STAR template and is taken for a QSO at z 3 to 6.6, whose
+Lyman-alpha forest also removes the blue light. The option puts the dust into the templates, not out of the data:
+- STAR: the template is multiplied by 10^(-0.4 k(lambda) E), with E fitted between 0 and the SFD value of the line of sight,
+  because a star can be anywhere along it. The same E is found again in the coarse scan, fine scan and archetype fit;
+- GALAXY and QSO (`all`): the full SFD value, not fitted. It is behind all of the dust, and its own dust is part of the
+  templates.
+
+The map, law and units are those of `extinction_corr` (SFD98 values, Fitzpatrick 1999, R_V = 3.1, with the 2011
+recalibration in the curve). Below E(B-V) = 0.05 the term is off: the arm slopes cover it. Without a map a warning is
+printed and nothing is reddened. Do not combine it with `--extinction_corr`, which takes the full column out of
+the data, too much for a star in front of it: `rr_dust` is then switched off with a warning.
+
+**Search range (`--rr_range_prior`).** Redrock compares the classes by their lowest chi2 only. A QSO or GALAXY template is
+tried over a range in ln(1+z) of 2.0 or 1.0, a STAR over 0.004, so noise alone gives the first two a lower minimum. The
+classes are compared by chi2 + 2 ln(range), the posterior for equal class priors that are flat in velocity: a STAR wins if
+it is less than 12.4 behind a QSO or 11.0 behind a GALAXY. No constant is tuned. An answer that changes class is marked
+(bits 2 and 27), and its DELTACHI2 is negative.
+
+**Conflict mark (`--rr_conflict_cut`).** ZWARN bits 2 and 27 are set when the best redshift of the coarse scan is not the one of the
 answer (1500 km/s) and DELTACHI2 / max(1, reduced chi2) is below the cut. 100 is the level that 1 of 180 LR sky fibres,
 which hold no source, exceeds. In cubes chi2 gaps are large for wrong answers too, so there every conflict is marked.
+Conflicts that the fallback check found (bit 16, another class; bit 18, another redshift) are marked whatever the gap.
 
-**No swap (`--rr_swap_rule none`).** The archetype fallback changes nothing; its trigger bits 16-18 are still set.
+**No swap (`--rr_swap_rule none`).** The archetype fallback changes nothing; its trigger bits 16-18 are still set, and bit 20 when
+no candidate would have been valid.
+
+**Results on development targets** (these were looked at while the settings were chosen; "silent" = wrong with none of ZWARN bits
+0-15 or 20 set; before = all options off):
+
+| Targets | n | right, before -> after | silent, before -> after |
+|---|---|---|---|
+| Fixed set, LR stacks | 363 | 301 -> 344 | 60 -> 10 |
+| Fixed set, HR stacks | 167 | 166 -> 166 | 1 -> 0 |
+| Fixed set, single exposures | 96 | 78 -> 93 | 15 -> 3 |
+| LR stacks of any S/N (median 1.4) | 659 | 390 -> 519 | 234 -> 26 |
+| Plane stars, five dustiest fields | 150 | 110 -> 149 | 27 -> 0 |
+| Plane stars LR | 270 | 199 -> 266 | 34 -> 2 |
+| Plane stars HR | 120 | 111 -> 119 | 7 -> 0 |
+| LR stars at S/N below 5 only | 139 | 85 -> 77 | 45 -> 10 |
+
+Known cost: below S/N 2 the tied solver finds fewer LR stars than the old one; most of those are now warned.
+
+Simulated archetypes behind dust, added to real sky fibres (S/N 2.5 and 20). Right answers at a map E(B-V) of 1.5 to 3: STAR 127 -> 157 of
+157, GALAXY 56 -> 148 of 156, QSO 7 -> 150 of 155; at 0 to 0.1 dust the term changes nothing. This is a best case: the
+simulation uses the same dust law, map value and archetypes as the fit.
