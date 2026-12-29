@@ -649,7 +649,7 @@ The calibration gives the FWHM (Å) against *observed* wavelength; the spectra a
 | `EMI_FLUX_ABSOLUTE` | `1` | `FLUX_<line>`: observed line flux, in the unit of the spectrum times Å. `AMPL_<line>`: height of the line in the spectrum. `AON_<line>`: `AMPL` over the error at the line. `0`: as before (template weight over template scale). |
 | `EMI_MC_LINES` | `1` | Monte Carlo errors of the lines from simulated lines with the noise of the error spectrum. `0`: as before. |
 | `EMI_MASK_STELLAR_FIT` | `1` | The stellar fit that gives the continuum under the lines leaves out 800 km/s on each side of the strong emission lines. `0`: they are fitted as stars, as before; strong lines then lose flux and width. |
-| `PPXF_MASK_EMISSION` | `0` | `1`: the same mask in the first stellar fit, which gives `V`, `SIGMA`, `H3`, `H4`. Off by default because it changes the stellar kinematics of galaxies with emission lines. |
+| `PPXF_MASK_EMISSION` | `1` | The same mask in the first stellar fit, which gives `V`, `SIGMA`, `H3`, `H4`, but without He I 5876, which is next to stellar Na D. `0`: as before. |
 
 The same keys, except `EMI_SCALE_ALL_GROUPS`, act on MOS (`aps_mosExGal`).
 

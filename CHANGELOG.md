@@ -45,9 +45,12 @@ results of the IFU. Products made before must not be mixed with new ones.
   `EMI_MC_LINES: 0` gives the former ones. Formal errors of flux and amplitude come from the fit (before: one constant).
 - The stellar fit that gives the continuum under the lines (IFU and MOS) did not leave out the emission lines: strong lines
   lifted the continuum and lost flux and width. 800 km/s on each side of the strong lines are now left out.
-  `EMI_MASK_STELLAR_FIT: 0` gives the former behaviour. The first stellar fit (`V`, `SIGMA`) does not leave
-  them out either; it is not changed, but `PPXF_MASK_EMISSION: 1` does it (off by default). Very strong lines can move `V`
-  by hundreds of km/s, and the line fit then fails.
+  `EMI_MASK_STELLAR_FIT: 0` gives the former behaviour. The first stellar fit, which gives `V` and `SIGMA`,
+  did not leave them out either and now does (`PPXF_MASK_EMISSION: 0`: as before; He I 5876 stays in, its mask would hide part of Na D). Very strong lines moved `V` by hundreds
+  of km/s, and the line fit then failed.
+- `EBMV` of the emission-line tables is the Galactic E(B-V) the spectrum was corrected for (before: NaN), `ERR_EBMV` 16 per
+  cent of it. At |b| < 5 deg the SFD map is not reliable: `ERR_EBMV` is NaN, the headers have `EBMVFLAG` 1 and the number of
+  such values in `EBMVNLOW`, and the log warns. The correction is still applied.
 - `EW_<line>` took the continuum at `rest wavelength x (1 + z)` on the rest-frame axis, that is at the wrong place.
 - IFU RVSpecFit and FERRE use the resolution curve of the bin, which they were given but did not use. The models are
   broadened from the width of the templates to that of the data; where the data are sharper than the templates nothing

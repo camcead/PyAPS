@@ -120,6 +120,13 @@ def test_strong_lines_are_kept_out_of_the_continuum_fit():
     assert np.array_equal(aps_line_flux.continuum_pixels(good, lam, configs={'EMI_MASK_STELLAR_FIT': 0}), good)
     near = np.flatnonzero(np.abs(lam - 4861.3) < 15.0)                        # nothing else left: no mask
     assert np.array_equal(aps_line_flux.continuum_pixels(near, lam), near)
-    first_fit = dict(key='PPXF_MASK_EMISSION', default=0)                      # off unless asked for
-    assert np.array_equal(aps_line_flux.continuum_pixels(good, lam, configs={}, **first_fit), good)
-    assert len(aps_line_flux.continuum_pixels(good, lam, configs={'PPXF_MASK_EMISSION': 1}, **first_fit)) < len(good)
+    assert len(aps_line_flux.continuum_pixels(good, lam, configs={}, key='PPXF_MASK_EMISSION')) < len(good)
+    assert np.array_equal(aps_line_flux.continuum_pixels(good, lam, configs={'PPXF_MASK_EMISSION': 0}, key='PPXF_MASK_EMISSION'), good)
+
+
+def test_line_mask_leaves_sodium_whole():
+    lam = np.exp(np.arange(np.log(5700.0), np.log(6100.0), 1e-4))
+    out = np.setdiff1d(np.arange(len(lam)), aps_line_flux.continuum_pixels(np.arange(len(lam)), lam))
+    assert lam[out].min() < 5870.0 and 5881.0 < lam[out].max() < 5884.0          # He I 5876 yes, Na D 5890 + 5896 no
+    kinematics = aps_line_flux.continuum_pixels(np.arange(len(lam)), lam, key='PPXF_MASK_EMISSION', lines=aps_line_flux.KINEMATIC_LINES)
+    assert len(kinematics) == len(lam)

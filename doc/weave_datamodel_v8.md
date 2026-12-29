@@ -909,6 +909,10 @@ double-parameterisation per ppxf's own documentation). Removed from this
 column list as aspirational rather than real, to avoid a future reader
 expecting a column that was never populated.
 
+**EBMV/ERR_EBMV** (one value per row) are the Galactic foreground E(B-V) in mag that the spectrum was corrected for
+(SFD98) and its error (16 per cent). `ERR_EBMV` is NaN at |b| < 5 deg, where the map is not reliable, and for a value set
+in the parameter file. The headers have `EBMVFLAG` (1: values at |b| < 5 deg) and `EBMVNLOW` (how many).
+
 **PPXF/EMIPPXF/LS output headers** (added 1 Sep 2026) also carry the
 *Galactic* foreground extinction actually applied upstream (SFD98+
 Fitzpatrick99, before any fit ran — see `doc/aps_rr.md`'s "Reused for
