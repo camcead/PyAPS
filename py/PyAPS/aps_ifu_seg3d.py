@@ -2647,13 +2647,17 @@ def run_seg3d(
                   f"candidates (radius={group_radius_px}px), sizes={sizes} -- see group_id/"
                   f"n_group_lines in the candidate table")
 
-    searched = covered
+    searched = covered.copy()
+    if spatial_bin > 1:          # the binning drops the rows and columns past the last whole bin
+        searched[covered.shape[0] // spatial_bin * spatial_bin:] = False
+        searched[:, covered.shape[1] // spatial_bin * spatial_bin:] = False
     if left_out is not None:
-        searched = covered & ~left_out
-    elif bmask is not None and spatial_bin > 1:
-        searched = covered & ~np.repeat(np.repeat(bmask, spatial_bin, 0), spatial_bin, 1)[:covered.shape[0], :covered.shape[1]]
+        searched &= ~left_out
     elif bmask is not None:
-        searched = covered & ~bmask
+        full = np.zeros(covered.shape, bool)
+        up = np.repeat(np.repeat(bmask, max(spatial_bin, 1), 0), max(spatial_bin, 1), 1)[:covered.shape[0], :covered.shape[1]]
+        full[:up.shape[0], :up.shape[1]] = up
+        searched &= ~full
     if static_mask or left_out is not None:
         write_searched(outpath, searched, covered, native_wcs, mode, exclusions if static_mask else None,
                        [t for t in (table, flipped_table) if t is not None])

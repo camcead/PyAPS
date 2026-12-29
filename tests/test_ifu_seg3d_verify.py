@@ -33,7 +33,7 @@ def line_profile(wave_A, centre=LINE, fwhm=WIDTH):
     return np.exp(-0.5 * ((wave_A - centre) / sigma) ** 2) * STEP / (np.sqrt(2 * np.pi) * sigma)
 
 
-def load_synthetic(path, pair="FIBRE"):
+def load_synthetic(path, pair="FIBRE", noss=True):
     """the synthetic single files of these tests (APSOB reads real L1 headers, which they lack)"""
     with fits.open(path) as hdul:
         arm = hdul[1].name.split("_")[0]
@@ -274,6 +274,25 @@ def test_run_seg3d_is_unchanged_without_verification(tmp_path, monkeypatch):
     out = run(tmp_path, cube)
     assert "exp_score" not in out["table"].colnames and "exposure_snr" in out["table"].colnames
     assert out["verification"] is None and out["flipped_table"] is None
+
+
+def test_a_cube_whose_size_is_no_multiple_of_the_bin(tmp_path, monkeypatch):
+    cube = write_field(tmp_path, [(0.0, 0.0, 1.5, 80.0, None)])
+    cube_with_line(monkeypatch, cube)
+    load = seg3d.load_wavelength_range
+    yy, xx = np.mgrid[:NY, :NX]
+
+    def with_a_star(*args, **kwargs):
+        found = load(*args, **kwargs)
+        found.collapse = 1.0 + 500.0 * np.exp(-0.5 * ((yy - 10) ** 2 + (xx - 10) ** 2) / 4.0)
+        return found
+
+    monkeypatch.setattr(seg3d, "load_wavelength_range", with_a_star)
+    out = seg3d.run_seg3d([cube], "x", str(tmp_path), spatial_bin=5, pixscale_arcsec=PIX, spatial_fwhm_arcsec=3.0)
+    whole = NY // 5 * 5
+    assert out["n_bright_masked"] > 0 and out["searched"].shape == (NY, NX)
+    assert not out["searched"][whole:].any() and not out["searched"][:, whole:].any()
+    assert out["searched"][30, 30] and not out["searched"][10, 10]
 
 
 def test_the_same_input_gives_the_same_tables(tmp_path, monkeypatch):
