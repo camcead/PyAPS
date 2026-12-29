@@ -10,7 +10,10 @@
  * scale or quantity therefore only replaces an array and redraws; nothing is built again, whatever the number of points.
  *
  * The map starts on an empty sky served by the explorer itself, so it appears at once and works without any sky server. The DSS
- * image is asked for only while its box is ticked, from the first server that answers.
+ * image is asked for only while its box is ticked: from the copy on the explorer's own server if there is one, else from the first
+ * outside server that answers. Opened from weaveOR, the page never asks an outside server, which would learn the observed field
+ * (data-outside="no" on the box of the map; the page's Content-Security-Policy refuses it as well), and the parts of Aladin that
+ * need one are left out.
  */
 (function () {
   "use strict";
@@ -68,6 +71,13 @@
     if (tries > 0) { requestAnimationFrame(function () { whenLaidOut(div, then, tries - 1); }); }
   }
 
+  function mayAskOthers() { return document.getElementById("aladin-div").dataset.outside !== "no"; }
+
+  function imageSources() {
+    var own = document.getElementById("aladin-div").dataset.sky;
+    return (own ? [{ name: "this server", url: new URL(own, document.baseURI).href }] : []).concat(mayAskOthers() ? DSS : []);
+  }
+
   function create(div) {
     if (aladin || !wanted) { return; }
     aladin = window.A.aladin("#aladin-div", {
@@ -77,6 +87,7 @@
       cooFrame: "ICRS",
       projection: "SIN",
       showCooGridControl: true,
+      showLayersControl: mayAskOthers(),  // it looks up surveys, catalogues and names elsewhere
       log: false,  // Aladin would send the position and the address of this page to its makers
       showFullscreenControl: false  // it leaves the box of the map and breaks the page
     });
@@ -122,7 +133,8 @@
   }
 
   function firstAnswering(sources) {
-    if (!sources.length) { return Promise.reject(new Error("no sky image server can be reached from this browser")); }
+    if (!sources.length) { return Promise.reject(new Error(
+      mayAskOthers() ? "no sky image server can be reached from this browser" : "not available on this server")); }
     var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 4000);
     return fetch(sources[0].url + "/properties", { mode: "cors", signal: stop.signal }).then(function (r) {
       clearTimeout(timer);
@@ -134,7 +146,7 @@
   function applyImage() {
     if (!aladin) { return; }
     if (showImage && !image) {
-      image = firstAnswering(DSS).then(function (source) {
+      image = firstAnswering(imageSources()).then(function (source) {
         aladin.setBaseImageLayer(source.url);
         note("");
         console.info("PyAPS: DSS image from " + source.name);

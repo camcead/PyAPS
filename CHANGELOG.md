@@ -23,6 +23,8 @@ All notable changes to PyAPS are documented here. The format follows
 
 - Smoothing (display only), full flux range and keep zoom for the spectra. The browser remembers them.
 - Every browser tab has a session of its own: two datasets can be open side by side.
+- The sky image can come from the explorer's own server (`tools/mirror_sky.py`, `PYAPS_EXPLORER_SKY_DIR`). Opened from weaveOR, a
+  page loads nothing from other servers.
 
 ### Fixed (explorer, 2026-12-29)
 
@@ -31,6 +33,7 @@ All notable changes to PyAPS are documented here. The format follows
 - The masked ranges of the IFU emission tab came from a list of pixel numbers read as flags, so they were at the wrong
   wavelengths. Models are no longer drawn as zero in masked ranges.
 - Session handling and access checks of the shared server are stricter.
+- With weaveOR's sign-in the surveys of L2 MOS products are checked as well, and a file without a survey name is refused.
 - The sky map no longer reports its use to the makers of Aladin Lite.
 - A failed link or load says why.
 

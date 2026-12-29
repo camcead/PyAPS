@@ -462,17 +462,24 @@ def test_load_handlers_reject_cleanly_on_kind_mismatch_instead_of_crashing(monke
         _DEFAULT_BUNDLE.slots.update(saved_slots)
 
 
-def test_verify_l1_surveys_allowed(monkeypatch):
+def test_verify_surveys_allowed(monkeypatch):
+    check = auth.verify_surveys_allowed
     monkeypatch.setattr(auth, "REQUIRE_WEAVEOR_AUTH", False)
-    # No-op when the mode is off, regardless of content.
-    assert auth.verify_l1_surveys_allowed(["WS9999"], ["WL2022A1"]) is None
+    assert check(["WS9999"], ["WL2022A1"], every=True) is None  # no weaveOR, no check
+    assert check([], [], every=True) is None
 
     monkeypatch.setattr(auth, "REQUIRE_WEAVEOR_AUTH", True)
-    assert auth.verify_l1_surveys_allowed([], ["WL2022A1"]) is None  # nothing to check
-    assert auth.verify_l1_surveys_allowed(["WL2022A1"], ["WL2022A1", "WL2022A2"]) is None
-    error = auth.verify_l1_surveys_allowed(["WL2022A1", "WS9999"], ["WL2022A1"])
-    assert error is not None
-    assert "WS9999" in error
+    for every in (True, False):
+        assert check(["WL2022A1"], ["WL2022A1", "WL2022A2"], every) is None
+        assert "WS9999" in check(["WS9999"], ["WL2022A1"], every)
+        assert check(["WL2022A1 "], ["WL2022A1"], every) is None
+        for nothing in ([], None, ["", "  "]):
+            assert "No survey" in check(nothing, ["WL2022A1", ""], every)
+        for nobody in ([], None, [""]):
+            assert check(["WL2022A1"], nobody, every)
+    # an exposure shared by two surveys
+    assert "WS9999" in check(["WL2022A1", "WS9999"], ["WL2022A1"], every=True)
+    assert check(["WL2022A1", "WS9999"], ["WL2022A1"], every=False) is None
 
 
 def test_weaveor_entry_redirect_via_real_test_client(monkeypatch):

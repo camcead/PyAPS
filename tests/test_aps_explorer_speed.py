@@ -258,6 +258,59 @@ def test_an_exposure_of_other_surveys_is_not_even_loaded(monkeypatch):
     assert len(loaded) == 1 and ex._auth._AUTH_SLOT in bundle.slots
 
 
+def _l2_file(folder, codes, table="CLASS_TABLE", column="TARGSRVY"):
+    from astropy.io import fits
+
+    columns = [fits.Column("APS_ID", "J", array=np.arange(len(codes))),
+               fits.Column(column, "36A", dim="(12,3)", array=np.array(codes, dtype="U12"))]
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns(columns, name=table)]).writeto(folder / "x_APS.fits")
+
+
+@pytest.mark.parametrize("codes, person, opens", [
+    ([["SURVEYA"] * 3, [""] * 3], ["SURVEYA"], True),
+    ([["SURVEYA"] * 3, ["SURVEYB"] * 3, [""] * 3], ["SURVEYB"], True),  # shared exposure: one of its surveys is enough
+    ([["SURVEYA"] * 3, ["SURVEYB"] * 3], ["SURVEYC"], False),
+    ([["SURVEYA"] * 3], [], False),
+    ([[""] * 3, [""] * 3], ["SURVEYA", ""], False),  # no survey at all
+])
+def test_an_l2_mos_file_is_checked_before_it_is_loaded(monkeypatch, tmp_path, codes, person, opens):
+    from PyAPS import aps_explorer as ex
+
+    _l2_file(tmp_path, codes)
+    loaded = []
+    monkeypatch.setattr(ex._auth, "REQUIRE_WEAVEOR_AUTH", True)
+    monkeypatch.setattr(ex, "aps_file_info", lambda path: {"schema": "mos"})
+    monkeypatch.setattr(ex, "_route_and_load_l2", lambda *a: loaded.append(a) or 1)
+    claims = {"user": "u", "kind": "l2", "outpath": str(tmp_path), "headname": "x", "allowed_surveys": person}
+    answer, bundle = _handoff(monkeypatch, claims)
+    assert (len(loaded) == 1) is opens and (ex._auth._AUTH_SLOT in bundle.slots) is opens
+    assert ("handoff-error" in str(answer)) is not opens and str(tmp_path) not in str(answer)
+
+
+def test_l2_files_without_the_survey_column(monkeypatch, tmp_path):
+    from PyAPS import aps_explorer as ex
+
+    _l2_file(tmp_path, [["A"] * 3], column="OTHER")
+    monkeypatch.setattr(ex, "aps_file_info", lambda path: {"schema": "mos"})
+    assert ex._l2_surveys(tmp_path, "x") == []  # refused
+    monkeypatch.setattr(ex, "aps_file_info", lambda path: {"schema": "ifu_exgal"})
+    assert ex._l2_surveys(tmp_path, "x") is None  # IFU products never have one: left to weaveOR
+
+
+def test_every_l1_file_of_a_link_needs_a_survey(monkeypatch):
+    from PyAPS import aps_explorer as ex
+
+    loaded, surveys = [], {"/x/a.fit": ["SURVEYA"], "/x/b.fit": []}
+    monkeypatch.setattr(ex._auth, "REQUIRE_WEAVEOR_AUTH", True)
+    monkeypatch.setattr(ex, "_load_l1", lambda args: loaded.append(args) or 1)
+    monkeypatch.setattr(ex, "l1_fileinfo", lambda files, **k: {"srvys": [s for f in files for s in surveys[f]]})
+    claims = {"user": "u", "kind": "l1", "infiles": ["/x/a.fit", "/x/b.fit"], "allowed_surveys": ["SURVEYA"]}
+    assert "No survey" in str(_handoff(monkeypatch, claims)[0]) and not loaded
+    surveys["/x/b.fit"] = ["SURVEYA"]
+    _handoff(monkeypatch, claims)
+    assert len(loaded) == 1
+
+
 # --------------------------------------------------------------------------- #
 # Figures as they are sent
 # --------------------------------------------------------------------------- #

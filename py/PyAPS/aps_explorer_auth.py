@@ -22,8 +22,9 @@ path someone types into the sidebar form: `aps_utils.l1_fileinfo(...)
 ["srvys"]` gives a fast, catalog-only set of TARGSRVY codes for an *L1*
 file, but L2 IFU-schema products (ExGal/Gal) carry no survey/programme
 field anywhere in them at all (confirmed by direct code audit), and
-MOS-schema L2 files only expose TARGSRVY via a real `CLASS_TABLE` read,
-not the fast routing path. So authorization here is scoped to
+MOS-schema L2 files only expose TARGSRVY via a real `CLASS_TABLE` read.
+(Where a survey code exists it is compared with the token as a second
+check, see `verify_surveys_allowed`.) So authorization here is scoped to
 *specific datasets weaveOR already vetted*, not reconstructed from file
 introspection: a session that receives a valid token may load (and
 freely re-load with edited parameters — caldir/catdir/wlranges/
@@ -250,26 +251,22 @@ def check_load_authorized(bundle, kind, **fields):
     return None
 
 
-def verify_l1_surveys_allowed(found_surveys, allowed_surveys):
-    """L1-specific defense-in-depth, on top of `check_load_authorized`'s
-    dataset-identity check: confirm the file's own survey codes (from a
-    fast, catalog-only `aps_utils.l1_fileinfo(...)["srvys"]` read —
-    kept in `aps_explorer.py`, which already imports that heavier chain;
-    this module stays a leaf) are a subset of what the token actually
-    allows. Catches drift between what weaveOR *thinks* it authorized
-    and what the file actually contains — no equivalent check is
-    possible for L2 IFU data, which carries no survey field at all (see
-    this module's own docstring).
+def verify_surveys_allowed(found_surveys, allowed_surveys, every):
+    """Second check of a weaveOR link, against the file itself: `found_surveys` are the survey codes in the file,
+    `allowed_surveys` those of the person in the token. Returns None if the file may be opened, else the message for the user.
 
-    Returns `None` if allowed (including when `found_surveys` is empty
-    — nothing to check), or a user-facing error string otherwise.
+    A file without any survey code is refused. `every=True` (L1) wants every survey of the file to be allowed; `every=False`
+    (L2 MOS) at least one, which is weaveOR's own rule for its rows: most MOS exposures are shared by two surveys, and a person
+    may see and download the products of an exposure with targets of the own survey. L2 IFU products carry no survey code, there
+    weaveOR's decision stands alone.
     """
     if not REQUIRE_WEAVEOR_AUTH:
         return None
-    if not found_surveys:
-        return None
-    disallowed = set(found_surveys) - set(allowed_surveys or [])
-    if disallowed:
+    found, allowed = ({str(s).strip() for s in surveys or ()} - {""} for surveys in (found_surveys, allowed_surveys))
+    if not found:
+        return "No survey is recorded in this file, so it cannot be opened here. Please tell the WEAVE archive team."
+    refused = found - allowed
+    if refused and (every or refused == found):
         return (f"This file contains survey(s) you're not authorized for "
-                 f"({', '.join(sorted(disallowed))}) — open it from WeaveOR instead.")
+                f"({', '.join(sorted(refused))}) — open it from WeaveOR instead.")
     return None

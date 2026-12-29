@@ -126,6 +126,17 @@ All three dataset kinds share one spatial "click-to-select" view: an embedded
   CDS (`https://alasky.cds.unistra.fr/DSS/DSSColor`), 4 s each. The browser console names the one in use; a note at the map says when none answered.
   What counts is what the *user's* network can reach, not the server's. To add or reorder sources edit `DSS` in
   `assets/explorer_sky.js` (a source must send `Access-Control-Allow-Origin`).
+
+  **Own copy of the image.** `python tools/mirror_sky.py <folder>` copies it from CDS and `PYAPS_EXPLORER_SKY_DIR=<folder>` makes the
+  explorer serve it (`<prefix>_sky/`), to the browsers that may see data. It is asked first. The copy takes about 245 GB down to
+  declination -40 (0.8 arcsec per pixel; 74 GB with `--max-order 8`, 1.6 arcsec per pixel); it can be used while it grows. All
+  tiles of the sky are fetched in the order of their number, so the copying says nothing about the observed fields.
+  Terms: the DSS is under CC BY-NC-SA 4.0 (no commercial use; [MAST](https://archive.stsci.edu/publishing/data-use)), the colour tiles of CDS
+  under ODbL 1.0, one generation of copies allowed. The credit line below the map must stay.
+
+  **With weaveOR's sign-in** the page loads nothing from any other server: without an own copy the map has no sky image. The
+  Content-Security-Policy of the page makes the browser refuse other addresses, and the layer menu of Aladin (outside surveys and
+  catalogues) is left out; the name search of its position box finds nothing.
 - **"True fibre/spaxel size"** — off by default (a fixed-pixel marker stays
   comfortably clickable at any zoom); when checked, each catalog point is drawn at
   its real angular footprint instead (WEAVE fibre core diameter for MOS/L1
@@ -369,10 +380,11 @@ address only, so no other pod can open it; the proxy and your login are the only
 | `PYAPS_EXPLORER_PUBLIC_URL` | unset | Host part (`https://host`) printed in front of the proxy path on a JupyterHub server; falls back to `JUPYTERHUB_HOST`. |
 | `PYAPS_EXPLORER_NO_JUPYTER_PROXY` | off | `1` switches off the automatic `proxy/absolute/<port>/` mode on a JupyterHub server. |
 | `PYAPS_EXPLORER_HOST` | `::` (`127.0.0.1` on a JupyterHub server) | Interface the server listens on. |
-| `PYAPS_EXPLORER_REQUIRE_WEAVEOR_AUTH` | off | Only a signed token from a trusted upstream app (e.g. weaveOR) may load a dataset; the loaded session is then locked to that one dataset for the rest of the visit. Requires `PYAPS_EXPLORER_WEAVEOR_SECRET`. |
+| `PYAPS_EXPLORER_REQUIRE_WEAVEOR_AUTH` | off | Only a signed token from a trusted upstream app (e.g. weaveOR) may load a dataset; the loaded session is then locked to that one dataset for the rest of the visit. Requires `PYAPS_EXPLORER_WEAVEOR_SECRET`. The survey codes in the file are compared with those in the token before loading: L1 needs all of them, L2 MOS at least one, and a file without any is refused; L2 IFU products have none, there the token alone decides. |
 | `PYAPS_EXPLORER_WEAVEOR_SECRET` | — | HMAC secret shared with the token-issuing app (`itsdangerous.URLSafeTimedSerializer`). Server refuses to start under `REQUIRE_WEAVEOR_AUTH` without it. |
 | `PYAPS_EXPLORER_WEAVEOR_TOKEN_MAX_AGE` | `300` (seconds) | How long a minted handoff token stays valid before the explorer rejects it as expired. |
 | `PYAPS_EXPLORER_WEAVEOR_URL` | unset | Where "back to the upstream app" links in a locked session point; unset shows an explanation without a redirect. |
+| `PYAPS_EXPLORER_SKY_DIR` | unset | Folder with an own copy of the sky image (`tools/mirror_sky.py`), served to the browsers that may see data. |
 | `PYAPS_EXPLORER_DEFAULT_CALDIR` / `_DEFAULT_CATDIR` | — | Deployment-wide fallback `caldir`/`catdir` used when a load doesn't specify its own — lets a shared server hide these paths from a locked session's own load form while still resolving LSF/calibration files correctly. |
 | `PYAPS_EXPLORER_IDLE_TIMEOUT_MINUTES` | `10` | Minutes of genuine client-side inactivity (no mouse/keyboard/click/scroll) before a session's server-side memory is freed. |
 | `PYAPS_EXPLORER_SESSION_TTL_SECONDS` | `14400` (4h) | Passive backstop session lifetime for the rarer case that client-side JS never runs at all (disabled JS, a tab killed outright). |

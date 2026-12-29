@@ -105,9 +105,9 @@ module docstring for the full design this exercises.
    "
    ```
    For an L2 dataset instead, use `{'kind': 'l2', 'outpath': ...,
-   'headname': ...}` — no `allowed_surveys` check applies there (IFU L2
-   products carry no survey field at all to check against; see the
-   module docstring for why).
+   'headname': ...}`. For L2 MOS at least one survey of the file must be in
+   `allowed_surveys`; IFU L2 products carry no survey field to check
+   (see the module docstring).
 
 4. Open `http://localhost:8080/?token=<paste the token>` (through the
    same SSH tunnel as usual). Check:

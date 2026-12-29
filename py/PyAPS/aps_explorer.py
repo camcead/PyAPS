@@ -72,6 +72,7 @@ from urllib.parse import parse_qs
 
 import numpy as np
 import pandas as pd
+from astropy.io import fits
 
 import PyAPS
 
@@ -400,6 +401,18 @@ def _route_and_load_l2(outpath, headname):
     EXPLORER.file_info = info
     print(">>> Load complete.")
     return initial_item
+
+
+def _l2_surveys(outpath, headname):
+    """The survey codes of an L2 MOS file, read before anything of it is loaded; None for IFU products, which have none."""
+    aps_file = str(Path(outpath) / headname) + "_APS.fits"
+    if aps_file_info(aps_file)["schema"] != "mos":
+        return None
+    with fits.open(aps_file, memmap=True) as hdul:
+        if "TARGSRVY" not in hdul["CLASS_TABLE"].columns.names:
+            return []
+        codes = np.asarray(hdul["CLASS_TABLE"].data["TARGSRVY"])  # one code per rank of the target, blank for sky fibres
+    return sorted({str(c).strip() for c in np.unique(codes)} - {""})
 
 
 def _load_l1(args):
@@ -2861,7 +2874,9 @@ def serve_layout():
                         # runs), not by this server-rendered style, so it
                         # stays correctly matched even if the sidebar/window
                         # resizes it after this initial render.
-                        html.Div(id="aladin-div", style=_ALADIN_DIV_STYLE),
+                        # data-sky: this server's own sky image; data-outside: may others be asked? (explorer_sky.js)
+                        html.Div(id="aladin-div", style=_ALADIN_DIV_STYLE, **{
+                            "data-sky": SKY.url or "", "data-outside": "no" if _auth.REQUIRE_WEAVEOR_AUTH else "yes"}),
                         html.Div(
                             id="aladin-legend",
                             children=_aladin_legend_children() if loaded else None,
@@ -2898,6 +2913,8 @@ def serve_layout():
                                                   "marginLeft": "16px"},
                             ),
                         ], style={"marginTop": "8px"}),
+                        html.Div("Sky image: Digitized Sky Survey © STScI/AURA, Caltech, AAO/ROE; colour: CDS; CC BY-NC-SA 4.0",
+                                 style={"fontSize": "10px", "color": "var(--pyaps-ink-muted)"}),
                         # "Show contributing exposures" — L1 stacked/
                         # superstacked/cube datasets only (see
                         # _contrib_exposures_row_style); a separate row below
@@ -3382,7 +3399,20 @@ app = Dash(__name__, title="PyAPS Explorer", suppress_callback_exceptions=True,
            # start failing this project's own existing drawer-timing
            # regression tests).
            assets_path_ignore=["vendor"])
-_web.install(app.server, _sess.URL_PREFIX, STATIC)  # before the session hooks below: a request for a script needs no session
+
+
+def _may_have_sky():
+    """The sky image goes to the same people as the data: with weaveOR's sign-in only to a browser that has opened a dataset."""
+    if not _auth.REQUIRE_WEAVEOR_AUTH:
+        return True
+    if not _sess.MULTI_SESSION:
+        return _auth.current_auth(_sess.current_bundle()) is not None
+    sid = flask_request.cookies.get(_sess.SESSION_COOKIE_NAME)
+    return bool(sid) and any(_auth.current_auth(b) is not None for b in _sess.bundles_of(sid))
+
+
+SKY = _web.LocalSky(_sess.URL_PREFIX, os.environ.get("PYAPS_EXPLORER_SKY_DIR"), _may_have_sky)
+_web.install(app.server, _sess.URL_PREFIX, STATIC, SKY, only_here=lambda: _auth.REQUIRE_WEAVEOR_AUTH)  # before the session hooks below: a request for a script needs no session
 
 
 def _table_rows_to_csv_download(table_id, virtual_data, raw_data, columns):
@@ -3746,7 +3776,7 @@ _SESSION_EXEMPT_PATHS = {"/healthz", "/templatesz"}
 # whatever external path prefix a reverse proxy adds.
 _SESSION_EXEMPT_PREFIXES = tuple(
     _sess.URL_PREFIX.rstrip("/") + p
-    for p in ("/assets/", "/_dash-component-suites/", "/_favicon", "/_static/")
+    for p in ("/assets/", "/_dash-component-suites/", "/_favicon", "/_static/", "/_sky/")
 )
 
 
@@ -4665,22 +4695,28 @@ def handle_url_handoff(search, version):
             _sess.claim_session_for_user(claims.get("user"), this_sid)
         kind = claims.get("kind")
         try:
+            # The surveys in the file are checked before anything of it is loaded or recorded for this session.
+            err = None
             if kind == "l2":
-                _auth.apply_token(bundle, claims)
-                initial_item = _route_and_load_l2(claims["outpath"], claims["headname"])
+                if _auth.REQUIRE_WEAVEOR_AUTH:
+                    found = _l2_surveys(claims["outpath"], claims["headname"])
+                    err = None if found is None else _auth.verify_surveys_allowed(found, claims.get("allowed_surveys"), every=False)
             elif kind == "l1":
                 l1_args = _l1_args_for(claims.get("infiles"), claims.get("caldir"), claims.get("catdir"))
-                # The surveys in the file are checked before anything of it is loaded or recorded for this session.
-                found = l1_fileinfo(l1_args.infiles, catdir=l1_args.catdir, caldir=l1_args.caldir).get("srvys")
-                err = _auth.verify_l1_surveys_allowed(found, claims.get("allowed_surveys"))
-                if err:
-                    print(f">>> WeaveOR handoff rejected: {err}")
-                    _forget_dataset(bundle, with_authorization=True)
-                    return _handoff_failed(err)
-                _auth.apply_token(bundle, claims)
-                initial_item = _load_l1(l1_args)
+                for infile in l1_args.infiles if _auth.REQUIRE_WEAVEOR_AUTH else ():
+                    found = l1_fileinfo([infile], catdir=l1_args.catdir, caldir=l1_args.caldir).get("srvys")
+                    err = err or _auth.verify_surveys_allowed(found, claims.get("allowed_surveys"), every=True)
             else:
                 raise ValueError(f"unknown kind {kind!r} in handoff token")
+            if err:
+                print(f">>> WeaveOR handoff rejected: {err}")
+                _forget_dataset(bundle, with_authorization=True)
+                return _handoff_failed(err)
+            _auth.apply_token(bundle, claims)
+            if kind == "l2":
+                initial_item = _route_and_load_l2(claims["outpath"], claims["headname"])
+            else:
+                initial_item = _load_l1(l1_args)
         except Exception as e:
             print(f">>> Handoff load failed: {e}")
             traceback.print_exc()

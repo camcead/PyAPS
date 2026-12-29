@@ -1,5 +1,6 @@
 """
-What the explorer sends over the network, apart from its callbacks: compression, browser caching, the logos, and an empty sky.
+What the explorer sends over the network, apart from its callbacks: compression, browser caching, the logos, an empty sky and the
+server's own copy of the sky image.
 
 * Text answers (pages, scripts, callback results) are compressed. A plot or table answer shrinks by a factor 3 to 10, the scripts
   by 3 to 4; scripts are compressed once and the result is kept.
@@ -8,6 +9,8 @@ What the explorer sends over the network, apart from its callbacks: compression,
 * An address that does not exist answers 404. Dash itself answers every unknown address with the whole start page.
 * `blank_sky_url` is an empty HiPS survey served by the explorer: the map always has a valid background and works without any sky
   server, which are asked only when somebody switches the sky image on.
+* `LocalSky` serves a copy of a sky survey (see tools/mirror_sky.py), so that no outside sky server learns which field is looked at.
+* Opened from weaveOR, a page may load from this server only: the browser itself refuses every other address (`_ONLY_HERE`).
 """
 
 from __future__ import annotations
@@ -24,7 +27,12 @@ from flask import Response, request, send_file
 
 _YEAR = "public, max-age=31536000, immutable"
 _NEVER = "no-store, no-cache, must-revalidate, max-age=0"
+_WEEK = "private, max-age=604800"
 _MIN_BYTES = 1024
+# Content-Security-Policy. Dash writes scripts and styles into the page and evaluates some; the sky map runs WebAssembly and workers.
+_ONLY_HERE = ("default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; "
+              "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; "
+              "object-src 'none'; base-uri 'self'; form-action 'self'")
 _TEXT = ("text/", "application/json", "application/javascript", "image/svg+xml")
 
 # Dash puts version and modification time in the address of its scripts: dash_core_components.v4_4_1m1764000000.js
@@ -138,20 +146,55 @@ class Static:
         return Response(status=404)
 
 
-def install(server, prefix, static):
-    """Add the above to the Flask `server`. Must come before the session hooks, so that its `after_request` runs last."""
+class LocalSky:
+    """The copy of a sky survey in `folder` (HiPS, JPEG tiles). `allowed()` tells whether the present request may have it."""
+
+    _TILE = re.compile(r"Norder(\d{1,2})/Dir(\d{1,9})/Npix(\d{1,9})\.jpg", re.ASCII)
+
+    def __init__(self, prefix, folder, allowed):
+        self.folder, self.allowed = Path(folder) if folder else None, allowed
+        self._url = f"{prefix}_sky"
+
+    @property
+    def url(self):
+        """Its address, or None if there is no copy. (Looked up each time: the copy may be put in place while the explorer runs.)"""
+        return self._url if self.folder and (self.folder / "properties").is_file() else None
+
+    def serve(self, name):
+        if not self.allowed():
+            return Response(status=403)
+        tile = self._TILE.fullmatch(name)
+        if self.folder and name == "properties":
+            path = self.folder / "properties"
+        elif self.folder and tile:
+            path = self.folder / "Norder{}/Dir{}/Npix{}.jpg".format(*map(int, tile.groups()))
+        else:
+            return Response(status=404)
+        if not path.is_file():
+            return Response(status=404)
+        answer = send_file(path.absolute(), mimetype="image/jpeg" if tile else "text/plain")
+        answer.headers["Cache-Control"] = _WEEK  # not for the properties, see install()
+        return answer
+
+
+def install(server, prefix, static, sky, only_here):
+    """Add the above to the Flask `server`. Must come before the session hooks, so that its `after_request` runs last.
+    `only_here()`: may the pages load from this server only?"""
 
     @server.after_request
     def _finish(response):
         path = request.path
         known = _is_static(path, prefix, request.args) and response.status_code in (200, 304)
-        sky = path.startswith(static.blank_sky_url + "/") and response.status_code == 200
-        if known or sky:
+        blank_sky = path.startswith(static.blank_sky_url + "/") and response.status_code == 200
+        tile = request.endpoint == "pyaps_sky" and response.status_code in (200, 304) and path.endswith(".jpg")
+        if known or blank_sky:
             response.headers["Cache-Control"] = _YEAR
             response.headers.pop("Pragma", None)
-        else:
+        elif not tile:
             response.headers["Cache-Control"] = _NEVER
             response.headers["Pragma"] = "no-cache"
+        if response.mimetype == "text/html" and only_here():
+            response.headers["Content-Security-Policy"] = _ONLY_HERE
         _compress(response, static=known)
         return response
 
@@ -163,3 +206,4 @@ def install(server, prefix, static):
         return None
 
     server.add_url_rule(f"{prefix}_static/<path:name>", "pyaps_static", static.serve)
+    server.add_url_rule(f"{prefix}_sky/<path:name>", "pyaps_sky", sky.serve)
