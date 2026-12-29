@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg3d: test against the line spread function, off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+- `seg3d_lsf_test` (`--seg3d_lsf_test`): a detection whose peak one channel fits better than the calibration line spread
+  function of its spaxel is dropped, for both signs and the purity lists.
+
 ### Fixed (IFU seg3d: a cube whose size is no multiple of the spatial bin, 2026-12-29)
 - The searched area is worked out on the whole cube grid; the rows and columns that the binning drops count as not
   searched. Before, the run stopped with a shape error.

@@ -361,3 +361,38 @@ def test_the_exposures_are_read_as_pyaps_reads_them(monkeypatch):
                         lambda path, pair, noss: calls.append((path, pair, noss)) or {"wave": np.arange(3)})
     assert len(seg3d.read_exposures("cube")) == 2
     assert calls == [("one", "TARG", False), ("two", "TARG", False)]
+
+
+def test_one_channel_alone_beats_the_line_spread_function_only_for_a_spike():
+    wave = np.arange(5000.0, 5040.0, 0.5)
+    data = np.zeros((len(wave), 7, 7), np.float32)
+    line = np.exp(-0.5 * ((np.arange(len(wave)) - 30) / (2.2 / 2.3548 / 0.5)) ** 2)
+    data[:, 3, 3] = 10 * line
+    data[60, 3, 3] = 10
+    ivar = np.ones_like(data)
+    real = seg3d.Candidate(30, 3, 3, float(wave[30]), 9.0, 9)
+    spike = seg3d.Candidate(60, 3, 3, float(wave[60]), 9.0, 9)
+    for sign, cube in ((1.0, data), (-1.0, -data)):
+        kept = seg3d.spike_veto([real, spike], cube, ivar, lambda c: 2.2, 0.5, 1.0, sign)
+        assert [c.iwave for c in kept] == [30]
+    assert len(seg3d.spike_veto([spike], data, ivar, lambda c: None, 0.5, 1.0)) == 1      # no calibration: kept
+    broad = data.copy()
+    broad[:, 3, 3] = 10 * np.exp(-0.5 * ((np.arange(len(wave)) - 30) / 12.0) ** 2)
+    assert len(seg3d.spike_veto([real], broad, ivar, lambda c: 2.2, 0.5, 1.0)) == 1       # a broad line passes
+
+
+def test_the_width_is_that_of_the_spaxel_at_the_centre_of_the_bin():
+    asked = []
+
+    class Source:
+        curves = np.empty((10, 10), object)
+
+        def fwhm_at(self, iy, ix, wave):
+            asked.append((iy, ix, float(wave)))
+            return 2.5
+
+    cube = seg3d.Cube(None, None, None, np.array([5000.0, 5001.0]), None, None, source=Source())
+    at = seg3d.lsf_of(cube, 4)
+    assert at(seg3d.Candidate(1, 1, 2, 5001.0, 9.0, 9)) == 2.5 and asked == [(6, 9, 5001.0)]
+    assert seg3d.lsf_of(seg3d.Cube(None, None, None, np.array([5000.0]), None, None), 4)(
+        seg3d.Candidate(0, 0, 0, 5000.0, 9.0, 9)) is None

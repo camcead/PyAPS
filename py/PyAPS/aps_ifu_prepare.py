@@ -2083,6 +2083,7 @@ def ifu_worker_prepare(
     seg3d_verify_pool=None,
     seg3d_verify_single_line=False,
     seg3d_static_mask=False,
+    seg3d_lsf_test=False,
     seg3d_outside_seg2d=False,
     # off: the ExGal and Gal stages take the ellipses of the patch table; on: the spaxels of every patch are also
     # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
@@ -2356,6 +2357,7 @@ def ifu_worker_prepare(
                 group_min_lines=seg3d_merge_group_min_lines,
                 outline=seg3d_merge and seg3d_merge_outline,
                 static_mask=seg3d_static_mask,
+                lsf_test=seg3d_lsf_test,
                 exclude=(_seg2d_exclusion(infiles, ifu_seg2d_out if seg2d else None, patch_file)
                          if seg3d_outside_seg2d else None),
                 verify=(aps_ifu_seg3d_verify.VerifyConfig(alpha=seg3d_verify_alpha, local_zones=seg3d_verify_local_zones,
@@ -2739,6 +2741,8 @@ def ifu_runner(options=None):
                 help="confirm a place with one line only if it repeats in a second exposure and is off sky lines")),
             (("--seg3d_static_mask",), dict(type=str2bool, default=False,
                 help="do not search the arm ends, the sky line windows and, at low resolution, the arm overlap")),
+            (("--seg3d_lsf_test",), dict(type=str2bool, default=False,
+                help="drop seg3d detections whose peak one channel fits better than the calibration line spread function")),
             (("--seg3d_outside_seg2d",), dict(type=str2bool, default=False,
                 help="search only away from the seg2d sources (needs --seg2d True)")),
             (("--patch_map",), dict(type=str2bool, default=False)),
@@ -2867,6 +2871,7 @@ def ifu_runner(options=None):
         seg3d_verify_pool=args.seg3d_verify_pool,
         seg3d_verify_single_line=args.seg3d_verify_single_line,
         seg3d_static_mask=args.seg3d_static_mask,
+        seg3d_lsf_test=args.seg3d_lsf_test,
         seg3d_outside_seg2d=args.seg3d_outside_seg2d,
         patch_map=args.patch_map,
         seg2d_region=args.seg2d_region,

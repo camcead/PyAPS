@@ -934,6 +934,12 @@ and the ranges (`XWnnnn`) in the header of the candidate table. `seg3d_outside_s
 from the sources seg2d found (`aps_ifu_exclusion`); the mask of bright sources of seg3d is then not used. A field
 that those sources fill is not searched, and `SRCHAREA` is 0.
 
+**Peaks narrower than a line can be** (`seg3d_lsf_test`, off by default, needs `caldir`). At each detection, sign-flipped
+detection and member of the purity lists, the matched-filter S/N of the calibration line spread function of that spaxel
+is compared with that of one channel alone, on the continuum-removed cube with the same spatial weights; the detection
+is dropped when the one channel wins. There is no number to tune: a line of the sky or of a source cannot be narrower
+than the line spread function.
+
 With `seg3d_verify_single_line` (off by default) a place with one line, at either resolution, is `confirmed` only if
 the second best exposure shows it by itself and it is not on a sky line.
 

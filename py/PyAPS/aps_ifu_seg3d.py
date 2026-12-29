@@ -1073,6 +1073,65 @@ def catalog_at_threshold(snr_cubes, fwhms_pix, residual, wave, threshold,
     return cands
 
 
+def lsf_or_spike(cand: Candidate, residual: np.ndarray, ivar: np.ndarray, lsf_A: float, dwave_A: float,
+                 sigma_pix: float, sign: float = 1.0) -> tuple[float, float]:
+    """Matched-filter S/N at a candidate of the line spread function (a Gaussian of FWHM ``lsf_A``) and of one channel
+    alone, with the same spatial weights, on the continuum-removed cube; the best of each within two channels of the
+    candidate. A line of the sky or of a source cannot be narrower than the line spread function."""
+    half = int(np.ceil(3 * max(sigma_pix, 0.5)))
+    nw, ny, nx = residual.shape
+    sig = max(lsf_A / FWHM_SIGMA / dwave_A, 1e-3)
+    reach = int(np.ceil(4 * sig))
+    z0, z1 = max(cand.iwave - 2 - reach, 0), min(cand.iwave + 3 + reach, nw)
+    ys, xs = slice(max(cand.iy - half, 0), min(cand.iy + half + 1, ny)), slice(max(cand.ix - half, 0),
+                                                                              min(cand.ix + half + 1, nx))
+    dy, dx = np.arange(ys.start, ys.stop) - cand.iy, np.arange(xs.start, xs.stop) - cand.ix
+    weight = np.exp(-0.5 * (dy[:, None] ** 2 + dx[None, :] ** 2) / max(sigma_pix, 0.5) ** 2)
+    iv = ivar[z0:z1, ys, xs].astype(float)
+    num = (sign * residual[z0:z1, ys, xs] * iv * weight).sum(axis=(1, 2))
+    den = (iv * weight ** 2).sum(axis=(1, 2))
+    channels = np.arange(z0, z1)
+    best_lsf = best_spike = -np.inf
+    for centre in range(max(cand.iwave - 2, 0), min(cand.iwave + 3, nw)):
+        line = np.exp(-0.5 * ((channels - centre) / sig) ** 2)
+        norm = float((line ** 2 * den).sum())
+        if norm > 0:
+            best_lsf = max(best_lsf, float((line * num).sum() / np.sqrt(norm)))
+        if den[centre - z0] > 0:
+            best_spike = max(best_spike, float(num[centre - z0] / np.sqrt(den[centre - z0])))
+    return best_lsf, best_spike
+
+
+def spike_veto(cands: list[Candidate], residual, ivar, lsf_at, dwave_A: float, sigma_pix: float, sign: float = 1.0):
+    """The candidates whose line spread function fits at least as well as one channel alone. lsf_at(candidate) is the
+    FWHM in A there, or None: then the candidate is kept."""
+    kept = []
+    for c in cands:
+        lsf = lsf_at(c)
+        if lsf is None:
+            kept.append(c)
+            continue
+        line, spike = lsf_or_spike(c, residual, ivar, lsf, dwave_A, sigma_pix, sign)
+        if not spike > line:
+            kept.append(c)
+    return kept
+
+
+def lsf_of(cube: "Cube", bin_factor: int):
+    """function (candidate) -> calibration FWHM in A at its wavelength, of the spaxel at the centre of its bin (its own
+    curve), else the general one; None when the cube has no calibration"""
+    def at(c):
+        if cube.source is not None:
+            ny, nx = cube.source.curves.shape
+            iy, ix = (min(n * bin_factor + bin_factor // 2, size - 1) for n, size in ((c.iy, ny), (c.ix, nx)))
+            value = cube.source.fwhm_at(iy, ix, cube.wave[c.iwave])
+        else:
+            value = None if cube.fwhm is None else cube.fwhm[c.iwave]
+        value = np.nan if value is None else float(value)
+        return value if np.isfinite(value) and value > 0 else None
+    return at
+
+
 def veto_scan_lists(snr_pos, snr_neg, fwhms, residual, wave, thresholds, arm: int = 0, **vetoes):
     """{threshold: (candidates, sign-flipped candidates)} of one arm after the full veto chain, from pre-computed
     SNR cubes (the matched filter runs once per bank width however many thresholds are scanned)."""
@@ -2331,6 +2390,7 @@ def run_seg3d(
     verify: aps_ifu_seg3d_verify.VerifyConfig | None = None,
     static_mask: bool = False,
     exclude: np.ndarray | None = None,
+    lsf_test: bool = False,
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
@@ -2357,6 +2417,8 @@ def run_seg3d(
       searched     : boolean image on the cube grid, True where a line could be found
 
     ``static_mask``: the wavelengths of static_exclusions are left out of the search and of every control.
+    ``lsf_test``: candidates, sign-flipped detections and purity lists whose peak is narrower than the calibration
+    line spread function (one channel fits better, spike_veto) are dropped; needs ``caldir``.
     ``exclude``: boolean image on the cube grid (the seg2d sources), True = not searched; whole spatial bins that
     touch it are left out, fibres there are left out of the verification, and the mask of bright sources of the
     search is then not used. Both write searched.fits (and excluded_waves.txt) into ``outpath``. The spectra
@@ -2518,12 +2580,24 @@ def run_seg3d(
         flipped = catalog_at_threshold(snr_neg, fwhms, -residual, cube.wave, threshold, **vetoes)
         arm_lists.append(veto_scan_lists(snr_pos, snr_neg, fwhms, residual, cube.wave, scan_thresholds,
                                           arm=arm, **vetoes))
+        if lsf_test:
+            if cube.fwhm is None and cube.source is None:
+                print("  WARNING: no calibration line spread function (caldir): the narrow-peak test is not made")
+            real = lambda cs, sign: spike_veto(cs, residual, ivar_use, lsf_of(cube, max(spatial_bin, 1)),
+                                               abs(float(cube.wave[1] - cube.wave[0])), spatial_sigma_pix, sign)
+            n_found, n_flipped = len(found), len(flipped)
+            found, flipped = real(found, 1.0), real(flipped, -1.0)
+            arm_lists[-1] = {t: (real(pos, 1.0), real(neg, -1.0)) for t, (pos, neg) in arm_lists[-1].items()}
+            print(f"  narrower than the line spread function: {n_found - len(found)} of {n_found} candidates, "
+                  f"{n_flipped - len(flipped)} of {n_flipped} sign-flipped removed")
         for candidate in found + flipped:
             candidate.arm = arm
         cands.extend(found)
         cands_neg.extend(flipped)
         if min_exposure_snr > 0:            # every flipped detection, no veto: the loudest one that passes the test
             raw = bank_candidates_from_cubes(snr_neg, fwhms, cube.wave, threshold)
+            if lsf_test:
+                raw = real(raw, -1.0)
             for candidate in raw:
                 candidate.arm = arm
             raw_neg.extend(raw)
