@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 """Copy the colour image of the Digitized Sky Survey for the sky map of aps_explorer, so that a server needs no outside sky server.
 
-    python tools/mirror_sky.py /big/disk/dss2color --dry-run         # how much is still to come
-    python tools/mirror_sky.py /big/disk/dss2color                   # everything, can be stopped and started again
-    export PYAPS_EXPLORER_SKY_DIR=/big/disk/dss2color                # for the explorer
+    python tools/mirror_sky.py <folder> --dry-run         # how much is still to come
+    python tools/mirror_sky.py <folder>                   # everything, can be stopped and started again
+    export PYAPS_EXPLORER_SKY_DIR=<folder>                # for the explorer
 
 The image is the HiPS ``CDS/P/DSS2/color``: JPEG tiles of 512 pixels. Every order doubles the resolution and takes three times the
 space of all orders before it. Order 9 is the last one, with 0.8 arcsec per pixel. All tiles north of ``--dec-min`` are fetched in the

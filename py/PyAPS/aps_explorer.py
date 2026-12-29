@@ -3412,7 +3412,8 @@ def _may_have_sky():
 
 
 SKY = _web.LocalSky(_sess.URL_PREFIX, os.environ.get("PYAPS_EXPLORER_SKY_DIR"), _may_have_sky)
-_web.install(app.server, _sess.URL_PREFIX, STATIC, SKY, only_here=lambda: _auth.REQUIRE_WEAVEOR_AUTH)  # before the session hooks below: a request for a script needs no session
+# before the session hooks below: a request for a script needs no session
+_web.install(app.server, _sess.URL_PREFIX, STATIC, SKY, only_here=lambda: _auth.REQUIRE_WEAVEOR_AUTH)
 
 
 def _table_rows_to_csv_download(table_id, virtual_data, raw_data, columns):
