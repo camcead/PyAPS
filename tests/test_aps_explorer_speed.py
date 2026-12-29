@@ -5,6 +5,7 @@ all of them is that the numbers on the page are those of the file, for the right
 import base64
 import gc
 import gzip
+import json
 import threading
 import time
 
@@ -437,3 +438,10 @@ def test_the_cube_sums_every_spectrum_into_its_own_column():
     for item in (0, 57, 399):
         c = small.column_of(item)
         assert abs(small.ra[c] - ra[item]) < 0.0011 and abs(small.dec[c] - dec[item]) < 0.0011
+
+
+def test_a_click_on_a_target_map_finds_its_number():
+    """Dash looks the clicked number up in `customdata[point]`, which works for a list but not for an array packed as binary."""
+    from PyAPS.apsPlot.source_map import source_map_figure
+    fig = source_map_figure(np.array([10.0, 10.1, 10.2]), np.array([1.0, 1.1, 1.2]), np.array([5.0, np.nan, 7.0]), np.array([11, 12, 13]))
+    assert json.loads(fig.to_json())["data"][0]["customdata"] == [11, 13]

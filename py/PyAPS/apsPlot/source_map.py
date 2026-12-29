@@ -38,8 +38,9 @@ def source_map_figure(ra, dec, data, indices, *, title=None, colorbar_label="", 
     vmin, vmax = style.auto_range(data, vmin, vmax, colorscale)
     colour, cmin, cmax = style.stretch_for_marker_color(data, vmin, vmax, scale)
 
+    # The numbers go as a list: Dash cannot look up the clicked one in an array, which Plotly sends as packed binary.
     fig = go.Figure(go.Scatter(
-        x=ra, y=dec, mode="markers", text=data, customdata=indices, name="",
+        x=ra, y=dec, mode="markers", text=data, customdata=indices.tolist(), name="",
         marker=dict(size=7, color=colour, colorscale=colorscale, cmin=cmin, cmax=cmax, showscale=True,
                     colorbar=style.map_colorbar(colorbar_label, vmin, vmax, scale), line=dict(width=0.5, color="rgba(0,0,0,0.3)")),
         hovertemplate="RA=%{x:.5f}°  Dec=%{y:.5f}°<br>value=%{text:.4g}<br>APS_ID %{customdata}<extra></extra>",
