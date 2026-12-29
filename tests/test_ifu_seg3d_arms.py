@@ -337,3 +337,13 @@ def test_the_purity_scans_count_only_what_passes_the_exposure_test(tmp_path, mon
     everything = [c for lists in seen["lists"] for pos, neg in lists.values() for c in pos + neg]
     assert everything and all(c.exposure_snr >= seg3d.MIN_EXPOSURE_SNR for c in everything)
     assert not any(abs(c.wave - 5050.0) < 5 and c.ix == 32 for c in everything)
+
+
+def test_the_exposures_are_read_as_pyaps_reads_them(monkeypatch):
+    calls = []
+    monkeypatch.setattr(seg3d, "resolve_single_exposure_files", lambda cube: ["one", "two"])
+    monkeypatch.setattr(seg3d.aps_ifu_positions, "placement_column", lambda cubes: "TARG")
+    monkeypatch.setattr(seg3d.aps_ifu_seg3d_verify, "load_single",
+                        lambda path, pair, noss: calls.append((path, pair, noss)) or {"wave": np.arange(3)})
+    assert len(seg3d.read_exposures("cube")) == 2
+    assert calls == [("one", "TARG", False), ("two", "TARG", False)]

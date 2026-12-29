@@ -94,7 +94,7 @@ from scipy import ndimage
 
 from PyAPS.aps_utils import APSOB, a2v, aperture_sky_region
 from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
-from PyAPS import aps_cube_corrections
+from PyAPS import aps_cube_corrections, aps_ifu_positions
 from PyAPS import aps_ifu_seg3d_verify
 
 FWHM_SIGMA = 2.3548200450309493  # 2*sqrt(2*ln2)
@@ -939,20 +939,11 @@ MIN_EXPOSURE_SNR = 3.0
 
 
 def read_exposures(cube_file: str) -> list[dict]:
-    """The single exposures behind a cube: wavelengths (air), fibre positions, data and inverse variance."""
-    exposures = []
-    for path in resolve_single_exposure_files(cube_file) or []:
-        with fits.open(path) as hdul:
-            arm = hdul[1].name.split("_")[0]
-            header = hdul[arm + "_DATA"].header
-            step = header.get("CD1_1", header.get("CDELT1"))
-            table = hdul["FIBTABLE"].data
-            exposures.append(dict(
-                wave=header["CRVAL1"] + (np.arange(header["NAXIS1"]) + 1 - header.get("CRPIX1", 1)) * step,
-                ra=np.asarray(table["FIBRERA"], float), dec=np.asarray(table["FIBREDEC"], float),
-                data=np.nan_to_num(np.asarray(hdul[arm + "_DATA"].data, np.float32)),
-                ivar=np.nan_to_num(np.asarray(hdul[arm + "_IVAR"].data, np.float32))))
-    return exposures
+    """The single exposures behind a cube as PyAPS reads them (aps_ifu_seg3d_verify.load_single): wavelengths (air),
+    fibre positions (the column pair the cube was built with), data and inverse variance."""
+    pair = aps_ifu_positions.placement_column([cube_file])
+    return [aps_ifu_seg3d_verify.load_single(path, pair, noss=False)
+            for path in resolve_single_exposure_files(cube_file) or []]
 
 
 # the single exposures are asked about a few positions and line widths around the candidate: the cube position is

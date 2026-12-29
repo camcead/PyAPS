@@ -172,16 +172,16 @@ def is_absorption(sign, cont_sigma, line_to_cont) -> bool:
 # The single exposures
 # ----------------------------------------------------------------------
 
-def load_single(path: str, pair: str = "FIBRE") -> dict:
+def load_single(path: str, pair: str = "FIBRE", noss: bool = True) -> dict:
     """The fibres of one single L1 file as PyAPS reads them (APSOB: CCD gaps and bad regions carry no weight; counts,
     air wavelengths), in the order of the FIBTABLE and placed by the column pair ``pair`` ("FIBRE" or "TARG", the one
-    the cube was built with). noss: the spectra before sky subtraction."""
+    the cube was built with). noss: also the spectra before sky subtraction."""
     flags = dict(sens_corr=False, mask_gaps=True, safe_mask_gaps=True, tellurics=False, vacuum=False, arms_ratio=None,
                  join_arms=False, collapse=False, normalize_ivar=False)
     table = fibre_columns(path)
     row = {int(n): i for i, n in enumerate(fits.getdata(path, "FIBTABLE")["FIBREID"])}   # APSOB numbers fibres by it
     out = {}
-    for name, skysub in (("data", True), ("noss", False)):
+    for name, skysub in (("data", True), ("noss", False))[:2 if noss else 1]:
         ob = APSOB([path], skysub=skysub, **flags)
         wave = np.asarray(ob.wavelist()[0], float)
         flux = np.zeros((len(row), len(wave)), np.float32)

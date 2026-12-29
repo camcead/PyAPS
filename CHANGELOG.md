@@ -10,8 +10,8 @@ All notable changes to PyAPS are documented here. The format follows
 - The searched area is worked out on the whole cube grid; the rows and columns that the binning drops count as not
   searched. Before, the run stopped with a shape error.
 
-### Changed (IFU seg3d verification reads the single exposures through APSOB, 2026-12-29)
-- The verification of seg3d candidates reads fibres through `APSOB` and takes their positions from the columns
+### Changed (IFU seg3d reads the single exposures through APSOB, 2026-12-29)
+- The exposure test of the cube search and the verification of seg3d candidates read fibres through `APSOB` and take their positions from the columns
   `aps_ifu_positions.placement_column` names, as the rest of PyAPS does. APSOB masks more pixels than a direct read of
   the file; the values of the pixels both keep are the same.
 
