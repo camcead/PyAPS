@@ -376,7 +376,7 @@ def writenml(nml, nmlfile='input.nml', path=None):
     return None
 
 
-def mknml_ifu(synthfiles, path, pixel, grid_id, order, nthreads=1):
+def mknml_ifu(synthfiles, path, pixel, grid_id, order, nthreads=1, lsf=False):
     """
     Create FERRE control hash for IFU binned spectra.
     Adapted from original aps_ferre.py mknml() function.
@@ -395,6 +395,8 @@ def mknml_ifu(synthfiles, path, pixel, grid_id, order, nthreads=1):
         Interpolation order
     nthreads : int
         Number of threads
+    lsf : bool
+        broaden the models with the LSF file <pixel>.lsf<grid_id>
         
     Returns:
     --------
@@ -436,8 +438,36 @@ def mknml_ifu(synthfiles, path, pixel, grid_id, order, nthreads=1):
     nml['F_ACCESS'] = 0
     nml['CONT'] = 3
     nml['NCONT'] = 50
+    if lsf:
+        nml['LSFFILE'] = "'" + root + ".lsf" + str(grid_id) + "'"
+        nml['LSF'] = 14     # a Gaussian for every spectrum and wavelength, as in aps_ferre.mknml
     
     return nml
+
+
+def write_lsf_file(synthfiles, lsf, filename, name):
+    """
+    Write the LSF file of one spectrum and grid. `lsf` = (wavelengths, FWHM) of the bin. False, and no file, when a grid
+    does not say its own FWHM: its models are then used as they are.
+    """
+    from PyAPS import aps_ifu_star_lsf
+    from PyAPS.aps_ferre import head_synth
+    wave, data = lsf
+    grids = []
+    for path in synthfiles:
+        header = head_synth(path)
+        fwhm = aps_ifu_star_lsf.grid_fwhm(header)
+        if fwhm is None:
+            print(f"    WARNING: {os.path.basename(path)} has no FWHM in its header, models not broadened")
+            return False
+        grid_wave = aps_ifu_star_lsf.grid_wavelengths(header)
+        inside = (wave >= grid_wave[0]) & (wave <= grid_wave[-1])
+        aps_ifu_star_lsf.report(np.asarray(data)[inside], fwhm, f"{name}, {os.path.basename(path)}")
+        grids.append((grid_wave, fwhm))
+    with open(filename, 'w') as handle:
+        aps_ifu_star_lsf.ferre_lsf(grids, wave, data).tofile(handle, sep=" ", format="%0.6e")
+        handle.write("\n")
+    return True
 
 
 class FerreTimeout(RuntimeError):
@@ -522,6 +552,8 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
         - targs_mode: Observing mode
     nthreads : int
         Number of threads for FERRE
+    lsf : (array, array) or None
+        wavelengths and FWHM (Angstrom) of the bin's line-spread function
         
     Returns:
     --------
@@ -600,8 +632,10 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
             continue
         
         # Create FERRE control file using mknml
+        with_lsf = lsf is not None and write_lsf_file(synthfiles, lsf, os.path.join(work_dir, f'{pixel}.lsf{grid_id}'),
+                                                      f'FERRE bin {bin_id}, grid {grid_id}')
         nml = mknml_ifu(synthfiles, work_dir, pixel, grid_id, 
-                       maxorder[grid_id], nthreads=1)
+                       maxorder[grid_id], nthreads=1, lsf=with_lsf)
         
         # Write control file
         nmlfile = f'{pixel}.nml{grid_id}'       # one control file per bin AND grid: bins run side by side in one directory (a shared input.nml_<grid> would be overwritten by the next bin)
@@ -965,6 +999,9 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
             lsf_this_bin = (lsf_by_bucket[bin_to_bucket[i_bin]]
                              if bin_to_bucket is not None and lsf_by_bucket is not None
                              else lsf)
+            # FERRE_LSF (default 1): the models are broadened to the resolution of the bin. 0: compared as they are, as before
+            if lsf_this_bin is not None:
+                lsf_this_bin = (wave, lsf_this_bin) if int((configs_gal or {}).get('FERRE_LSF', 1)) else None
             ferre_result = run_ferre_on_bin(
                 bin_id, pixel, ferre_workpath, ferre_exe, ferre_templates,
                 ferre_grid_ids, ferre_grid_prefix, configs_gal, nthreads, lsf_this_bin

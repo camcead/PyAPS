@@ -646,6 +646,15 @@ The calibration gives the FWHM (Å) against *observed* wavelength; the spectra a
 | `EMI_LSF_FULL` | `1` | Line templates with the full width of the data, so that `SIGMA_<line>` is the dispersion of the gas; lower limit 1 km/s. `0`: as before. With a fixed stellar continuum the templates had no width, `SIGMA_<line>` included the instrumental width, and it could not go below the larger of 25 km/s and half the stellar dispersion; otherwise the templates had the width `sqrt(data² − template²)`, correct for stellar templates only. |
 | `EMI_SCALE_ALL_GROUPS` | `1` | The line templates of all resolution groups are scaled alike. `0`: as before, only those of the first group, so that fluxes of bins in different groups were not on one scale. |
 
+| `EMI_FLUX_ABSOLUTE` | `1` | `FLUX_<line>`: observed line flux, in the unit of the spectrum times Å. `AMPL_<line>`: height of the line in the spectrum. `AON_<line>`: `AMPL` over the error at the line. `0`: as before (template weight over template scale). |
+| `EMI_MC_LINES` | `1` | Monte Carlo errors of the lines from simulated lines with the noise of the error spectrum. `0`: as before. |
+| `EMI_MASK_STELLAR_FIT` | `1` | The stellar fit that gives the continuum under the lines leaves out 800 km/s on each side of the strong emission lines. `0`: they are fitted as stars, as before; strong lines then lose flux and width. |
+| `PPXF_MASK_EMISSION` | `0` | `1`: the same mask in the first stellar fit, which gives `V`, `SIGMA`, `H3`, `H4`. Off by default because it changes the stellar kinematics of galaxies with emission lines. |
+
+The same keys, except `EMI_SCALE_ALL_GROUPS`, act on MOS (`aps_mosExGal`).
+
+`EW_<line>` is `FLUX_<line>` over the continuum, both as observed; the rest-frame equivalent width is `EW / (1 + z)`.
+
 ### What actually changes when you turn it on
 
 Real, measured example (a 111-spaxel aperture, 8 Voronoi/PowerBin bins, default 6 buckets): the 6 buckets' own LSF values spread from about 2.84 to 2.90 Å around a global value of 2.84 Å — a small (~1.5%) but real difference. Feeding that through `runModule_PPXF` produced small, physically sensible shifts in fitted velocity and velocity dispersion (a few to ~20 km/s) in the bins with real signal, versus the flag-off baseline. Overhead measured on that same patch: negligible at the `ifu_ExGal_prepare` stage (the geometry/aggregation/bucketing computation is cheap relative to loading the L1 cube itself), and about +8% at the `runModule_PPXF` stage for this small test case specifically — expect that relative overhead to shrink on larger, more typical patches, since the *fixed* cost of `LSF_N_BUCKETS` template preparations gets amortized over more per-bin fits.

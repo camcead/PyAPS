@@ -104,8 +104,12 @@ def process_single_bin(
     """
     if bin_to_bucket is not None and lsf_by_bucket is not None:
         lsf = lsf_by_bucket[bin_to_bucket[bin_idx]]
+    # RVS_LSF (default 1): the templates are broadened to the resolution of the bin. 0: compared as they are, as before
+    if not int((configs_gal or {}).get("RVS_LSF", 1)):
+        lsf = None
     from rvspecfit import spec_fit, fitter_ccf, vel_fit
     import PyAPS.aps_constants as aps_constants
+    from PyAPS import aps_ifu_star_lsf
 
     options = {"npoly": 19}
     large_error = aps_constants.large_error
@@ -176,13 +180,22 @@ def process_single_bin(
 
             print(f"    Processing BIN_ID {bin_id}, setup {s}: SNR={snr:.2f}")
 
+            template_mode = aps_ifu_star_lsf.rvs_template_mode(config["template_lib"], configs_gal["targs_mode"], s)
+            resolution = None
+            if lsf is not None:
+                template_fwhm = aps_ifu_star_lsf.rvs_template_fwhm(template_mode, s)
+                data_fwhm = np.asarray(lsf)[mask]
+                aps_ifu_star_lsf.report(data_fwhm, template_fwhm, f"RVS bin {bin_id}, setup {s}")
+                resolution = aps_ifu_star_lsf.rvs_resolution(wave_sel, data_fwhm, template_fwhm)
+
             specdata.append(
                 spec_fit.SpecData(
-                    f"{configs_gal['targs_mode']}_{s}",
+                    f"{template_mode}_{s}",
                     wave_sel,
                     flux_clean,
                     error_clean,
                     badmask=badmask,
+                    resolution=resolution,
                 )
             )
 

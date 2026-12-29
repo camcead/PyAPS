@@ -24,6 +24,7 @@ from PyAPS import ExGalPrepare
 from PyAPS.apsPlot.emi_bin import save_ppxf_emi_plot
 
 from PyAPS import aps_constants
+from PyAPS import aps_line_flux
 from astropy import units
 
 from ppxf.ppxf import ppxf
@@ -64,6 +65,7 @@ def worker_stellar_fit_for_emi(inQueue, outQueue):
                 good_error_mask = noise_spectrum < error_threshold
                 goodpixels = goodpixels[good_error_mask]
 
+            goodpixels = aps_line_flux.continuum_pixels(goodpixels, lam_emi, start_fixed[0], configs)
             if len(goodpixels) < 50:  # Minimum pixels needed
                 print(f"    Warning: Only {len(goodpixels)} good pixels in bin {bin_id}")
                 outQueue.put((bin_id, np.full(len(lam_emi), np.nan), start_fixed))
@@ -256,6 +258,7 @@ def prepare_stellar_fit_for_emi_range_parallel(outdir, rootname, logLam_emi, log
                     good_error_mask = noise_emi[:, i] < error_threshold
                     goodpixels = goodpixels[good_error_mask]
 
+                goodpixels = aps_line_flux.continuum_pixels(goodpixels, lam_emi, start_fixed[0], configs)
                 if len(goodpixels) < 50:  # Minimum pixels needed
                     ExGalutil.prettyOutput_Warning(f"    Warning: Only {len(goodpixels)} good pixels in bin {i}")
                     continue
@@ -831,6 +834,22 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
             except Exception as plot_error:
                 ExGalutil.prettyOutput_Warning(f"Diagnostic plot failed for bin {i}: {plot_error}")
 
+        # Fluxes and peaks from the integral of the fitted line templates (aps_line_flux); the values above are the
+        # former ones (EMI_FLUX_ABSOLUTE = 0)
+        lines_only = bool(emission_setup.get('fix_stellar_continuum', False)
+                          or not emission_setup.get('use_stellar_continuum', True) or stellar_bestfit is None)
+        flux_absolute = bool(emission_setup.get('flux_absolute', False))
+        line_z = emission_setup.get('z', 0.0) or 0.0
+        fitted_lines = emi_template_unbroadened if lines_only else emi_template
+        if flux_absolute:
+            line_noise = np.array([aps_line_flux.noise_at(lam_emi, log_bin_error, (line_wavelengths or {}).get(name, 0) * (1 + v / aps_line_flux.C_KMS))
+                                   for name, v in zip(line_names, line_velocities)])
+            to_flux, to_peak = aps_line_flux.line_scales(fitted_lines, lam_emi_template, line_sigmas, line_z)
+            line_weights = pp.weights[-len(line_names):]
+            emission_fluxes = line_weights * to_flux
+            emission_amplitudes = line_weights * to_peak
+            emission_aon = np.nan_to_num(emission_amplitudes / line_noise)
+
         # Error analysis via Monte Carlo simulations (reduced for efficiency)
         nsims_actual = min(nsims, 20)  # Limit MC sims to prevent excessive runtime
         sol_MC = np.zeros((nsims_actual, nmoments))
@@ -850,6 +869,11 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
                 # Add noise to bestfit: same as PPXF stellar
                 noise_std = np.std(log_bin_data[goodpixels] - combined_bestfit[goodpixels])
                 noisy_bestfit = combined_bestfit + np.random.normal(0, 1, len(log_bin_data)) * noise_std * 0.5  # Reduced noise
+                if emission_setup.get('mc_lines', False):
+                    # The simulated spectra are fitted with line templates only, so they must hold lines only; their
+                    # noise is the error spectrum, scaled to the scatter about the fit (EMI_MC_LINES = 0: as above)
+                    noisy_bestfit = emi_template_weighted + np.random.normal(0, 1, len(log_bin_data)) * np.where(
+                        np.isfinite(log_bin_error), log_bin_error, 0.0) * np.sqrt(pp.chi2)
 
                 # FIXED: Prepare MC start parameters to match the main fitting approach
                 if emi_component is not None:
@@ -948,6 +972,12 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
                                 else:
                                     emission_aon_MC[o, j] = 0.0
 
+                if flux_absolute and hasattr(mc, 'weights'):
+                    mc_flux, mc_peak = aps_line_flux.line_scales(emi_template_unbroadened, lam_emi_template, line_sigmas_MC[o], line_z)
+                    emission_fluxes_MC[o] = mc.weights[-len(line_names):] * mc_flux
+                    emission_amplitudes_MC[o] = mc.weights[-len(line_names):] * mc_peak
+                    emission_aon_MC[o] = np.nan_to_num(emission_amplitudes_MC[o] / line_noise)
+
             except Exception as mc_error:
                 if o < 3:
                     print(f"    MC simulation {o} failed: {str(mc_error)[:50]}...")
@@ -1006,6 +1036,12 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
             # No formal errors available
             formal_error_fluxes.fill(np.nan)
             formal_error_amplitudes.fill(np.nan)
+
+        if flux_absolute:
+            # pPXF gives no errors of the weights: take them from its design matrix
+            line_weight_errors = aps_line_flux.weight_errors(pp.matrix, log_bin_error, goodpixels, len(line_names)) * np.sqrt(pp.chi2)
+            formal_error_fluxes = line_weight_errors * to_flux
+            formal_error_amplitudes = line_weight_errors * to_peak
 
         # NEW: Enhanced mc_results structure with per-line kinematics
         mc_results = {
@@ -2643,6 +2679,7 @@ def save_emi_kinematics(rootname, configs, outdir, results, mc_errors, formal_er
         flux_unit_str = '%2e erg/(s cm**2 Angstrom)' % (configs['funits'])
     else:
         flux_unit_str = 'count'
+    line_unit_str = aps_line_flux.line_unit(flux_unit_str) if aps_line_flux.switches(configs)['flux_absolute'] else flux_unit_str
     wave_unit_str = 'Angstrom'
 
     # ========================
@@ -2675,8 +2712,8 @@ def save_emi_kinematics(rootname, configs, outdir, results, mc_errors, formal_er
 
     # Emission line flux columns - FOR ALL LINES (fitted, masked, out-of-range)
     for i, line in enumerate(all_line_names):
-        cols.append(fits.Column(name=f'FLUX_{line}', unit=flux_unit_str, format='D', array=emission_fluxes_all[:, i]))
-        cols.append(fits.Column(name=f'ERR_FLUX_{line}', unit=flux_unit_str, format='D', array=emission_flux_errors_all[:, i]))
+        cols.append(fits.Column(name=f'FLUX_{line}', unit=line_unit_str, format='D', array=emission_fluxes_all[:, i]))
+        cols.append(fits.Column(name=f'ERR_FLUX_{line}', unit=line_unit_str, format='D', array=emission_flux_errors_all[:, i]))
         cols.append(fits.Column(name=f'AMPL_{line}', unit=flux_unit_str, format='D', array=emission_amplitudes_all[:, i]))
         cols.append(fits.Column(name=f'ERR_AMPL_{line}', unit=flux_unit_str, format='D', array=emission_amplitude_errors_all[:, i]))
         cols.append(fits.Column(name=f'AON_{line}', format='D', array=emission_aon_all[:, i]))
@@ -3970,6 +4007,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
     else:
         flux_unit_str = 'count'
         ivar_unit_str = '1/count**2'
+    line_unit_str = aps_line_flux.line_unit(flux_unit_str) if aps_line_flux.switches(configs)['flux_absolute'] else flux_unit_str
     wave_unit_str = 'Angstrom'
 
     # Initialize arrays for ALL lines (not just fitted)
@@ -4057,7 +4095,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
                         if stellar_continuum_for_ew is not None and z_in is not None:
                             rest_wave = all_line_wavelengths.get(line_name, np.nan)
                             ew, cont_at_line = ExGalPrepare.compute_equivalent_width(
-                                current_flux, rest_wave, z_in, lam, stellar_continuum_for_ew[i])
+                                current_flux, rest_wave, z_in, lam * (1.0 + z_in), stellar_continuum_for_ew[i])   # lam: rest frame
                             equivalent_widths_all[i, all_idx] = ew
                             flux_err = emission_flux_errors_all[i, all_idx]
                             if np.isfinite(cont_at_line) and np.isfinite(flux_err):
@@ -4225,7 +4263,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
         wavelength = lambdas[all_idx]
 
         # Main measurements
-        cols.append(fits.Column(name='FLUX_' + line_name,
+        cols.append(fits.Column(name='FLUX_' + line_name, unit=line_unit_str,
                                format='D', array=emission_fluxes_all[:, all_idx]))
         cols.append(fits.Column(name='AMPL_' + line_name,
                                format='D', array=emission_amplitudes_all[:, all_idx]))
@@ -4237,7 +4275,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
                                format='D', array=emission_aon_all[:, all_idx]))
 
         # Error columns
-        cols.append(fits.Column(name='ERR_FLUX_' + line_name,
+        cols.append(fits.Column(name='ERR_FLUX_' + line_name, unit=line_unit_str,
                                format='D', array=emission_flux_errors_all[:, all_idx]))
         cols.append(fits.Column(name='ERR_AMPL_' + line_name,
                                format='D', array=emission_amplitude_errors_all[:, all_idx]))
@@ -4781,9 +4819,8 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Data, LSF_Template, outdi
     # EMI_LSF_FULL (default): the line templates of every kind of fit have the width of the data, so SIGMA_<line> is the
     # dispersion of the gas. 0: as before, lines of no width in the fits with a fixed or no stellar continuum (the
     # default settings), so SIGMA_<line> holds the instrumental width too, with a lower limit of half the stellar SIGMA.
-    emi_lsf_full = bool(configs.get('EMI_LSF_FULL', 1))
-    if emi_lsf_full:
-        emission_setup['sigma_min'] = 1.0
+    emission_setup.update(aps_line_flux.switches(configs), z=float(Z_IN))
+    emi_lsf_full = 'sigma_min' in emission_setup
 
 
     # Define wavelength range for emi kinematics analysis FIRST

@@ -86,7 +86,7 @@ def prepareLS(outdir, config_dir, templates_dir,  configs, info_tab, veldisp_kin
         lsf_data = MOSExGalPrepare.load_lsf_data(configs)
         lsf_indx = np.where(lsf_data['aps_id'] == ls_meta['APS_ID'])[0]
         lsf_func = lsf_data['lsf'][lsf_indx][0]
-        LSF_Data = apply_redshift_to_fwhm_corrected(lsf_func, ls_meta['Z'])
+        LSF_Data = apply_redshift_to_fwhm_corrected(lsf_func, ls_meta['Z'], rest_wavelengths=MOSExGalPrepare.lsf_rest_frame(configs))
 
         # FIXED: Convert velocity dispersion of galaxy (from PPXF) to Angstrom
         # This was incorrectly commented out - velocity dispersion MUST be included
