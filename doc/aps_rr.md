@@ -1282,4 +1282,6 @@ simultaneously via an internal threading lock.
 ## Fallback rule and weak-answer mark (off by default)
 `--rr_swap_rule flag` marks answers that the archetype fallback swapped; `keep` also keeps the archetype answer
 when its chi2 is lower. `--rr_gap_cut N` marks answers with DELTACHI2 / max(1, reduced chi2) below N. The mark is
-ZWARN bit 12. `--rr_arm_balance False` switches the equal-weight rescaling of the arms off. After a swap DELTACHI2 is recomputed over the final list. With both off nothing changes.
+ZWARN bit 12. `--rr_arm_balance False` switches the equal-weight rescaling of the arms off.
+`--rr_class_hint warn|choose` uses TARGCLASS as a hint: a disagreeing answer is marked (bit 12), or the best
+agreeing Redrock candidate becomes rank 0 and is marked (bit 13). After a swap DELTACHI2 is recomputed over the final list. With both off nothing changes.

@@ -272,6 +272,12 @@ _SWAP_RULES = ('off', 'flag', 'keep')
 _RR_SWAP_RULE = _os.environ.get('APS_RR_SWAP_RULE', 'off').lower()
 _RR_GAP_CUT = float(_os.environ.get('APS_RR_GAP_CUT', '0') or 0)
 _ZWARN_APS_WEAK = 4096   # bit 12; Redrock uses bits 0-11 only
+_ZWARN_APS_HINT = 8192   # bit 13: rank 0 was chosen with the TARGCLASS hint
+
+# TARGCLASS hint: 'off' (default), 'warn' or 'choose' (see _apply_class_hint). Set by
+# rrweave_worker(rr_class_hint=), --rr_class_hint or APS_RR_CLASS_HINT.
+_CLASS_HINTS = ('off', 'warn', 'choose')
+_RR_CLASS_HINT = _os.environ.get('APS_RR_CLASS_HINT', 'off').lower()
 
 # Arm balancing: APSOB rescales each arm's inverse variance to equal total weight (computed over the whole file).
 # On by default, as before. Off: the pipeline's own errors. Set by rrweave_worker(rr_arm_balance=),
@@ -290,6 +296,43 @@ def _rank0_deltachi2(chi2, z, zwarn, classes):
     other = (dv > np.minimum(limit[0], limit)) & ((zwarn & badfit_mask) == 0)
     other[0] = False
     return float(np.min(chi2[other] - chi2[0])) if np.any(other) else 0.0
+
+
+def _fits_class_hint(hint, cls, z):
+    cls = str(cls).strip()
+    if hint == 'STAR':
+        return cls == 'STAR' and abs(float(z)) < 0.003
+    return cls in (('QSO', 'GALAXY') if hint == 'QSO' else ('GALAXY',))
+
+
+def _apply_class_hint(zfitall, mode, ranks=3):
+    """TARGCLASS as a hint. 'warn': mark (bit 12) a rank 0 that disagrees with it. 'choose': instead put the best
+    of the first `ranks` Redrock candidates that agrees in rank 0 and mark it with bit 13; bit 12 if none does.
+    Targets without a usable TARGCLASS are left alone. No fit value is changed, only which candidate is rank 0."""
+    if 'TARGCLASS' not in zfitall.colnames:
+        return 0
+    n_changed = 0
+    for aps_id in np.unique(zfitall['APS_ID']):
+        rows = np.where(zfitall['APS_ID'] == aps_id)[0]
+        rows = rows[np.argsort(np.asarray(zfitall['ZNUM'])[rows])]
+        top = rows[0]
+        hint = _targeting_class_hint(zfitall['TARGCLASS'][top])
+        if hint is None or _fits_class_hint(hint, zfitall['CLASS'][top], zfitall['Z'][top]):
+            continue
+        pick = next((i for i in rows[1:ranks] if _fits_class_hint(hint, zfitall['CLASS'][i], zfitall['Z'][i])), None)
+        if mode != 'choose' or pick is None:
+            zfitall['ZWARN'][top] |= _ZWARN_APS_WEAK
+            continue
+        for col in ('Z', 'ZERR', 'ZWARN', 'CLASS', 'SUBCLASS', 'CHI2', 'DELTACHI2', 'COEFF', 'NCOEFF', 'NPIXELS'):
+            if col in zfitall.colnames:
+                a, b = np.array(zfitall[col][top]), np.array(zfitall[col][pick])
+                zfitall[col][top], zfitall[col][pick] = b, a
+        zfitall['ZWARN'][top] |= _ZWARN_APS_HINT
+        zfitall['DELTACHI2'][top] = _rank0_deltachi2(zfitall['CHI2'][rows], zfitall['Z'][rows],
+                                                    zfitall['ZWARN'][rows], zfitall['CLASS'][rows])
+        n_changed += 1
+    print(f"  class hint ({mode}): rank 0 taken from another candidate for {n_changed} targets")
+    return n_changed
 
 
 def _mark_small_gap(zfitall, cut):
@@ -1822,6 +1865,9 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
         for entry in fallback_log:
             print(entry)
 
+    if _RR_CLASS_HINT != 'off':
+        _apply_class_hint(zfitall, _RR_CLASS_HINT)
+
     if _RR_GAP_CUT > 0:
         _mark_small_gap(zfitall, _RR_GAP_CUT)
 
@@ -2601,14 +2647,19 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     debug=False, return_outputs=False, collapse = False, collapse_fname=None, match_table=None, gpu=False, max_gpuprocs = None, catdir=None, caldir=None, configdir=None, prior_sigma=0.01, n_nearest=3,skysub_mask_residuals=True,
     spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
     star_z_prior_sigma=None, rr_solver=None, raise_errors=False,
-    rr_swap_rule=None, rr_gap_cut=None, rr_arm_balance=None):
+    rr_swap_rule=None, rr_gap_cut=None, rr_arm_balance=None,
+    rr_class_hint=None):
 
     """
     Function description:
 
     """
 
-    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT, _RR_ARM_BALANCE
+    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT, _RR_ARM_BALANCE, _RR_CLASS_HINT
+    if rr_class_hint is not None:
+        _RR_CLASS_HINT = str(rr_class_hint).lower()
+    if _RR_CLASS_HINT not in _CLASS_HINTS:
+        raise ValueError("rr_class_hint must be one of %s, not %r" % (_CLASS_HINTS, _RR_CLASS_HINT))
     if rr_arm_balance is not None:
         _RR_ARM_BALANCE = bool(rr_arm_balance)
     if rr_swap_rule is not None:
@@ -3406,6 +3457,9 @@ def rrweave(options=None, comm=None):
                                           "independent coefficients, chi2 summed (default); "
                                           "'joint' = upstream Redrock shared-coefficient solve. "
                                           "Default: $APS_RR_SOLVER or 'perarm'.")),
+            (("--rr_class_hint",), dict(type=str, default=None, required=False, choices=list(_CLASS_HINTS),
+                                     help="TARGCLASS as a hint: 'warn' marks a disagreement; 'choose' takes the best "
+                                          "agreeing candidate and marks it. Default: $APS_RR_CLASS_HINT or off.")),
             (("--rr_arm_balance",), dict(type=str2bool, default=None, required=False,
                                      help="rescale each arm's inverse variance to equal weight. Default: "
                                           "$APS_RR_ARM_BALANCE or on.")),
@@ -3555,7 +3609,7 @@ def rrweave(options=None, comm=None):
         collapse_fname=None, match_table=None,gpu=args.gpu, max_gpuprocs = args.max_gpuprocs, catdir=args.catdir, caldir=args.caldir, configdir=args.configdir, skysub_mask_residuals=args.skysub_mask_residuals,
         extinction_corr=args.extinction_corr, extinction_ebv_scale=args.extinction_ebv_scale, extinction_mapdir=args.extinction_mapdir,
         star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_swap_rule=args.rr_swap_rule, rr_gap_cut=args.rr_gap_cut,
-        rr_arm_balance=args.rr_arm_balance)
+        rr_arm_balance=args.rr_arm_balance, rr_class_hint=args.rr_class_hint)
 
     ## Please note, if you set return_outputs=True, then the rrweave_worker function will return
     ## scandata, zbest, zspec, zfitall

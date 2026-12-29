@@ -21,3 +21,12 @@ def test_mark_small_gap():
                    DELTACHI2=[90.0, 0.0, 30.0, np.nan], ZWARN=[0, 0, 0, 0]))
     aps_rr._mark_small_gap(t, 25)
     assert list(t["ZWARN"]) == [4096, 0, 0, 4096]
+
+
+@pytest.mark.parametrize("mode,z0,warn0", [("choose", 0.0001, 8192), ("warn", 0.5, 4096)])
+def test_class_hint(mode, z0, warn0):
+    t = Table(dict(APS_ID=[1, 1, 2, 2], ZNUM=[0, 1, 0, 1], TARGCLASS=["STAR_FGK"] * 2 + ["UNKNOWN"] * 2,
+                   CLASS=["GALAXY", "STAR", "GALAXY", "STAR"], Z=[0.5, 0.0001, 0.7, 0.0], ZWARN=[0, 0, 0, 0],
+                   CHI2=[10.0, 12.0, 10.0, 11.0], DELTACHI2=[2.0, 0.0, 1.0, 0.0]))
+    aps_rr._apply_class_hint(t, mode)
+    assert t["Z"][0] == z0 and t["ZWARN"][0] == warn0 and t["Z"][2] == 0.7 and t["ZWARN"][2] == 0
