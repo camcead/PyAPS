@@ -1285,3 +1285,8 @@ when its chi2 is lower. `--rr_gap_cut N` marks answers with DELTACHI2 / max(1, r
 ZWARN bit 12. `--rr_arm_balance False` switches the equal-weight rescaling of the arms off.
 `--rr_class_hint warn|choose` uses TARGCLASS as a hint: a disagreeing answer is marked (bit 12), or the best
 agreeing Redrock candidate becomes rank 0 and is marked (bit 13). After a swap DELTACHI2 is recomputed over the final list. With both off nothing changes.
+
+
+`--rr_astrom_hint warn|choose` (MOS only) does the same with a STAR hint for targets whose FIBTABLE astrometry says
+they move (total proper motion above 5 mas/yr or parallax above 0.5 mas). It runs before the TARGCLASS hint, which
+then leaves those targets alone. It uses no redshift from any survey. Do not use it for IFU patches.
