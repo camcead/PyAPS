@@ -5555,7 +5555,6 @@ def _fmt_wave_angstrom(v):
     Output("flux-cube-wave-min", "value"),
     Output("flux-cube-wave-max", "value"),
     Input("dataset-version", "data"),
-    prevent_initial_call=True,
 )
 def on_dataset_loaded_set_wave_range(version):
     """Pre-fills the wavelength sub-range fields with the dataset's real
