@@ -267,9 +267,9 @@ These control how sources are detected in the white-light image.
 | `--seg2d_mode` | `sep` | `sep`: one SEP pass. `layered`: large objects first, compact ones on the rest (APS image only; `doc/aps_ifu_seg2d_layered.md`) |
 | `--seg2d_false_rate` | `0.5` | layered mode: the threshold is set for this many false detections per field on the field's noise images; `off` uses `--seg2d_aps_thresh` |
 
-> **MIFU mode:** For MIFU observations `seg2d_extract` and
-> `seg2d_exclude_ctarg` are automatically forced to `False` since MIFU
-> points at a single pre-selected object with no surrounding field to segment.
+> **MIFU mode:** an mIFU bundle is one patch. The MIFU settings files (`MIFU*.json`) set `seg2d_extract` and
+> `seg2d_exclude_ctarg` to `False`; the patch is the ellipse through the corners of the cube and is classified and
+> analysed like a LIFU patch. To segment mIFU cubes, change the two keys in those files.
 
 #### `None` -> auto-estimated ext_thresh/minarea (data-driven, not guessed)
 

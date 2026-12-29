@@ -26,14 +26,39 @@ All notable changes to PyAPS are documented here. The format follows
 - `aps_ifu_exclusion.exclude_map`: the pixels the line search leaves alone, by geometry only: every detection ellipse
   with its margin, the star mask rows, and of the whole-field row only the pixels whose light is above the noise.
 
+### Changed (IFU: an mIFU bundle is one patch, 2026-12-28)
+
+- The MIFU settings have `seg2d_extract` and `seg2d_exclude_ctarg` "False": no source extraction, the whole bundle is
+  one patch, classified and analysed as a LIFU patch. Until now the runner asked for this but the settings files had
+  priority and switched extraction on. To segment mIFU later, change these keys.
+- The whole-field patch of an mIFU is the ellipse through the corners of the cube, so no fibre is outside it.
+
 ### Fixed (IFU: arm cubes of one observation that differ in size, 2026-12-28)
 
-- CPS can write the two arm cubes of one observation with different widths or heights (same pixel scale). APS ids are
-  row and column numbers of a cube, so APSOB took another place in the second arm, or stopped with `KeyError`; the
-  white image refused the pair. The ids are now those of the bluest cube (`aps_cube_corrections.reference_cube`),
-  APSOB translates them for the other arm by sky position and leaves out the spaxels one arm does not have, and the
-  preparation, ExGal and Gal read the grid from the same cube. Cubes of equal size are read as before. Arms a part
-  of a pixel apart (up to half) are paired pixel by pixel as before, with a warning.
+- CPS can write the two arm cubes of one observation with different widths or heights (same pixel scale). An APS
+  id is a row and column number of a cube and APSOB used the ids of the blue cube for the red one, so it joined
+  the red spectrum of another place on the sky (or stopped with `KeyError` on a full field). The ids are now those
+  of the bluest cube (`aps_cube_corrections.reference_cube`); APSOB translates them for the other arm by sky
+  position and leaves out, with a message, the spaxels that one arm does not have. Preparation, collapse, ExGal
+  and Gal read the grid from the same cube. Cubes of equal size are read as before. Arms apart by a part of a
+  pixel (up to half) are paired pixel by pixel as before, with a warning.
+- seg2d and seg3d take cube data from `aps_utils`: `ifu_cube` (the spectra APSOB read, as a cube) and
+  `read_l1_collapse` (CPS's collapsed image on the same grid, for the settings that still use it for seg2d).
+- seg3d reads the arms once, joined by APSOB (LR and HR), and searches each arm's wavelength stretch of that cube.
+  Before, it read one arm at a time and stopped on cubes of different size. In the low-resolution overlap it now sees
+  the combined spectrum of the two arms. Its continuum-source image (before: CPS's collapse) and its line outlines
+  (before: raw cube values, second arm left out for another size) now come from that calibrated, masked cube.
+- `ifu_cube` also returns the position of every spaxel and the calibration line spread function; seg3d passes
+  `caldir` to APSOB (it did not, so no curve was built) and takes the instrumental width of its line templates from it
+  instead of the nominal R (low resolution red arm: about 2.4 A, not 3.1 A).
+  It also asks for the spaxel-weighted curve, as ExGal and Gal do, and keeps one per spaxel
+  (`IFUCube.fwhm_at`), for the checks of single candidates.
+- `ifu_cube` gives weight 0 and flux 0 to every masked channel, also where APSOB marks it with the huge error (both
+  arms masked in the joined overlap), so that `ivar > 0` means usable for everything built on it.
+- The cube is held in single precision (as APSOB delivers the values), cleaned in place, and the APSOB object and the
+  unbinned cube are freed when no longer needed, to keep seg3d's memory within the preparation job's.
+- APSOB renames the per-spaxel line curves of the second arm to the ids of the first cube as it does its spaxels.
+- Products of observations whose arm cubes differ in size, made before this fix, need a rerun.
 
 ### Fixed (IFU: fibres are placed on the cube by the pair of position columns the cube was built with, 2026-12-28)
 - A single exposure has TARGRA/TARGDEC and FIBRERA/FIBREDEC. APS placed fibres on cubes (spaxel-weighted LSF, noise

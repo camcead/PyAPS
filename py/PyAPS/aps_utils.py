@@ -18,6 +18,8 @@ import matplotlib
 
 # matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from typing import NamedTuple, Optional
+
 import numpy as np
 from astropy import wcs
 from astropy.io import fits
@@ -3481,6 +3483,106 @@ def makeR_from_fwhm_array(wavelist, fwhm_array, cache_Rcsr,
     return R, Rcsr
 
 ###########################################################################
+# --------------------------------------------------------------------------- #
+# Cube data for code that works on images and cubes (seg2d, seg3d). The arm cubes of an observation can differ in
+# size; APSOB pairs their spaxels by sky position, and these functions put everything on the same grid, that of the
+# bluest cube (aps_cube_corrections.reference_cube), keeping only the part every arm has.
+# --------------------------------------------------------------------------- #
+def rename_spaxel_curves(curves, arm_ids, ids):
+    """An arm's line-spread curves with the per-spaxel ones (`spaxel_weighted`, keyed by APS id) under the ids of the
+    reference cube: `arm_ids` are the ids the arm's cube gives the spaxels `ids`. The other entries (general curve,
+    fibres) stay."""
+    if not curves or not curves.get("spaxel_weighted"):
+        return curves
+    name = {int(a): int(i) for a, i in zip(arm_ids, ids)}
+    own = {name[int(k)]: v for k, v in curves["spaxel_weighted"].items() if int(k) in name}
+    return dict(curves, spaxel_weighted=own)
+
+
+class IFUCube(NamedTuple):
+    """What ifu_cube returns; all on the grid of the reference cube."""
+    wave: np.ndarray               # (nwave,)
+    flux: np.ndarray               # (nwave, ny, nx), 0 where masked or without data
+    ivar: np.ndarray               # (nwave, ny, nx), 0 exactly there, so `ivar > 0` means usable
+    header: fits.Header            # HDU 1 of the reference cube, with the position APS uses
+    ra: np.ndarray                 # (ny, nx) position of each spaxel as APSOB gives it (TARGRA), NaN without spectrum
+    dec: np.ndarray                # (ny, nx)
+    fwhm: Optional[np.ndarray]     # (nwave,) instrumental FWHM in A, the general curve; None without caldir
+    curves: np.ndarray             # (ny, nx) of each spaxel's own FWHM(wavelength) function, None without one
+
+    def fwhm_at(self, iy, ix, wave):
+        """FWHM in A at `wave` of the spaxel (iy, ix): its own curve (spaxel_weighted_lsf: from the fibres that went
+        into it), else the general one; None without calibration."""
+        curve = self.curves[iy, ix]
+        if curve is not None:
+            return np.asarray(curve(np.asarray(wave, float)), float)
+        return None if self.fwhm is None else np.interp(wave, self.wave, self.fwhm)
+
+
+def ifu_cube(targs, arm: int = 0) -> IFUCube:
+    """The spectra an APSOB object holds for cube data, as a cube, with the position of every spaxel and the line
+    spread function APSOB evaluated (give APSOB `caldir`, and `spaxel_weighted_lsf` for a curve per spaxel).
+
+    arm : index of the arm in targs.infiles() (join_arms=False), or 0 for the joined spectrum.
+    """
+    header = aps_cube_corrections.file_header(targs.infiles()[0], 1)
+    nx, ny = header["NAXIS1"], header["NAXIS2"]
+    wave = np.asarray(targs.wavelist()[arm], dtype=np.float64)
+    # single precision, as APSOB delivers the values: a LIFU cube of both arms is 3 GB per array in it, 6 in double
+    flux = np.zeros((len(wave), ny, nx), np.float32)
+    ivar = np.zeros_like(flux)
+    ra = np.full((ny, nx), np.nan)
+    dec = np.full((ny, nx), np.nan)
+    curves = np.full((ny, nx), None, dtype=object)
+    idfx, targets = targs.idfx(), targs.data()
+    filled = 0
+    for iy in range(ny):
+        for ix in range(nx):
+            idx = idfx.get(iy * nx + ix + 1)
+            if idx is None:
+                continue
+            target = targets[idx]
+            spec = target.spectra[arm]
+            flux[:, iy, ix] = spec.flux
+            ivar[:, iy, ix] = spec.ivar
+            ra[iy, ix] = getattr(target, "targra", np.nan)
+            dec[iy, ix] = getattr(target, "targdec", np.nan)
+            meta = getattr(target, "meta", None)
+            entry = meta[arm].get("fwhm") if meta else None
+            entry = entry.get("interpolate_function") if isinstance(entry, dict) else entry
+            curves[iy, ix] = entry if callable(entry) else None
+            filled += 1
+    print(f"ifu_cube: {filled}/{nx * ny} spaxels of the grid have a spectrum")
+    # Masked is weight 0 and flux 0. APSOB can also mark it by a huge error (aps_constants.large_error: joining two
+    # arms that are both masked leaves a tiny positive weight), which `ivar > 0` would take for data.
+    for k in range(len(wave)):               # in place, one channel at a time: no second cube in memory
+        bad = ~(np.isfinite(flux[k]) & np.isfinite(ivar[k]) & (ivar[k] > 10.0 / aps_constants.large_error ** 2))
+        flux[k][bad] = 0.0
+        ivar[k][bad] = 0.0
+    try:
+        fwhm = np.asarray(targs.get_fwhm(fwhm_key="gfwhm")[arm](wave), dtype=np.float64)
+    except Exception as err:          # no calibration files: say so, the caller must not assume a curve
+        print(f"WARNING: ifu_cube: no line spread function from APSOB ({type(err).__name__}: {err}); "
+              "give it caldir")
+        fwhm = None
+    return IFUCube(wave, flux, ivar, header, ra, dec, fwhm, curves)
+
+
+def read_l1_collapse(path, arms=None, ext: int = 6):
+    """CPS's collapsed (white-light) image of the L1 cube `path` and its inverse variance, on the grid of the
+    observation (see above; arms = its arm cubes, default `path` alone). The image is CPS's sum of counts: only the
+    position is corrected. For a calibrated, masked image use aps_ifu_collapse, which reads the spectra with APSOB.
+
+    Returns (image, ivar, header): header is that of the reference cube (HDU `ext`), with the position APS uses.
+    """
+    arms = list(arms) if arms is not None else [path]
+    grid = aps_cube_corrections.reference_cube(arms)
+    common = aps_cube_corrections.common_footprint(grid, arms)
+    image, ivar = (np.where(common, aps_cube_corrections.on_reference_grid(
+        grid, path, fits.getdata(path, n).astype(np.float64)), 0.0) for n in (ext, ext + 1))
+    return image, ivar, aps_cube_corrections.file_header(grid, ext)
+
+
 class APSOB:
     """
     This is a class designed by APS to deal with all types of WEAVE DATA at L1 (CASU) level
@@ -5299,9 +5401,7 @@ class APSOB:
         if arm_ids is not None:     # from here on the spaxels of this arm carry the ids of the first cube
             rows = [id_infc[int(a)] for a in arm_ids]
             names = np.asarray(self._aps_ids, np.int64)
-            if fwhm_interp_dict:
-                renamed = {int(info_infc["NSPEC"][r]): int(n) for r, n in zip(rows, names)}
-                fwhm_interp_dict = {renamed.get(k, k): v for k, v in fwhm_interp_dict.items()}
+            fwhm_interp_dict = rename_spaxel_curves(fwhm_interp_dict, arm_ids, names)
             for key in ("APS_ID", "NSPEC"):
                 info_infc[key] = np.array(info_infc[key])
                 info_infc[key][rows] = names

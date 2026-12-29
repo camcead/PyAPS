@@ -1,4 +1,4 @@
-"""The 3D line search runs arm by arm, on each arm's own wavelength grid, and does not fail silently."""
+"""The 3D line search runs over each arm's wavelength stretch of the joined cube and does not fail silently."""
 import json
 
 import numpy as np
@@ -37,10 +37,25 @@ def fake_loader(lines, loads):
     return load
 
 
+def use_loader(monkeypatch, load):
+    """the search reads the arms once, as a joined cube; `load` stands for one arm (channels of 1 A)"""
+    def joined(files, lmin, lmax, **kwargs):
+        span = seg3d._native_wave_range
+        parts = [load([f], *span(f), **kwargs) for f in sorted(files, key=lambda f: span(f)[0])]
+        wave = np.arange(min(c.wave[0] for c in parts), max(c.wave[-1] for c in parts) + 0.5, 1.0)
+        data = np.zeros((len(wave), NY, NX))
+        ivar = np.zeros_like(data)
+        for c in parts:
+            at = np.rint(c.wave - wave[0]).astype(int)
+            data[at], ivar[at] = c.data, c.ivar
+        return seg3d.Cube(data, ivar, parts[0].header, wave, parts[0].collapse, parts[0].collapse_ivar)
+    monkeypatch.setattr(seg3d, "load_wavelength_range", joined)
+
+
 def search(tmp_path, monkeypatch, ranges, lines, **kwargs):
     files = [f"arm{i}.fit" for i in range(len(ranges))]
     loads = []
-    monkeypatch.setattr(seg3d, "load_wavelength_range", fake_loader(lines, loads))
+    use_loader(monkeypatch, fake_loader(lines, loads))
     monkeypatch.setattr(seg3d, "_native_wave_range", dict(zip(files, ranges)).get)
     out = seg3d.run_seg3d(files, "x", str(tmp_path), spatial_bin=1, pixscale_arcsec=1.0, spatial_fwhm_arcsec=4.0,
                           continuum_method="median", no_bright_mask=True, **kwargs)
@@ -54,7 +69,7 @@ def near(table, wave, x, y):
 def test_every_high_resolution_arm_is_searched_on_its_own_grid(tmp_path, monkeypatch):
     lines = [(4363.0, 12, 14, 4.0), (6563.0, 30, 32, 4.0)]
     out, files, loads = search(tmp_path, monkeypatch, [RED_HR, BLUE_HR], lines)
-    assert loads == [(files[1], *BLUE_HR), (files[0], *RED_HR)]          # one arm per load, blue first, no gap
+    assert loads == [(files[1], *BLUE_HR), (files[0], *RED_HR)]          # one read; each arm then searched without the gap
     assert out["ranges"] == [BLUE_HR, RED_HR]
     assert len(near(out["table"], 4363.0, 14, 12)) == 1 and len(near(out["table"], 6563.0, 32, 30)) == 1
 
@@ -126,7 +141,7 @@ def gappy_loader(lines, loads, step=7, radius=2.6):
 
 def test_a_line_is_found_on_an_undithered_cube(tmp_path, monkeypatch):
     loads = []
-    monkeypatch.setattr(seg3d, "load_wavelength_range", gappy_loader([(5000.0, 24, 24, 30.0)], loads))
+    use_loader(monkeypatch, gappy_loader([(5000.0, 24, 24, 30.0)], loads))
     monkeypatch.setattr(seg3d, "_native_wave_range", {"a": (4800.0, 5200.0)}.get)
     out = seg3d.run_seg3d(["a"], "x", str(tmp_path), spatial_bin=4, pixscale_arcsec=0.5, no_bright_mask=True)
     found = out["table"][np.abs(out["table"]["wave_A"] - 5000.0) <= 3]
@@ -135,7 +150,7 @@ def test_a_line_is_found_on_an_undithered_cube(tmp_path, monkeypatch):
 
 def test_nothing_searchable_is_a_failure_not_an_empty_list(tmp_path, monkeypatch):
     loads = []
-    monkeypatch.setattr(seg3d, "load_wavelength_range", gappy_loader([], loads, step=30, radius=0.2))
+    use_loader(monkeypatch, gappy_loader([], loads, step=30, radius=0.2))
     monkeypatch.setattr(seg3d, "_native_wave_range", {"a": (4800.0, 5200.0)}.get)
     with pytest.raises(RuntimeError, match="nothing was searched"):
         seg3d.run_seg3d(["a"], "x", str(tmp_path), spatial_bin=1, pixscale_arcsec=1.0, no_bright_mask=True)
@@ -199,8 +214,7 @@ def fake_exposures(lines):
 
 
 def run_with_exposures(tmp_path, monkeypatch, exposures):
-    monkeypatch.setattr(seg3d, "load_wavelength_range",
-                        fake_loader([(4900.0, 12, 14, 8.0), (5050.0, 30, 32, 8.0)], []))
+    use_loader(monkeypatch, fake_loader([(4900.0, 12, 14, 8.0), (5050.0, 30, 32, 8.0)], []))
     monkeypatch.setattr(seg3d, "_native_wave_range", {"a": (4800.0, 5200.0)}.get)
     monkeypatch.setattr(seg3d, "read_exposures", exposures)
     monkeypatch.setattr(seg3d.fits, "getheader", lambda *args: fits.Header())
@@ -266,7 +280,7 @@ def test_a_broad_line_is_found(tmp_path, monkeypatch):
         spatial = np.exp(-0.5 * ((yy - 20) ** 2 + (xx - 22) ** 2) / 2.0 ** 2)
         cube.data += 1.0 * np.exp(-0.5 * ((cube.wave - 5000.0) / 7.0) ** 2)[:, None, None] * spatial
         return cube
-    monkeypatch.setattr(seg3d, "load_wavelength_range", load)
+    use_loader(monkeypatch, load)
     monkeypatch.setattr(seg3d, "_native_wave_range", {"a": (4800.0, 5200.0)}.get)
     table = seg3d.run_seg3d(["a"], "x", str(tmp_path), spatial_bin=1, pixscale_arcsec=1.0, spatial_fwhm_arcsec=4.0,
                             continuum_method="median", no_bright_mask=True, min_exposure_snr=0)["table"]

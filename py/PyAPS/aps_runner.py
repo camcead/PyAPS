@@ -1373,8 +1373,9 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
 
 
     if mode.upper() == 'MIFU':
-        # for MIFU mode, we force the seg2_extract to False and also making sure Central targ is available
-        print('WARNING: FOR MIFU MODE, we do not use source extraction as the field is small. Change this line of the code if you do not like this')
+        # An mIFU bundle is one patch: no source extraction. These set the site's YAML values; the IFU_params JSON of the
+        # setting (MIFU*.json: seg2d_extract, seg2d_exclude_ctarg) has priority and is where to change this.
+        print('INFO: MIFU mode: the whole bundle is one patch, no source extraction (seg2d_extract of MIFU*.json)')
         conf['seg2d_extract']='False'
         conf['seg2d_exclude_ctarg']='False'
 

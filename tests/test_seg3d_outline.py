@@ -53,8 +53,16 @@ def _table(x=80, y=80, waves=(5000.0,)):
                       no_continuum_counterpart=np.ones(n, bool), group_id=np.zeros(n, int)))
 
 
+def _loaded(path):
+    """the cube of a file written by _cube, as the search holds it"""
+    with fits.open(path) as hdus:
+        data, ivar = (np.array(hdus[k].data, float) for k in (1, 2))
+        header = hdus[1].header
+    return sg.Cube(data, ivar, header, 4950.0 + np.arange(len(data)), None, None)
+
+
 def _outline(path, **kw):
-    return sg.add_outlines(_table(**kw), [(path, 4950.0, 5050.0)])[0]
+    return sg.add_outlines(_table(**kw), _loaded(path))[0]
 
 
 def test_the_outline_follows_the_size_and_centre_of_the_source(tmp_path):
@@ -99,7 +107,7 @@ def test_the_merge_writes_the_outline_only_when_asked(tmp_path):
                     names=("id", "RA_icrs", "DEC_icrs", "A_world", "B_world", "angle", "flag", "type", "Z", "ZERR",
                            "ZWARN", "CLASS"),
                     dtype=[int, float, float, float, float, float, float, "U1", float, float, float, "U18"])
-    found = sg.add_outlines(_table(), [(_cube(tmp_path / "m.fits", fwhm=(8.0, 8.0)), 4950.0, 5050.0)])
+    found = sg.add_outlines(_table(), _loaded(_cube(tmp_path / "m.fits", fwhm=(8.0, 8.0))))
     plain = sg.merge_into_patch_table(patches, found, min_snr=10.0)[0]
     shaped = sg.merge_into_patch_table(patches, found, min_snr=10.0, outline=True)[0]
     assert plain.colnames == shaped.colnames == patches.colnames

@@ -92,9 +92,9 @@ from astropy.wcs import WCS
 from astropy.table import Table, hstack, vstack
 from scipy import ndimage
 
-from PyAPS.aps_utils import APSOB, a2v, aperture_sky_region
+from PyAPS.aps_utils import APSOB, a2v, aperture_sky_region, ifu_cube
 from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
-from PyAPS import aps_cube_corrections, aps_ifu_positions
+from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_positions
 from PyAPS import aps_ifu_seg3d_verify
 
 FWHM_SIGMA = 2.3548200450309493  # 2*sqrt(2*ln2)
@@ -112,6 +112,10 @@ class Cube:
     wave: np.ndarray      # (nwave,)
     collapse: np.ndarray  # (ny, nx) white-light image, from the L1 COLLAPSE3 ext
     collapse_ivar: np.ndarray
+    ra: np.ndarray | None = None      # (ny, nx) position of each spaxel as APSOB gives it
+    dec: np.ndarray | None = None
+    fwhm: np.ndarray | None = None    # (nwave,) instrumental FWHM in A, the general curve
+    source: object = None             # the aps_utils.IFUCube; source.fwhm_at(iy, ix, wave) is a spaxel's own width
 
 
 def _native_wave_range(fname: str) -> tuple[float, float]:
@@ -129,7 +133,8 @@ def load_wavelength_range(infiles: list[str], lmin: float, lmax: float, *,
                            sens_corr: bool = True, mask_gaps: bool = True,
                            safe_mask_gaps: bool = True, tellurics: bool = False,
                            vacuum: bool = False, arms_ratio: list[float] | None = None,
-                           crr: bool = False) -> Cube:
+                           crr: bool = False, catdir: str | None = None, caldir: str | None = None,
+                           spaxel_weighted_lsf: bool = True) -> Cube:
     """Load exactly the data covering [lmin, lmax] Angstrom, built directly
     on aps_utils.APSOB -- PyAPS's own established, tested L1-reading
     pipeline (the same one every other aps_ifu_*.py script uses for real
@@ -170,13 +175,8 @@ def load_wavelength_range(infiles: list[str], lmin: float, lmax: float, *,
     uses a slow `id in targs.id()` list-membership check per spaxel;
     idfx() avoids that here).
 
-    White-light collapse: each file actually used by APSOB (targs.infiles())
-    contributes its own COLLAPSE3/IVAR extension (already the full native-
-    bandpass image for that file, independent of lmin/lmax), combined with
-    the same flux-sum/variance-add convention bin_cube_spatial uses -- more
-    bandpass is better for the continuum catalog's own S/N regardless of
-    how narrow a line-search window was requested. Read directly from the
-    raw files (not through APSOB, which doesn't process this extension).
+    White-light image: built from the cube loaded here (aps_ifu_collapse), so it has the same calibration and
+    masks as the spectra; CPS's collapsed extension is not used.
     """
     # APSOB does NOT reliably drop a file whose native coverage doesn't
     # reach [lmin, lmax] before join_arms runs. Worse, a file can carry a
@@ -237,6 +237,8 @@ def load_wavelength_range(infiles: list[str], lmin: float, lmax: float, *,
         safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum,
         arms_ratio=overlapping_arms_ratio, join_arms=join_arms, crr=crr, skysub=True, collapse=False,
         normalize_ivar=False,   # the measured ivars: no rescaling that gives both arms the same chi-square
+        catdir=catdir, caldir=caldir,       # caldir: the calibration LSF of the night
+        spaxel_weighted_lsf=spaxel_weighted_lsf,            # a curve per spaxel, as ExGal and Gal have
     )
 
     used_infiles = list(targs.infiles())
@@ -244,43 +246,18 @@ def load_wavelength_range(infiles: list[str], lmin: float, lmax: float, *,
           f"(join_arms={join_arms}, sens_corr={sens_corr}, mask_gaps={mask_gaps}, "
           f"safe_mask_gaps={safe_mask_gaps})")
 
-    ref_file = used_infiles[0]
-    # the grid APSOB used: candidates get their RA/Dec from this header
-    ref_header = aps_cube_corrections.file_header(ref_file, 1)
-    nx, ny = WCS(ref_header).pixel_shape[:2]  # FITS axis order: [NAXIS1, NAXIS2, NAXIS3]
+    cube = ifu_cube(targs)                  # candidates get their RA/Dec from its header
+    del targs                               # its spectra are in the cube now
+    wave, data, ivar, ref_header = cube.wave, cube.flux, cube.ivar, cube.header
+    # the white-light image of this cube as APS builds it (aps_ifu_collapse): calibrated, masked spectra
+    spaxels = (data.reshape(len(wave), -1).T, ivar.reshape(len(wave), -1).T)
+    white = aps_ifu_collapse.collapse_spectra([(wave, *spaxels)])
+    collapse = np.nan_to_num(white.image).reshape(data.shape[1:])
+    good = np.isfinite(white.error) & (white.error > 0)
+    collapse_ivar = np.where(good, np.divide(1.0, white.error ** 2, out=np.zeros_like(white.error), where=good),
+                             0.0).reshape(data.shape[1:])
 
-    wave = np.asarray(targs.wavelist()[0], dtype=np.float64)
-    nwave = len(wave)
-
-    data = np.zeros((nwave, ny, nx))
-    ivar = np.zeros((nwave, ny, nx))
-
-    aps_id_grid = np.arange(nx * ny).reshape(ny, nx) + 1
-    idfx = targs.idfx()
-    targetlist = targs.data()
-    n_filled = 0
-    for iy in range(ny):
-        for ix in range(nx):
-            idx = idfx.get(int(aps_id_grid[iy, ix]))
-            if idx is None:
-                continue
-            spec = targetlist[idx].spectra[0]
-            data[:, iy, ix] = spec.flux
-            ivar[:, iy, ix] = spec.ivar
-            n_filled += 1
-    print(f"aps_ifu_seg3d: filled {n_filled}/{nx * ny} spaxels from APSOB output")
-
-    ivar = np.where(np.isfinite(ivar) & (ivar > 0), ivar, 0.0)
-    data = np.where(np.isfinite(data), data, 0.0)
-
-    collapse_list = [fits.getdata(f, 6).astype(np.float64) for f in used_infiles]
-    collapse_ivar_list = [fits.getdata(f, 7).astype(np.float64) for f in used_infiles]
-    collapse = sum(collapse_list)
-    var_collapse = sum(np.divide(1.0, civ, out=np.zeros_like(civ), where=civ > 0)
-                        for civ in collapse_ivar_list)
-    collapse_ivar = np.divide(1.0, var_collapse, out=np.zeros_like(var_collapse), where=var_collapse > 0)
-
-    return Cube(data, ivar, ref_header, wave, collapse, collapse_ivar)
+    return Cube(data, ivar, ref_header, wave, collapse, collapse_ivar, cube.ra, cube.dec, cube.fwhm, cube)
 
 
 def arm_ranges(infiles: list[str], lmin: float | None = None, lmax: float | None = None) -> list[tuple[str, float, float]]:
@@ -796,14 +773,17 @@ LINE_VELOCITIES_KMS = (0.0, 50.0, 200.0, 500.0)
 RESOLVEDNESS_MAX_FWHM_PIX = 8.0      # a broader template cannot be triggered by a single channel
 
 
-def line_template_widths(cube_file: str, wave: np.ndarray) -> tuple[float, ...]:
-    """FWHM in channels of the line templates of one arm: instrumental (R 2500 or 20000) and broadened."""
+def line_template_widths(cube_file: str, wave: np.ndarray, fwhm_A: np.ndarray | None = None) -> tuple[float, ...]:
+    """FWHM in channels of the line templates of one arm: instrumental and broadened. The instrumental width is the
+    median of the calibration LSF over these wavelengths (fwhm_A); without it, the nominal R 2500 or 20000."""
     try:
         mode = str(fits.getheader(cube_file, 0).get("MODE", "")).upper()
     except OSError:
         mode = ""
     centre, step = float(np.median(wave)), abs(float(wave[1] - wave[0]))
-    instrumental = centre / (20000.0 if "HIGH" in mode else 2500.0)
+    known = np.asarray(fwhm_A, float) if fwhm_A is not None else np.array([])
+    known = known[np.isfinite(known) & (known > 0)]
+    instrumental = float(np.median(known)) if known.size else centre / (20000.0 if "HIGH" in mode else 2500.0)
     widths: list[float] = []
     for v in LINE_VELOCITIES_KMS:
         width = max(2.0, float(np.hypot(instrumental, centre * v / 299792.458)) / step)
@@ -1731,57 +1711,50 @@ OUTLINE_FLOOR_ARCSEC = 2.6             # one fibre
 OUTLINE_CAP_ARCSEC = 30.0
 
 
-def line_image(cube_file: str, lines: list[tuple[float, float]]):
-    """Continuum-removed mean flux of the lines of one source, and its inverse variance, at the cube's own spaxels.
-    ``lines`` = (wavelength, half width) in Angstrom, all covered by this cube. Returns (flux x weight, weight, wcs)."""
-    with fits.open(cube_file, memmap=True) as hdul:
-        arm = hdul[1].name.split("_")[0]
-        header = hdul[arm + "_DATA"].header
-        n = header["NAXIS3"]
-        wave = header["CRVAL3"] + (np.arange(n) + 1 - header.get("CRPIX3", 1)) * header.get("CD3_3",
-                                                                                            header.get("CDELT3"))
-        top = np.zeros((header["NAXIS2"], header["NAXIS1"]))
-        weight = np.zeros_like(top)
-        for centre, half in lines:
-            off = np.abs(wave - centre)
-            window = np.flatnonzero(off <= half)
-            side = np.flatnonzero((off > half + OUTLINE_SIDE_BAND_A[0]) & (off <= half + OUTLINE_SIDE_BAND_A[1]))
-            if not window.size or not side.size:
-                continue
-            used = np.concatenate([window, side])
-            lo, hi = used.min(), used.max() + 1
-            data = np.array(hdul[arm + "_DATA"].data[lo:hi], float)
-            ivar = np.array(hdul[arm + "_IVAR"].data[lo:hi], float)
-            good = np.isfinite(data) & np.isfinite(ivar) & (ivar > 0)
-            data = np.where(good, data, np.nan)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)          # spaxels without any continuum channel
-                level = np.nanmedian(data[side - lo], axis=0)
-            use = good[window - lo] & np.isfinite(level)
-            iv = np.where(use, ivar[window - lo], 0.0)
-            top += np.sum(iv * np.where(use, data[window - lo] - level, 0.0), axis=0)
-            weight += iv.sum(axis=0)
-        wcs = WCS(header).celestial
-    return top, weight, wcs
+def line_image(cube: Cube, lines: list[tuple[float, float]]):
+    """Continuum-removed mean flux of the lines of one source, and its inverse variance, on the cube's spaxels.
+    ``lines`` = (wavelength, half width) in Angstrom. Returns (flux x weight, weight)."""
+    wave = cube.wave
+    top = np.zeros(cube.data.shape[1:])
+    weight = np.zeros_like(top)
+    for centre, half in lines:
+        off = np.abs(wave - centre)
+        window = np.flatnonzero(off <= half)
+        side = np.flatnonzero((off > half + OUTLINE_SIDE_BAND_A[0]) & (off <= half + OUTLINE_SIDE_BAND_A[1]))
+        if not window.size or not side.size:
+            continue
+        used = np.concatenate([window, side])
+        lo, hi = used.min(), used.max() + 1
+        data, ivar = np.array(cube.data[lo:hi], float), np.array(cube.ivar[lo:hi], float)
+        good = np.isfinite(data) & np.isfinite(ivar) & (ivar > 0)
+        data = np.where(good, data, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)          # spaxels without any continuum channel
+            level = np.nanmedian(data[side - lo], axis=0)
+        use = good[window - lo] & np.isfinite(level)
+        iv = np.where(use, ivar[window - lo], 0.0)
+        top += np.sum(iv * np.where(use, data[window - lo] - level, 0.0), axis=0)
+        weight += iv.sum(axis=0)
+    return top, weight
 
 
 STAMP_HALF_ARCSEC = 6.0          # half size of the small image of an uncertain candidate
 
 
-def line_stamps(table: Table, arms: list[tuple[str, float, float]]) -> np.ndarray:
+def line_stamps(table: Table, cube: Cube, arms: list[tuple[str, float, float]]) -> np.ndarray:
     """Continuum-removed narrow-band image round each candidate of a table, at the cube's own spaxels:
     (rows, ny, nx), nan outside the cube."""
     if not len(table):
         return np.zeros((0, 1, 1), np.float32)
-    with fits.open(arms[0][0], memmap=True) as hdul:
-        pixscale = float(np.abs(WCS(hdul[1].header).celestial.proj_plane_pixel_scales()[0].to_value("arcsec")))
+    wcs = WCS(cube.header).celestial
+    pixscale = float(np.abs(wcs.proj_plane_pixel_scales()[0].to_value("arcsec")))
     half = int(round(STAMP_HALF_ARCSEC / pixscale))
     stamps = np.full((len(table), 2 * half + 1, 2 * half + 1), np.nan, np.float32)
     for n, row in enumerate(table):
         arm = int(row["exp_arm"]) if int(row["exp_arm"]) >= 0 else next(
             (k for k, (_, lo, hi) in enumerate(arms) if lo <= row["wave_A"] <= hi), 0)
         width = float(np.nan_to_num(row["exp_width_A"]))
-        top, weight, wcs = line_image(arms[arm][0], [(float(row["wave_A"]),
+        top, weight = line_image(cube, [(float(row["wave_A"]),
                                                       max(width, OUTLINE_MIN_HALF_WIDTH_A))])
         x, y = (int(round(float(v))) for v in wcs.world_to_pixel_values(row["RA_icrs"], row["DEC_icrs"]))
         image = np.where(weight > 0, top / np.where(weight > 0, weight, 1), np.nan)
@@ -1837,7 +1810,7 @@ def _sky_angle(ra: float, dec: float, wcs: WCS, pixel_angle: float) -> float:
     return float((sense * (np.degrees(pixel_angle) - at[0])) % 180.0)
 
 
-def add_outlines(table: Table, arms: list[tuple[str, float, float]]) -> Table:
+def add_outlines(table: Table, cube: Cube) -> Table:
     """Columns outline_RA / outline_DEC / outline_A / outline_B / outline_angle (as a patch table writes them,
     axes in arcsec) and outline_measured, for the candidates without continuum counterpart. The lines of one group
     share one outline. Where nothing can be measured: a circle of one fibre at the candidate."""
@@ -1848,30 +1821,21 @@ def add_outlines(table: Table, arms: list[tuple[str, float, float]]) -> Table:
                outline_B=np.full(n, OUTLINE_FLOOR_ARCSEC), outline_angle=np.zeros(n),
                outline_measured=np.zeros(n, bool))
     line_only = np.asarray(table["no_continuum_counterpart"], bool)
-    steps = {}
-    for fname, _, _ in arms:
-        head = fits.getheader(fname, 1)
-        steps[fname] = abs(float(head.get("CD3_3", head.get("CDELT3"))))
+    wcs = WCS(cube.header).celestial
+    step = np.abs(np.gradient(cube.wave))
     for group in np.unique(np.asarray(table["group_id"])[line_only]) if n else []:
         rows = np.flatnonzero(line_only & (np.asarray(table["group_id"]) == group))
-        per_file: dict[str, list[tuple[float, float]]] = {}
+        lines = []
         for i in rows:
             wave = float(table["wave_A"][i])
-            for fname, lo, hi in arms:
-                if lo - 1 <= wave <= hi + 1:
-                    half = max(OUTLINE_HALF_WIDTH_FWHM * float(table["fwhm_template_pix"][i]) * steps[fname],
-                               OUTLINE_MIN_HALF_WIDTH_A)
-                    per_file.setdefault(fname, []).append((wave, half))
-                    break
-        top = weight = wcs = None
-        for fname, lines in per_file.items():
-            t, w, this = line_image(fname, lines)
-            if top is None:
-                top, weight, wcs = t, w, this
-            elif t.shape == top.shape:
-                top, weight = top + t, weight + w
-        if top is None:
+            if not cube.wave[0] - 1 <= wave <= cube.wave[-1] + 1:
+                continue
+            half = max(OUTLINE_HALF_WIDTH_FWHM * float(table["fwhm_template_pix"][i])
+                       * float(step[np.argmin(np.abs(cube.wave - wave))]), OUTLINE_MIN_HALF_WIDTH_A)
+            lines.append((wave, half))
+        if not lines:
             continue
+        top, weight = line_image(cube, lines)
         lead = rows[np.argmax(np.asarray(table["snr"], float)[rows])]
         x, y = wcs.world_to_pixel(SkyCoord(ra[lead] * u.deg, dec[lead] * u.deg))
         pixscale = float(np.sqrt(np.abs(np.linalg.det(wcs.pixel_scale_matrix))) * 3600.0)
@@ -2336,6 +2300,9 @@ def run_seg3d(
     vacuum: bool = False,
     arms_ratio: list[float] | None = None,
     crr: bool = False,
+    catdir: str | None = None,
+    caldir: str | None = None,
+    spaxel_weighted_lsf: bool = True,
     threshold: float = 6.0,
     spatial_bin: int = 4,
     sky_mask_min_A: float | None = None,
@@ -2367,11 +2334,11 @@ def run_seg3d(
 ) -> dict:
     """Run the 3D matched-filter detection on every arm of the field.
 
-    Each arm is loaded and searched on its own wavelength grid (no joined grid, no filled gap between the arms of
-    the high-resolution settings); lmin / lmax only clip the arms' own ranges (None = the whole arm, arm_ranges).
+    The arms are read once as the joined cube of aps_utils; the search then runs over each arm's wavelength stretch of
+    it; lmin / lmax only clip the arms' own ranges (None = the whole arm, arm_ranges).
     The candidates of all arms form one list; a line seen by both arms in their overlap is kept once
     (merge_arm_candidates). Returns a dict (never raises for a "no candidates" result; raises if no arm covers the
-    requested range or the arms do not share a spatial grid):
+    requested range):
 
       candidates   : list of (Candidate, is_new) pairs, post-veto
       table        : the same, as an Astropy Table (see candidates_to_table: includes group_id / n_group_lines,
@@ -2410,28 +2377,37 @@ def run_seg3d(
     arm_lists = []
     bad_waves, k_values, loudest, dwl, arm_widths = [], [], [], [], []
     n_masked_wave = n_rej_npix = 0
-    wcs_use, effective_pixscale, shape = None, pixscale_arcsec, None
+    effective_pixscale = pixscale_arcsec
     mode, exclusions = "", [() for _ in arms]
     if static_mask:
         mode = str(fits.getheader(arms[0][0], 0).get("MODE", ""))
         exclusions = static_exclusions(mode, [_native_wave_range(f) for f, _, _ in arms])
     left_out, covered, native_wcs = None, None, None
 
-    # load one arm at a time and keep it binned
-    loaded, collapse = [], 0.0
+    # The arms are joined by APSOB (aps_utils), which pairs their spaxels by sky position, combines the overlap and
+    # leaves the gap of the high-resolution settings without weight. Each arm's wavelength stretch of that one cube is
+    # then searched with the line widths and noise of the arm.
+    files = [f for f, _, _ in arms]
+    joined = load_wavelength_range(files, min(lo for _, lo, _ in arms), max(hi for _, _, hi in arms),
+                                   sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
+                                   tellurics=tellurics, vacuum=vacuum, crr=crr, catdir=catdir, caldir=caldir,
+                                   arms_ratio=None if ratios is None else [ratios[f] for f in files],
+                                   spaxel_weighted_lsf=spaxel_weighted_lsf)
+    shape, wcs_use = joined.data.shape[1:], WCS(joined.header).celestial
+    collapse = joined.collapse
+    if spatial_bin > 1:
+        effective_pixscale = pixscale_arcsec * spatial_bin
+        wcs_use = rebin_wcs(wcs_use, spatial_bin)
+        collapse = bin_image_spatial(collapse, spatial_bin)
+        print(f"  spatial binning {spatial_bin}x{spatial_bin} ({effective_pixscale}\"/bin)")
+    loaded = []                        # the arms' stretches, binned
     for arm, (fname, lo, hi) in enumerate(arms):
-        cube = load_wavelength_range([fname], lo, hi, sens_corr=sens_corr, mask_gaps=mask_gaps,
-                                      safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum,
-                                      arms_ratio=None if ratios is None else [ratios[fname]], crr=crr)
+        inside = np.flatnonzero((joined.wave >= lo - 1e-3) & (joined.wave <= hi + 1e-3))     # the arm's own range
+        part = slice(inside[0], inside[-1] + 1)
+        cube = Cube(joined.data[part], joined.ivar[part], joined.header, joined.wave[part], joined.collapse,
+                    joined.collapse_ivar, joined.ra, joined.dec,
+                    None if joined.fwhm is None else joined.fwhm[part], joined.source)
         print(f"  arm {arm + 1}: shape={cube.data.shape}  wave={cube.wave[0]:.1f}-{cube.wave[-1]:.1f}A")
-        if shape is None:
-            shape, wcs_use = cube.data.shape[1:], WCS(cube.header).celestial
-            if spatial_bin > 1:
-                effective_pixscale = pixscale_arcsec * spatial_bin
-                wcs_use = rebin_wcs(wcs_use, spatial_bin)
-                print(f"  spatial binning {spatial_bin}x{spatial_bin} ({effective_pixscale}\"/bin)")
-        elif cube.data.shape[1:] != shape:
-            raise ValueError(f"arm {fname} has another spatial grid: {cube.data.shape[1:]} against {shape}")
         good_wave = wavelength_mask(cube.wave, sky_dominated_min_A=sky_mask_min_A, excluded=exclusions[arm])
         n_masked_wave += int((~good_wave).sum())
         cube.ivar = apply_wavelength_mask(cube.ivar, good_wave)
@@ -2444,9 +2420,10 @@ def run_seg3d(
             cube.ivar = np.where(left_out[None], 0, cube.ivar)
         if spatial_bin > 1:
             cube.data, cube.ivar = bin_cube_spatial(cube.data, cube.ivar, spatial_bin)
-            cube.collapse = bin_image_spatial(cube.collapse, spatial_bin)
-        collapse = collapse + cube.collapse
         loaded.append((cube, good_wave))
+
+    outline_cube = joined if outline or verify is not None else None    # outlines and stamps: unbinned cube
+    del joined, cube
 
     # continuum sources of the white-light image of all arms, and the mask around them
     sep_bin = max(1, spatial_bin)
@@ -2505,7 +2482,7 @@ def run_seg3d(
         if bmask is not None:
             ivar_use = ivar_use * (~bmask)[None, :, :]
 
-        widths = spectral_fwhm_pix or line_template_widths(arms[arm][0], cube.wave)
+        widths = spectral_fwhm_pix or line_template_widths(arms[arm][0], cube.wave, cube.fwhm)
         spectral_sigmas_pix = [f / FWHM_SIGMA for f in widths]
         fwhms = [s * FWHM_SIGMA for s in spectral_sigmas_pix]
         print("  running matched-filter width bank: FWHM " + ", ".join(f"{w:.1f}" for w in widths) + " channels")
@@ -2623,11 +2600,11 @@ def run_seg3d(
     if star_field is not None:                                  # columns added only, no candidate removed
         table = star_field.label_candidates(table)
     if outline:                                                 # columns added only, no candidate removed
-        table = add_outlines(table, arms)
+        table = add_outlines(table, outline_cube)
     uncertain = stamps = None
     if verify is not None:
         uncertain = table[table["verify_outcome"] == aps_ifu_seg3d_verify.UNCERTAIN]
-        stamps = line_stamps(uncertain, arms)
+        stamps = line_stamps(uncertain, outline_cube, arms)
 
     if len(table) > 0:
         line_only = table[table["no_continuum_counterpart"]]
