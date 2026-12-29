@@ -35,10 +35,17 @@ def test_lattice_is_holes(tmp_path):
     assert aps_ifu_collapse.hole_fraction([_cube(tmp_path, _lattice())]) > aps_ifu_collapse.MAX_HOLE_FRACTION
 
 
-def test_unreadable_cube_counts_as_holes(tmp_path):
+def test_a_file_that_cannot_be_opened_is_left_to_the_reading_step(tmp_path):
     bad = tmp_path / "bad.fit"
     bad.write_text("not FITS")
-    assert aps_ifu_collapse.hole_fraction([str(bad)]) == 1.0
+    assert aps_ifu_collapse.hole_fraction([str(bad), str(tmp_path / "missing.fit")]) == 0.0
+
+
+def test_a_cube_without_its_collapsed_image_counts_as_holes(tmp_path):
+    head = fits.Header({"OBSMODE": "LIFU"})
+    path = tmp_path / "short.fit"
+    fits.PrimaryHDU(header=head).writeto(path)
+    assert aps_ifu_collapse.hole_fraction([str(path)]) == 1.0
 
 
 def test_other_modes_are_not_measured(tmp_path):

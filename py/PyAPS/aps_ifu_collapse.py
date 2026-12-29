@@ -209,14 +209,22 @@ def footprint_fill(image: np.ndarray) -> float:
     return float(data.sum() / max(outline.sum(), 1))
 
 
+def _is_lifu(f) -> bool:
+    try:
+        return aps_cube_corrections.ifu_mode(fits.getheader(f, 0)) == "LIFU"
+    except OSError:
+        return False
+
+
 def hole_fraction(infiles) -> float:
-    """Largest share of the field never observed, over the LIFU cubes of `infiles` (0 for other modes). A cube that
-    cannot be read counts as all holes."""
+    """Largest share of the field never observed, over the LIFU cubes of `infiles` (0 for other modes). A file that
+    cannot be opened is left to the step that reads it, which reports it. A LIFU cube whose collapsed image cannot be
+    measured counts as all holes."""
     worst = 0.0
     for f in infiles:
+        if not _is_lifu(f):
+            continue
         try:
-            if aps_cube_corrections.ifu_mode(fits.getheader(f, 0)) != "LIFU":
-                continue
             image = np.asarray(fits.getdata(f, _CPS_COLLAPSE_EXT), dtype=float)
             worst = max(worst, 1.0 - footprint_fill(image))
         except Exception as err:
@@ -255,9 +263,9 @@ def near_hole(infiles, ra, dec) -> np.ndarray:
     ra, dec = np.atleast_1d(np.asarray(ra, float)), np.atleast_1d(np.asarray(dec, float))
     out = np.zeros(ra.shape, bool)
     for f in infiles:
-        head = fits.getheader(f, 0)
-        if aps_cube_corrections.ifu_mode(head) != "LIFU":
+        if not _is_lifu(f):
             continue
+        head = fits.getheader(f, 0)
         wcs = WCS(aps_cube_corrections.file_header(f, _CPS_COLLAPSE_EXT)).celestial
         pix = float(np.mean(proj_plane_pixel_scales(wcs))) * 3600.0
         data, outline = _observed_and_outline(np.asarray(fits.getdata(f, _CPS_COLLAPSE_EXT), float))
