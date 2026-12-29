@@ -124,7 +124,7 @@ def take_boxes(fig):
     return [note.text.replace("<br>", "\n") for note in notes]
 
 
-def _heading(layout, n_named):
+def _heading(layout, named):
     """One line after the other above the first panel: title, legend, panel title. The panels keep their size."""
     lines = 0
     title = layout.get("title") or {}
@@ -135,8 +135,9 @@ def _heading(layout, n_named):
         lines = 1 + title.count("<br>") + title.count("\n")
     above = 8 + max(24, 19 * lines)      # the tool bar of Plotly is beside the title and 24 pixels high
     legend = above
-    if n_named > 1:
-        above += 24
+    if len(named) > 1:
+        # it takes a second row when the page has no room for one: about 45 pixels for a line and 7 for a letter, on 850 pixels
+        above += 24 * int(np.ceil(sum(45 + 7 * len(name) for name in named) / 850))
     first = 0
     layout["annotations"] = [a for a in layout.get("annotations", []) if a.get("text") != "Arm: bin"]  # a cube has no arms here
     for note in layout["annotations"]:
@@ -217,7 +218,7 @@ def live_figure(fig, fit_all=False):
     for same in axes_of.values():
         for axis in same[1:]:
             layout.setdefault("xaxis" + axis[1:], {})["matches"] = same[0]
-    _heading(layout, sum(1 for t in fig.data if t.name and t.showlegend is not False))
+    _heading(layout, [t.name for t in fig.data if t.name and t.showlegend is not False])
     layout["shapes"] = _joined(fig.layout.shapes)
     layout["meta"] = {"pyaps": arrays.sent}
     return {"data": traces, "layout": layout}

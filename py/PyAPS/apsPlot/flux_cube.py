@@ -699,13 +699,15 @@ def flux_cube_figure(ra=None, dec=None, wave=None, flux_matrix=None, items=None,
             hoverinfo="skip", showlegend=False, name="selected",
         ))
 
-    title = "3D flux cube — drag to rotate, scroll to zoom, right-drag to pan"
+    title = "Drag to rotate, scroll to zoom, right-drag to pan"
     if cube.block > 1:
-        title += f" ({cube.n_all:,} spaxels, averaged {cube.block}×{cube.block})"
+        shown = f"{cube.n_all:,} spaxels, averaged {cube.block}×{cube.block}, "
     elif n_items < cube.n_all:
-        title += f" (showing {n_items:,} of {cube.n_all:,} items)"
+        shown = f"{n_items:,} of {cube.n_all:,} fibres, "
+    else:
+        shown = ""
     # the bin width that was realised: a requested width is rounded to a whole number of bins
-    title += f"<br>{n_bins} × ~{float(wave_edges[-1] - wave_edges[0]) / n_bins:.0f} Å wavelength bins"
+    title += f"<br>{shown}{n_bins} × ~{float(wave_edges[-1] - wave_edges[0]) / n_bins:.0f} Å wavelength bins"
 
     # The ranges are fixed. The page hides the part of the cube outside the chosen wavelengths, and with automatic ranges the axes
     # would shrink to what is left, which looks as if the camera had moved.
