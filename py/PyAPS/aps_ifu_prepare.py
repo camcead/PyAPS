@@ -49,6 +49,7 @@ from PyAPS.aps_rvs import proc_rvs
 from PyAPS.aps_utils import (
     NoSpectraError,
     APSOB,
+    read_l1_collapse,
     apply_redshift_to_fwhm_corrected,
     aps_ids_class,
     fix_non_unicode_string,
@@ -747,16 +748,12 @@ class ifu_seg2d ():
                 self.create_white_image(extnum=0)
             except:
                 print('Something goes wrong with the PS1. Try2: Using WEAVE collapsed data, instead...')
-                reference = aps_cube_corrections.reference_cube(infiles)     # its grid numbers the spaxels
-                self.collapse_fits = [reference] + [f for f in deepcopy(infiles) if f != reference]
-                self.create_white_image(extnum=self.__collapse_extnum)
+                self.create_white_from_collapse(infiles)
 
 
         elif (white_src).upper().replace(" ", "") in ['WEAVE']:
             print('Using WEAVE (collapsed) to create white-light image')
-            reference = aps_cube_corrections.reference_cube(infiles)     # its grid numbers the spaxels
-            self.collapse_fits = [reference] + [f for f in deepcopy(infiles) if f != reference]
-            self.create_white_image(extnum=self.__collapse_extnum)
+            self.create_white_from_collapse(infiles)
 
 
 
@@ -894,6 +891,21 @@ class ifu_seg2d ():
         return self.collapse_fits
 
 
+
+    def create_white_from_collapse(self, infiles, overwrite=True):
+        """White-light image from CPS's collapsed image of every arm cube: their mean on the grid of the
+        observation (aps_utils.read_l1_collapse), NaN where an arm has no value."""
+        images = []
+        for infile in infiles:
+            image, _, header = read_l1_collapse(infile, infiles, ext=self.__collapse_extnum)
+            image[image == 0] = np.nan
+            images.append(image)
+        outfile = Path(self.outpath).joinpath(self.headname + '_white' + '.fits')
+        fits.writeto(outfile, np.mean(images, axis=0), header=header, overwrite=overwrite)
+        print("a white-light image created: %s" % (outfile))
+        self.collapse_fits = list(infiles)
+        self.whiteimage = str(outfile)
+        return self.whiteimage
 
     def create_white_image(self, extnum = 0, overwrite=True):
 
@@ -1420,8 +1432,10 @@ class ifu_seg2d ():
         patch_table['id'] = [0]
         patch_table['RA_icrs'] = [self.icrs_param['RA_CENT']] * u.degree
         patch_table['DEC_icrs'] = [self.icrs_param['DEC_CENT']] * u.degree
-        patch_table['A_world'] = [self.icrs_param['RA_WIDTH']] * u.degree
-        patch_table['B_world'] = [self.icrs_param['DEC_WIDTH']] * u.degree
+        width, height = whole_field_axes(getattr(self, 'infiles', None),
+                                         self.icrs_param['RA_WIDTH'], self.icrs_param['DEC_WIDTH'])
+        patch_table['A_world'] = [width] * u.degree
+        patch_table['B_world'] = [height] * u.degree
         patch_table['angle'] = [0.0] * u.degree
         patch_table['flag'] = [0.0]
         patch_table['type'] = ['C'] # type M:mask, T: Target, C: Centre
@@ -1587,6 +1601,16 @@ def str_to_array(s):
     return np.array([float(value) for value in s.split(',')])
 
 
+def whole_field_axes(infiles, width, height):
+    """Axes of the whole-field patch. An mIFU bundle is one patch: its ellipse goes through the corners of the cube,
+    so that no fibre is cut off. A LIFU keeps the ellipse inside the cube."""
+    if not infiles:
+        return width, height
+    header = fits.getheader(aps_cube_corrections.reference_cube(infiles), 0)
+    grow = np.sqrt(2.0) if aps_cube_corrections.ifu_mode(header) == "MIFU" else 1.0
+    return width * grow, height * grow
+
+
 def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     """
     Create a minimal single-target patch file from the IFU field centre.
@@ -1619,6 +1643,7 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     patch_table['id']       = [0]
     patch_table['RA_icrs']  = [ra_cent]  * u.degree
     patch_table['DEC_icrs'] = [dec_cent] * u.degree
+    ra_width, dec_width = whole_field_axes(infiles, ra_width, dec_width)
     patch_table['A_world']  = [ra_width]  * u.degree
     patch_table['B_world']  = [dec_width] * u.degree
     patch_table['angle']    = [0.0]      * u.degree
@@ -2293,6 +2318,7 @@ def ifu_worker_prepare(
                 safe_mask_gaps=safe_mask_gaps,
                 tellurics=tellurics,
                 vacuum=vacuum,
+                catdir=catdir, caldir=caldir,
                 arms_ratio=arms_ratio,
                 threshold=seg3d_threshold,
                 spatial_bin=seg3d_spatial_bin,

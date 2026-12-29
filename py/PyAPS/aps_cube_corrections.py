@@ -162,6 +162,33 @@ def grid_ids(reference, path, aps_ids, mode=None):
     return np.where(inside, 1 + y * b["NAXIS1"] + x, 0)
 
 
+def on_reference_grid(reference, path, planes, mode=None):
+    """`planes` (..., ny, nx) of the cube `path` on the pixel grid of the cube `reference`; 0 where `path` has no
+    such pixel. Pixels are moved by whole pixels (grid_shift), never interpolated."""
+    dx, dy = grid_shift(reference, path, mode)
+    header = fits.getheader(reference, 1)
+    nx, ny = header["NAXIS1"], header["NAXIS2"]
+    planes = np.asarray(planes)
+    if (dx, dy) == (0, 0) and planes.shape[-2:] == (ny, nx):
+        return planes
+    out = np.zeros(planes.shape[:-2] + (ny, nx), planes.dtype)
+    x0, x1 = max(0, -dx), min(nx, planes.shape[-1] - dx)
+    y0, y1 = max(0, -dy), min(ny, planes.shape[-2] - dy)
+    if x1 > x0 and y1 > y0:
+        out[..., y0:y1, x0:x1] = planes[..., y0 + dy:y1 + dy, x0 + dx:x1 + dx]
+    return out
+
+
+def common_footprint(reference, paths, mode=None):
+    """(ny, nx) on the grid of `reference`: True where every one of `paths` has a pixel."""
+    header = fits.getheader(reference, 1)
+    common = np.ones((header["NAXIS2"], header["NAXIS1"]), bool)
+    for path in paths:
+        other = fits.getheader(path, 1)
+        common &= on_reference_grid(reference, path, np.ones((other["NAXIS2"], other["NAXIS1"]), bool), mode)
+    return common
+
+
 # --------------------------------------------------------------------------- #
 # Errors of sums of spaxels
 # --------------------------------------------------------------------------- #

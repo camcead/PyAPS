@@ -66,7 +66,11 @@ def cube(path, singles, built_from):
     head = fits.Header([("OBSMODE", "LIFU")])
     for k, name in enumerate(singles):
         head["PROV%04d" % (k + 1)] = str(name).rsplit("/", 1)[-1]
-    fits.HDUList([fits.PrimaryHDU(header=head), hdu]).writeto(path)
+    # CPS's collapsed image and its inverse variance are extensions 6 and 7; APS reads the footprint from them
+    between = [fits.ImageHDU(name="UNUSED%d" % k) for k in range(2, 6)]
+    flat = [fits.ImageHDU(data.astype(np.float32), wcs.to_header(), name=n) for n in ("RED_DATA_COLLAPSED3",
+                                                                                   "RED_IVAR_COLLAPSED3")]
+    fits.HDUList([fits.PrimaryHDU(header=head), hdu] + between + flat).writeto(path)
     return str(path)
 
 
