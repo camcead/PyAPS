@@ -39,8 +39,10 @@ Meant for foreground stars in front of galaxies. With `catalog` and `--seg2d_sta
   of the cube (sidecar header `GAIAMVE`, `GAIAMVN`, arcsec).
 * With fewer than three detected stars no field offset is fitted, and a cube can sit a few arcsec off the catalogue.
   Then the light peak of each star inside the field is looked for within 6"; if two stars or more have a clear peak
-  and their offsets agree within 1.5", all stars are moved by the median (sidecar header `GAIAPKE`, `GAIAPKN`). With
-  one star nothing is moved.
+  and their offsets agree within 1.0" of their median, all stars are moved by the median
+  (sidecar header `GAIAPKE`, `GAIAPKN`). With one star nothing is moved. The 1.0" comes from 25 point-like stars on
+  four development fields: their offsets scatter about the field's median by 0.3" (median), at most 0.8"; one further
+  peak was a wrong one, 4" away, and the limit leaves it out.
 
 ## Class of a star
 

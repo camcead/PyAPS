@@ -6,6 +6,20 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU: the sky along the slit is read through APSOB, 2026-12-29)
+
+- `aps_ifu_segment.slit_fit` reads the single exposures through `aps_utils.APSOB` as every other cube read does.
+  On five development fields the predicted residual moved by at most 0.0012 (values up to 0.09); on one exposure the
+  gate, whose gain sat at its error, changed from applied to not applied.
+
+### Fixed (IFU: an over-subtracted sky hid lit pixels from the exclusion map, 2026-12-29)
+
+- `aps_ifu_exclusion` takes a negative median of the white image off before testing which pixels are lit.
+
+### Changed (IFU: star positions from their light need agreement within 1.0", 2026-12-29; doc/aps_ifu_gaia.md)
+
+- The light of each star is found by its centroid; two or more offsets must agree within 1.0".
+
 ### Added (IFU: a patch for every star that is cut, off by default, 2026-12-29; doc/aps_ifu_gaia.md)
 
 - `seg2d_star_patches` (`--seg2d_star_patches`, with `seg2d_gaia_mode = catalog`): a point-like star is cut only from

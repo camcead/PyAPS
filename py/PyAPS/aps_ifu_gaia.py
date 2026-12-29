@@ -23,7 +23,11 @@ COVERED = 0.5              # fraction of the valid pixels that makes a galaxy fi
 AREA_CAP = 0.25            # at most this fraction of an aperture is cut by mask discs
 CENTRE_MERGE = catalog.CENTRE_VETO
 PEAK_SEARCH = 6.0          # arcsec: how far the light of a star is looked for from its catalogue place
-PEAK_AGREE = 1.5           # arcsec: offsets of the stars from their light must agree this well with their median
+PEAK_CORE = 1.5            # arcsec: the centroid of a star's light is taken within this of its highest point
+PEAK_AGREE = 1.0           # arcsec: offsets of the stars from their light must agree this well with their median;
+#                            measured scatter of point-like stars about their field's median on development fields:
+#                            median 0.3 arcsec, largest 0.8 (star_peaks, four fields, 25 stars); a wrong peak
+#                            seen once, 4 arcsec off
 FIELD_ZMAX = 0.1           # a galaxy that fills half a field is nearby: a larger redshift is a wrong fit
 GALAXY_CLASSES = ("GALAXY", "QSO")
 STAR_CLASSES = ("STAR", "WD")
@@ -165,34 +169,43 @@ def match_stars(ra, dec, stars):
     return catalog.match(ra, dec, stars["ra"], stars["dec"], catalog.MATCH_RADIUS_OFFSET), offset
 
 
-def peak_offset(stars, image, wcs):
-    """(east, north) in arcsec of the light of the stars from their positions, measured on the image, for fields with
-    too few detected stars for a field offset; None unless two stars or more show a clear peak and agree.
+def star_peaks(stars, image, wcs):
+    """[(index, east, north)]: for every star inside the data that has a clear light peak within PEAK_SEARCH, the
+    offset in arcsec of that light from its position.
 
-    The peak of a star is the highest point, within PEAK_SEARCH of it, of the image less its median over 8 arcsec;
-    it counts when it stands STAR_SIGMA times the spread of that image above zero."""
+    The light is the image less its median over 8 arcsec; a peak counts when it stands STAR_SIGMA times the spread of
+    that image above zero. Its place is the centroid of the light within PEAK_CORE of the highest point."""
     scale = pixel_scale(wcs)
     have = np.isfinite(image)
     if not len(stars["ra"]) or not have.any():
-        return None
+        return []
     values = np.where(have, image, np.median(image[have]))
     excess = ndimage.gaussian_filter(values, 0.8 / scale) - ndimage.median_filter(values, max(3, int(8.0 / scale)))
     spread = 1.4826 * float(np.median(np.abs(excess[have] - np.median(excess[have]))))
     yy, xx = np.indices(image.shape)
-    found = []
-    for ra, dec in zip(stars["ra"], stars["dec"]):
+    out = []
+    for index, (ra, dec) in enumerate(zip(stars["ra"], stars["dec"])):
         x, y = [float(v) for v in wcs.world_to_pixel_values(ra, dec)]
         if not (0 <= x <= image.shape[1] - 1 and 0 <= y <= image.shape[0] - 1) or not have[int(round(y)), int(round(x))]:
             continue
         near = (np.hypot(xx - x, yy - y) <= PEAK_SEARCH / scale) & have
         py, px = np.unravel_index(np.argmax(np.where(near, excess, -np.inf)), image.shape)
         if not excess[py, px] > aps_ifu_positions.STAR_SIGMA * spread or np.hypot(px - x, py - y) * scale > PEAK_SEARCH - 0.5:
-            continue
-        pra, pdec = [float(v) for v in wcs.pixel_to_world_values(px, py)]
-        found.append(((pra - ra) * np.cos(np.radians(dec)) * 3600.0, (pdec - dec) * 3600.0))
+            continue            # no clear light, or only the flank of light further out
+        core = (np.hypot(xx - px, yy - py) <= PEAK_CORE / scale) & have
+        weight = np.clip(excess[core], 0.0, None)
+        pra, pdec = [float(v) for v in wcs.pixel_to_world_values(float(np.sum(xx[core] * weight) / weight.sum()),
+                                                                  float(np.sum(yy[core] * weight) / weight.sum()))]
+        out.append((index, (pra - ra) * np.cos(np.radians(dec)) * 3600.0, (pdec - dec) * 3600.0))
+    return out
+
+
+def peak_offset(stars, image, wcs):
+    """(east, north) in arcsec of the light of the stars from their positions, for fields with too few detected stars
+    for a field offset; None unless two stars or more show a clear peak (star_peaks) and agree within PEAK_AGREE."""
+    found = np.array([(east, north) for _index, east, north in star_peaks(stars, image, wcs)])
     if len(found) < 2:
         return None
-    found = np.array(found)
     median = np.median(found, axis=0)
     agree = np.hypot(*(found - median).T) <= PEAK_AGREE
     if agree.sum() < 2:

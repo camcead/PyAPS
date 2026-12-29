@@ -20,7 +20,7 @@ from scipy import ndimage, stats
 from scipy.signal import fftconvolve
 from scipy.spatial import ConvexHull
 
-from PyAPS.aps_ifu_spaxel_contrib import fibre_columns, match_fibres
+from PyAPS.aps_ifu_spaxel_contrib import match_fibres
 
 # ---------------------------------------------------------------- the sky residual along the slit
 SLIT_WIDTHS = (15.0, 30.0, 60.0, 120.0)     # slit places; the width is chosen per exposure by leave-one-bundle-out
@@ -147,16 +147,18 @@ class SlitFit:
 
 
 def slit_fit(path):
-    """SlitFit of one single file (one arm of one exposure)"""
-    with fits.open(path, memmap=True) as hdul:
-        arm = hdul[1].name.split("_")[0]
-        data = np.asarray(hdul[arm + "_DATA"].data, np.float32)
-        noss = np.asarray(hdul[arm + "_DATA_NOSS"].data, np.float32)
-        ivar = np.asarray(hdul[arm + "_IVAR"].data, np.float32)
-    table = fibre_columns(path)
-    sky = table["TARGUSE"] == "S"
+    """SlitFit of one single file (one arm of one exposure), its spectra read with APSOB: L1 counts (no sensitivity
+    correction, no gap masks), with and without the sky subtraction of L1"""
+    from PyAPS import aps_ifu_collapse
+
+    raw = dict(sens_corr=False, mask_gaps=False, safe_mask_gaps=False)
+    arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms([path], fibres=True, **raw)
+    noss = aps_ifu_collapse.load_arms([path], fibres=True, skysub=False, **raw)[0][0][1]
+    _wave, data, ivar = arms[0]
+    fibre_ra, fibre_dec, nspec = match_fibres([path], ra, dec)          # nspec: the place on the slit
+    sky = (targuse == "S") & (nspec > 0)
     value = sky_residual(data, noss, ivar)[sky]
-    return SlitFit(table["NSPEC"][sky], value, sky_bundles(table["FIBRERA"][sky], table["FIBREDEC"][sky]))
+    return SlitFit(nspec[sky], value, sky_bundles(fibre_ra[sky], fibre_dec[sky]))
 
 
 # error of the sky level (share of the sky) for an exposure whose correction the gate refuses: the median of the

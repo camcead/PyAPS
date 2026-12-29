@@ -54,9 +54,12 @@ def ellipse_with_margin(region, ellipse, outline, pixscale, margin, refit):
 
 def lit_pixels(image, error, outline, psf_pix, sigma=LIT_SIGMA, noise_images=()):
     """pixels whose light, filtered with the PSF, is above `sigma` times its noise. `image`: white image with no sky
-    level taken off (NaN without data). The noise is measured from `noise_images`, the exposure-difference images on
+    level taken off (NaN without data); only a negative median of it, a sky subtracted too strongly, is taken off. The noise is measured from `noise_images`, the exposure-difference images on
     the same grid (aps_ifu_segment.noise_images), when there are any; else it is `error`, the error of each pixel from
     the variance, which can be several times too small."""
+    have = outline & np.isfinite(image)
+    if have.any():          # a sky subtracted too strongly would leave nothing lit: a negative median is the zero
+        image = image - min(0.0, float(np.median(np.asarray(image)[have])))
     kernel = seg.psf_kernel(psf_pix)
     window = seg.NOISE_WINDOW_PSF * psf_pix
     if noise_images is not None and len(noise_images):
