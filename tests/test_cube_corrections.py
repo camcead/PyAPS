@@ -480,3 +480,84 @@ def test_the_per_spaxel_curves_of_an_arm_follow_the_reference_ids():
     assert got["global"] == "g" and got[7] == "fibre 7" and curves["spaxel_weighted"][5] == "curve of 7"
     assert rename_spaxel_curves(None, [5], [7]) is None
     assert rename_spaxel_curves({"global": "g"}, [5], [7]) == {"global": "g"}
+
+
+# --------------------------------------------------------------------------- #
+# Positions on observations where the target's proper motion was not applied
+# --------------------------------------------------------------------------- #
+
+def _observation(tmp_path, shifts, missing=0, camera="WEAVEBLUE"):
+    """A cube and its single exposures; `shifts`: (east, north) arcsec of TARG - FIBRE, one per exposure."""
+    cc._measured_shift.cache_clear()
+    header, first = cube_header(), primary()
+    first["CAMERA"] = camera
+    ra, dec = np.linspace(149.999, 150.001, 40), np.linspace(29.999, 30.001, 40)
+    for i, (east, north) in enumerate(shifts):
+        name = f"single_{camera}_{i}.fit"
+        first[f"PROV{i + 1:04d}"] = name
+        if i >= len(shifts) - missing:
+            continue
+        target_ra = ra + east / 3600.0 / np.cos(np.radians(30.0))
+        target_dec = dec + north / 3600.0
+        moving = np.zeros(40)
+        target_ra[0] += 0.01            # the target: its TARGRA is the catalogue position, with a proper motion
+        moving[0] = 25.0
+        columns = [fits.Column(name=n, format="D", array=a) for n, a in
+                   (("TARGRA", target_ra), ("TARGDEC", target_dec), ("FIBRERA", ra), ("FIBREDEC", dec),
+                    ("TARGPMRA", moving), ("TARGPMDEC", moving))]
+        fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns(columns, name="FIBTABLE")]).writeto(
+            tmp_path / name)
+    path = tmp_path / f"stackcube_{camera}.fit"
+    data = np.zeros((4, header["NAXIS2"], header["NAXIS1"]), np.float32)
+    images = [fits.ImageHDU(data, header, name="RED_DATA")]
+    images += [fits.ImageHDU(data[0], header, name=f"EXT{i}") for i in range(2, 7)]     # 6: the collapsed image
+    fits.HDUList([fits.PrimaryHDU(header=first)] + images).writeto(path)
+    return str(path)
+
+
+def _moved_arcsec(path):
+    """(east, north) by which the position of one pixel moved, on top of the CPS offset"""
+    header, first = fits.getheader(path, 1), fits.getheader(path, 0)
+    ra0, dec0 = cc.cube_wcs(header, first).celestial.pixel_to_world_values(20, 18)
+    ra1, dec1 = cc.cube_wcs(header, first, cube_path=path).celestial.pixel_to_world_values(20, 18)
+    return (ra1 - ra0) * 3600 * np.cos(np.radians(30.0)), (dec1 - dec0) * 3600
+
+
+def test_a_common_offset_of_the_exposures_moves_the_cube(tmp_path, capsys):
+    path = _observation(tmp_path, [(2.4, 5.6), (2.5, 5.6), (2.4, 5.5)])
+    assert _moved_arcsec(path) == pytest.approx((2.433, 5.567), abs=0.01)
+    header = cc.file_header(path, 1)
+    assert header["APSPMFIX"] and header["APSPMDN"] == pytest.approx(5.567, abs=0.01)
+    again = cc.corrected_header(header, fits.getheader(path, 0), cube_path=path)
+    assert again["CRVAL2"] == header["CRVAL2"]
+    assert capsys.readouterr().out.count("cube position moved") == 1
+
+
+def test_a_normal_observation_is_not_moved(tmp_path):
+    path = _observation(tmp_path, [(0.1, -0.2)] * 3)
+    assert _moved_arcsec(path) == (0.0, 0.0)
+    assert "APSPMFIX" not in cc.file_header(path, 1)
+
+
+@pytest.mark.parametrize("shifts, missing, said", [([(0.0, 0.0), (3.0, 3.0), (6.0, 6.0)], 0, "differ by"),
+                                                   ([(2.0, 5.0)] * 3, 1, "single exposures missing")])
+def test_exposures_that_disagree_or_are_missing_change_nothing(tmp_path, capsys, shifts, missing, said):
+    path = _observation(tmp_path, shifts, missing)
+    assert _moved_arcsec(path) == (0.0, 0.0)
+    assert said in capsys.readouterr().out
+
+
+def test_the_shift_can_be_switched_off(tmp_path, monkeypatch):
+    path = _observation(tmp_path, [(2.0, 5.0)] * 3)
+    monkeypatch.setenv("APS_CUBE_PM_FIX", "0")
+    assert _moved_arcsec(path) == (0.0, 0.0)
+
+
+def test_the_shift_does_not_move_spectra_between_the_arms_and_the_grid_keeps_it(tmp_path):
+    blue = _observation(tmp_path, [(2.4, 5.6)] * 3)
+    red = _observation(tmp_path, [(2.4, 5.6)] * 3, missing=3, camera="WEAVERED")     # no singles for this arm
+    assert cc.grid_shift(blue, red) == (0, 0)
+    _, header = aps_ifu_collapse.cube_grid([blue])
+    assert header["APSPMFIX"]
+    again = cc.corrected_header(header, fits.getheader(blue, 0), cube_path=blue)
+    assert again["CRVAL2"] == header["CRVAL2"]

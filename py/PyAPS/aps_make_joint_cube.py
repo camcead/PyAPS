@@ -150,7 +150,7 @@ def make_joint_cube(infiles, output_fname, aps_ids=None,skysub=True, targsrvy= N
     # grid, so that reading this file again applies neither correction a second time.
     factors = targs_joint.cube_flux_factor()
     for header in (h1_joint, h2_joint, h3_joint, h4_joint, h6_joint, h7_joint):
-        header.update(aps_cube_corrections.corrected_header(header, h0_joint))
+        header.update(aps_cube_corrections.corrected_header(header, h0_joint, cube_path=infile_0))
         if factors:
             header['APSFSCAL'] = (float(next(iter(factors.values()))), 'APS: factor applied to cube spaxel flux')
 
