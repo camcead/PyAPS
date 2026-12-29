@@ -1453,6 +1453,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_exclude_ctarg  = get_ifu_param(conf_json, conf, 'seg2d_exclude_ctarg',  'True')
     seg2d_mask_stars     = get_ifu_param(conf_json, conf, 'seg2d_mask_stars',     'False')
     seg2d_gaia_mode      = get_ifu_param(conf_json, conf, 'seg2d_gaia_mode',      'off')
+    seg2d_star_mask      = get_ifu_param(conf_json, conf, 'seg2d_star_mask',      'True')
     seg2d_field_target   = get_ifu_param(conf_json, conf, 'seg2d_field_target',   'current')
     seg2d_galaxy_table   = get_ifu_param(conf_json, conf, 'seg2d_galaxy_table',   'None')
     seg2d_star_chi2_margin = get_ifu_param(conf_json, conf, 'seg2d_star_chi2_margin', '9')
@@ -1565,6 +1566,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg2d_exclude_ctarg '    + seg2d_exclude_ctarg
         + ' --seg2d_mask_stars '       + seg2d_mask_stars
         + ' --seg2d_gaia_mode '        + seg2d_gaia_mode
+        + ' --seg2d_star_mask '        + seg2d_star_mask
         + ' --seg2d_field_target '     + seg2d_field_target
         + ' --seg2d_galaxy_table '     + shlex.quote(str(seg2d_galaxy_table))
         + ' --seg2d_star_chi2_margin ' + str(seg2d_star_chi2_margin)

@@ -71,11 +71,13 @@ from PyAPS.apsPlot.export import write_image
 from PyAPS.apsPlot.region_plot import plot_region
 from PyAPS import aps_cube_corrections
 from PyAPS import aps_ifu_exclusion
+from PyAPS.aps_ifu_size import STAR_MASK_FLAG, mask_rows_of
 from PyAPS.apsPlot.source_detection import build_figure as _build_source_detection_figure
 from PyAPS.apsPlot.source_detection_3d import build_figure as _build_source_detection_3d_figure
 from PyAPS import aps_ifu_layered, aps_ifu_membership, aps_ifu_segment
 from PyAPS import aps_ifu_gaia
 from PyAPS import aps_ifu_deblend
+from PyAPS import aps_ifu_starmask
 from PyAPS import aps_ifu_seg3d
 
 # for photutils <=1.5
@@ -618,10 +620,12 @@ class ifu_seg2d ():
     children = False
 
     holey = False   # also for an object built without __init__
+    star_mask = False
+    star_holes = ()     # (x, y, radius) in white-image pixels of the discs filled before sizing
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
-                 margin=False, star_patches=False, children=False, holes=0.0):
+                 margin=False, star_patches=False, children=False, holes=0.0, star_mask=False):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -771,14 +775,31 @@ class ifu_seg2d ():
 
         # a sidecar of an earlier run would describe a run other than this one
         Path(self.outpath).joinpath(self.headname + '_gaia_sources.fits').unlink(missing_ok=True)
-        if self.gaia_mode == 'catalog' or self.field_target == 'galaxy':
+        self.star_mask = bool(star_mask)
+        if self.star_mask and self.mode != 'sep':
+            print("WARNING: seg2d_star_mask is not used with seg2d_mode = %s: no star is masked before sizing" % self.mode)
+            self.star_mask = False
+        if self.star_mask and aps_cube_corrections.ifu_mode(
+                fits.getheader(aps_cube_corrections.reference_cube(infiles))) == "MIFU":
+            print("INFO: mIFU: a bundle is one patch, no star is masked")
+            self.star_mask = False
+        if self.gaia_mode == 'catalog' or self.field_target == 'galaxy' or self.star_mask:
             header = fits.getheader(self.whiteimage)
             self.field_rules = aps_ifu_gaia.FieldRules(
                 aps_cube_corrections.reference_cube(infiles), WCS(header), (header['NAXIS2'], header['NAXIS1']),
                 self.outpath, self.headname,
-                use_gaia=self.gaia_mode == 'catalog', field_target=self.field_target,
-                galaxy_table=galaxy_table, chi2_margin=star_chi2_margin, star_patches=star_patches)
+                use_gaia=self.gaia_mode == 'catalog' or self.star_mask, field_target=self.field_target,
+                galaxy_table=galaxy_table, chi2_margin=star_chi2_margin,
+                star_patches=star_patches and not self.star_mask)
             self.field_rules.final_apertures = self.region != 'ellipse'     # no size factor on these rows
+
+        if self.star_mask:
+            if 'error' in self.field_rules.stars['provenance']:
+                print("WARNING: no Gaia catalogue: no star is masked in this field (the other settings apply)")
+                self.star_mask = False
+                self.field_rules.write()                # the sidecar records it
+            else:
+                search_gaia, mask_stars, self.mask_stars = False, False, False      # replaced
 
         ## check if search_gaia starts is requested
         if search_gaia:
@@ -1005,6 +1026,9 @@ class ifu_seg2d ():
         # Create a mask array
         extc_mask=np.zeros(extc_data.shape)
         extc_mask[np.isnan(extc_data)] = np.nan
+
+        if self.star_mask:
+            extc_data = self._mask_stars(extc_data, extc_wcs, ext_thresh, minarea)
 
         if mask_stars and self.gaia_stars is not None:
 
@@ -1335,6 +1359,7 @@ class ifu_seg2d ():
         try:
             rules = getattr(self, 'field_rules', None)      # the catalogued stars tell a star cluster from a galaxy
             objects, segmap, areas, info = aps_ifu_beam.segment(self.infiles, with_children=self.children,
+                                                                holes=self.star_holes,
                 stars=rules.star_pixels() if rules is not None and rules.use_gaia else (), **self.white_flags)
             if segmap.shape != np.shape(extc_data):
                 raise RuntimeError("the white image is not on the grid of the cube")
@@ -1350,6 +1375,51 @@ class ifu_seg2d ():
                   info.get('n_children', 0), info['n_peaks'], info['n_blend'], info['threshold'],
                   info['threshold_light'], info['psf_arcsec'], info['margin_arcsec']))
         return objects, segmap
+
+    def _extended_sources(self, image, wcs, ext_thresh, minarea, psf_pix):
+        """(segmap, labels of the extended sources) of an image with every star disc filled, without splitting"""
+        clean, _blank = aps_ifu_seg3d.prepare_white(image)
+        blank = np.isnan(image)
+        bkg, rms, _info = aps_ifu_seg3d.robust_background(clean, blank, bw=64, bh=64)
+        data = np.where(blank, 0.0, clean - bkg.back())
+        objects, segmap = sep.extract(np.ascontiguousarray(data), ext_thresh, minarea=minarea, err=rms, mask=blank,
+                                      deblend_cont=1.0, segmentation_map=True)
+        extended = []
+        for k, found in enumerate(objects):
+            region = segmap == k + 1
+            width = aps_ifu_exclusion.light_width(image, float(found['x']), float(found['y']), region, psf_pix)
+            if width > aps_ifu_exclusion.COMPACT_WIDTH * psf_pix or region.sum() > 4 * np.pi * (0.5 * psf_pix) ** 2:
+                extended.append(k + 1)
+        return segmap, extended
+
+    def _mask_stars(self, data, wcs, ext_thresh, minarea):
+        """The image the detection, the sizes and the figure are made from: the discs of the stars that overlap an
+        extended source filled from the light round them (aps_ifu_starmask). Never the data of a spectrum."""
+        rules = self.field_rules
+        stars = rules.stars
+        image = np.where(np.isfinite(data) & (data != 0), data, np.nan).astype(float)
+        if not len(stars['ra']):
+            rules.exclude({}, np.array([], bool))
+            print("seg2d star mask: no star in the field")
+            return data
+        rules.place_stars(image)
+        x, y, seen = aps_ifu_starmask.place(stars, image, wcs)
+        fwhm = aps_ifu_starmask.beam_arcsec(aps_cube_corrections.reference_cube(self.infiles))
+        scale = aps_ifu_gaia.pixel_scale(wcs)
+        radii = aps_ifu_starmask.radii_arcsec(stars, fwhm)
+        discs = aps_ifu_starmask.discs(x, y, radii / scale, image.shape)
+        all_filled = aps_ifu_starmask.fill(image, aps_ifu_starmask.union(discs, range(len(discs)), image.shape))
+        segmap, extended = self._extended_sources(all_filled, wcs, ext_thresh, minarea, fwhm / scale)
+        over = aps_ifu_starmask.overlapping(segmap, extended, discs, x, y, radii / scale)
+        ra, dec = wcs.pixel_to_world_values(x, y)
+        stars['ra'], stars['dec'] = np.atleast_1d(ra).astype(float), np.atleast_1d(dec).astype(float)
+        rules.exclude({i: float(radii[i]) for i in over}, seen)
+        self.star_holes = [(float(x[i]), float(y[i]), float(radii[i] / scale)) for i in over]
+        inside = sum(bool(d.any()) for d in discs)
+        print("seg2d star mask: %d moving Gaia stars on the image, %d overlap an extended source (excluded from "
+              "everything), %d are targets like any source" % (inside, len(over), inside - len(over)))
+        sizing = aps_ifu_starmask.fill(image, aps_ifu_starmask.union(discs, over, image.shape))
+        return np.where(np.isnan(sizing), data, sizing)
 
     def _area_rows(self, extc_table, pxsc):
         """Give each row the ellipse with the moments of its area, about its position; ``self.area_regions`` keeps
@@ -1781,6 +1851,15 @@ def _patch_redshift(*args, **kwargs):
     return (None,) * 4, status, error
 
 
+def excluded_star_areas(field_rules, row, patch_table):
+    """the ellipses of the excluded stars that apply to a row (mask_areas of a spectrum), None without one"""
+    if getattr(field_rules, "excluded", None) is None:
+        return None
+    areas = [[float(m["RA_icrs"]), float(m["DEC_icrs"]), float(m["A_world"]) * 3600.0, float(m["B_world"]) * 3600.0,
+              float(m["angle"])] for m in mask_rows_of(row, patch_table) if float(m["flag"]) == STAR_MASK_FLAG]
+    return areas or None
+
+
 def ifu_class(infiles, headname, patch_file, class_templates, class_templates_ARC=None,\
     aps_ids=None, mask_aps_ids=None ,z_rad=1.5, wlranges= None,figdir= None, ncpus=2, arms_ratio=None,join_arms=False, class_ntop=1, catdir=None, caldir=None, IFU_config_dir=None,targclass=None,targsrvy=None,
     spaxel_weighted_lsf=True, patch_errors=None, field_rules=None ):
@@ -1908,7 +1987,7 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
 
 
             (scandata, zbest, zspec, zfitall), status, error = _patch_redshift(infiles, class_templates, aps_ids=aps_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
-                area=area, mask_areas=None, wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
+                area=area, mask_areas=excluded_star_areas(field_rules, trgs, patch_table), wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
                 arms_ratio=arms_ratio, join_arms=join_arms, figdir=figdir, return_outputs=True, collapse=True, collapse_fname = collapse_fname, ncpus=ncpus ,nminima=3,
                 gpu=False, max_gpuprocs = None, catdir=catdir, caldir=caldir, configdir=IFU_config_dir, archetypes=class_templates_ARC,targclass=targclass,targsrvy=targsrvy,
                 spaxel_weighted_lsf=spaxel_weighted_lsf)
@@ -2040,6 +2119,7 @@ def ifu_worker_prepare(
     seg2d_exclude_ctarg=True,
     seg2d_mask_stars=True,
     seg2d_gaia_mode="off",
+    seg2d_star_mask=True,
     seg2d_field_target="current",
     seg2d_galaxy_table=None,
     seg2d_star_chi2_margin=9.0,
@@ -2377,6 +2457,7 @@ def ifu_worker_prepare(
             deblend_mode=seg2d_deblend_mode,
             deblend_params=seg2d_deblend_params,
             gaia_mode=seg2d_gaia_mode,
+            star_mask=seg2d_star_mask,
             field_target=seg2d_field_target,
             galaxy_table=seg2d_galaxy_table,
             star_chi2_margin=seg2d_star_chi2_margin,
@@ -2759,6 +2840,9 @@ def ifu_runner(options=None):
             (("--seg2d_gaia_mode",), dict(type=str, default="off", choices=("off", "catalog"),
                 help="'off' (default): the earlier Gaia options; 'catalog': saved Gaia DR3 catalogue, stars kept "
                      "as targets and cut only from other apertures (doc/aps_ifu_gaia.md)")),
+            (("--seg2d_star_mask",), dict(type=str2bool, default=True,
+                help="LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an "
+                     "extended source is excluded from every spectrum (doc/aps_ifu_gaia.md)")),
             (("--seg2d_field_target",), dict(type=str, default="current", choices=("current", "galaxy"),
                 help="'galaxy': keep the whole-field target when a galaxy fills the field")),
             (("--seg2d_galaxy_table",), dict(type=none_or_str, default=None,
@@ -2897,6 +2981,7 @@ def ifu_runner(options=None):
         seg2d_exclude_ctarg=args.seg2d_exclude_ctarg,
         seg2d_mask_stars=args.seg2d_mask_stars,
         seg2d_gaia_mode=args.seg2d_gaia_mode,
+        seg2d_star_mask=args.seg2d_star_mask,
         seg2d_field_target=args.seg2d_field_target,
         seg2d_galaxy_table=args.seg2d_galaxy_table,
         seg2d_star_chi2_margin=args.seg2d_star_chi2_margin,

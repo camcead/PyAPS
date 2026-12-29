@@ -1,6 +1,6 @@
 # Gaia stars and the whole-field target in the IFU preparation (`aps_ifu_gaia.py`)
 
-Both are off by default. With the shipped settings the preparation behaves as before.
+Both are off by default. The star mask (`seg2d_star_mask`, next section) is on by default.
 
 | Setting (CLI `--...`) | Default | Meaning |
 |---|---|---|
@@ -8,6 +8,32 @@ Both are off by default. With the shipped settings the preparation behaves as be
 | `seg2d_field_target` | `current` | `galaxy`: keep the whole-field target when a galaxy fills the field |
 | `seg2d_galaxy_table` | none | galaxies: `ra`, `dec` (deg), `d26` (arcmin), `ba`, `pa` (deg E of N) |
 | `seg2d_star_chi2_margin` | 9 | see "Class of a star" |
+
+## Stars masked before sizing (`seg2d_star_mask`, on by default, LIFU)
+
+A bright foreground star on a galaxy was detected as a patch of its own of the galaxy's light, or enlarged the galaxy's
+ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
+
+* The stars are the Gaia sources with parallax or proper motion above 5 sigma (the `STAR` class of
+  `aps_ifu_catalog.md`, which also asks for a good single-source fit or a high star probability and leaves out galaxy
+  centres and Gaia's galaxy and quasar candidates), at the date of observation. Where the light of two or more stars
+  agrees on an offset, all are moved by it; a star with a light peak of its own within 1.0" is put on that peak.
+* The radius of a star's disc is `mask_radius(G)` for the beam of the field (fibre and seeing of the header).
+* The image is detected once with every disc filled from the light round it. A star whose disc touches an extended
+  source of that detection (light wider than 1.5 beams, or more than four beam areas) is **excluded**; a source that
+  is only the rest of the star's own light does not count.
+* The detection, the sizes and the figure are then made from the image with the discs of the excluded stars filled.
+  Every other star is left in the image and is a target like any source.
+* An excluded star gets a mask row (`type = M`, `flag = 4`). Its spaxels are in no spectrum: not in the class and
+  redshift spectrum, not in ExGal or Gal (binning included). A patch centred within 1.5" of the star keeps it (the
+  patch is then the star itself or a nucleus). Line candidates on a star are not merged (below). Filled values are never
+  part of a spectrum.
+* The sidecar says `STARMASK = on` and lists `excluded` and `light_seen` for every star. Without a catalogue no star is
+  masked, the other settings apply as before and the sidecar says `GAIACAT = failed`, `STARMASK = off`.
+* Not for mIFU bundles (one patch each) and not with `seg2d_mode = layered`.
+
+With the switch on, `seg2d_search_gaia` and `seg2d_mask_stars` are not used, and `seg2d_star_patches` is not either.
+`--seg2d_star_mask False` gives the behaviour described below.
 
 ## Stars (`catalog`)
 
@@ -33,7 +59,7 @@ Meant for foreground stars in front of galaxies. With `catalog` and `--seg2d_sta
   mask disc, with `flag = 5`. Such rows do not count as targets for the x3 aperture factor and get none themselves.
   The sidecar column `own_patch_added` marks them.
 * ExGal does not apply a star's mask row to the patch centred on the star (this holds also without the setting).
-  Gal applies no mask rows.
+  Gal applies the star rows (`flag = 4`) too.
 * Where the two pairs of fibre positions of the exposures differ (`aps_ifu_positions`) and the pair the cube was built
   from is not the one the Gaia stars, or else the plate geometry, support, the star positions are moved into the frame
   of the cube (sidecar header `GAIAMVE`, `GAIAMVN`, arcsec).

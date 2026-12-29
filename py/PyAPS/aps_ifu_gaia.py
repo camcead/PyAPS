@@ -346,6 +346,8 @@ class FieldRules:
     """
 
     final_apertures = False     # True: the ellipses of the rows are what the stages extract (no size factor)
+    excluded = None             # {star: radius arcsec}: the stars masked before sizing (seg2d_star_mask), else None
+    seen = None                 # which stars show their own light peak (seg2d_star_mask)
     known_extended = ()         # [(aperture, bool)]: rows whose detection already tells whether they are extended
 
     def __init__(self, infile, wcs, shape, outpath, headname, use_gaia=False, field_target="current",
@@ -353,6 +355,7 @@ class FieldRules:
         if field_target not in ("current", "galaxy"):
             raise ValueError("seg2d_field_target must be 'current' or 'galaxy', not %r" % field_target)
         self.wcs, self.shape = wcs, shape
+        self.infile = infile
         self.outpath, self.headname = Path(outpath), headname
         self.use_gaia, self.field_target, self.chi2_margin = use_gaia, field_target, float(chi2_margin)
         self.galaxies = galaxies_near(load_galaxies(galaxy_table), *field_cone(wcs, shape)) if galaxy_table else []
@@ -388,6 +391,18 @@ class FieldRules:
         x, y = self.wcs.world_to_pixel(SkyCoord(self.stars["ra"] * u.deg, self.stars["dec"] * u.deg))
         return list(zip(np.atleast_1d(x).tolist(), np.atleast_1d(y).tolist()))
 
+    def place_stars(self, image):
+        """the star positions in the frame of the cube, from the light of the stars where that says (before a
+        detection: aps_ifu_starmask)"""
+        self.moved = shift_to_cube(self.stars, aps_ifu_positions.record([str(self.infile)]), image, self.wcs)
+        self.peak = peak_offset(self.stars, image, self.wcs)
+        if self.peak is not None:
+            move_stars(self.stars, *self.peak)
+
+    def exclude(self, radii, seen):
+        """the stars that get a mask row whatever the apertures are; `radii` {star: radius arcsec}"""
+        self.excluded, self.seen = dict(radii), np.asarray(seen, bool)
+
     def apply(self, patch_table, image, segmap=None, labels=None, fwhm=None):
         """the patch table with the whole-field target settled and the mask rows added.
 
@@ -400,9 +415,13 @@ class FieldRules:
         rows = np.flatnonzero(patch_table["type"] == "T")
         ra = np.asarray(patch_table["RA_icrs"], float)[rows]
         dec = np.asarray(patch_table["DEC_icrs"], float)[rows]
+        fixed = self.excluded is not None       # positions settled before the detection
         if self.star_patches and self.moved is None:
             self.moved = shift_to_cube(self.stars, self.position, np.where(valid, image, np.nan), self.wcs)
-        index, self.offset = match_stars(ra, dec, self.stars)
+        if fixed:
+            index, self.offset = catalog.match(ra, dec, self.stars["ra"], self.stars["dec"]), None
+        else:
+            index, self.offset = match_stars(ra, dec, self.stars)
         if self.star_patches and self.offset is None:
             self.peak = peak_offset(self.stars, np.where(valid, image, np.nan), self.wcs)
             if self.peak is not None:
@@ -447,6 +466,9 @@ class FieldRules:
         n_targets = int((types == "T").sum())
         field_used = self.keep_field or n_targets == 0
         apertures, extended, centres = [], [], []
+        if self.excluded is not None:
+            self.masks, self.crowded, self.removed = dict(self.excluded), [], []
+            return self._mask_rows(patch_table, int(np.max(patch_table["id"])) + 1)
         for row in patch_table:
             if row["type"] == "C" and not field_used:
                 continue
@@ -477,6 +499,9 @@ class FieldRules:
                 patch_table.add_row([next_id, self.stars["ra"][star], self.stars["dec"][star], diameter, diameter,
                                      0.0, STAR_PATCH_FLAG, "T"])
                 next_id += 1
+        return self._mask_rows(patch_table, next_id)
+
+    def _mask_rows(self, patch_table, next_id):
         for star in sorted(self.masks, key=lambda k: int(self.stars["source_id"][k])):
             diameter = 2 * self.masks[star] / 3600.0
             patch_table.add_row([next_id, self.stars["ra"][star], self.stars["dec"][star], diameter, diameter,
@@ -611,6 +636,9 @@ class FieldRules:
         table["mask_radius"] = np.array([self.masks.get(i, 0.0) for i in range(n)], float)
         if self.star_patches:
             table["own_patch_added"] = np.array([i in self.added for i in range(n)], bool)
+        if self.excluded is not None:
+            table["excluded"] = np.array([i in self.excluded for i in range(n)], bool)
+            table["light_seen"] = self.seen if len(self.seen) == n else np.zeros(n, bool)
         hdu = fits.table_to_hdu(table)
         provenance = self.stars["provenance"]
         header = hdu.header
@@ -626,6 +654,7 @@ class FieldRules:
             header["GAIAPKE"], header["GAIAPKN"] = self.peak        # from the light of the stars on the image
         if self.moved is not None:
             header["GAIAMVE"], header["GAIAMVN"] = self.moved      # for the cube's pair of fibre positions
+        header["STARMASK"] = ("on" if self.excluded is not None else "off", "stars masked before sizing")
         header["FIELDTGT"] = (self.rule, "why the whole-field target is kept")
         header["CHI2MARG"] = (self.chi2_margin, "chi2 margin of the star over a galaxy")
         header["AREACUT"] = (max(self.removed, default=0.0), "largest fraction of an aperture cut")

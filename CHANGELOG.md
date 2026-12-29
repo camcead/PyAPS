@@ -6,6 +6,12 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: foreground stars are masked before anything is sized, on by default, 2026-12-29; doc/aps_ifu_gaia.md)
+
+- `seg2d_star_mask` (`--seg2d_star_mask`, LIFU): moving Gaia stars are masked for the detection and the sizes. A star on
+  an extended source is excluded from every spectrum (class and redshift, ExGal, Gal); any other star is a target.
+- ExGal and now also Gal leave out the spaxels of star mask rows (`flag = 4`).
+
 ### Added (IFU: seg2d parents and children from the fibres, both off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 
 - `seg2d_region = parents`: one patch per connected region of detected light, without deblending, its ellipse the

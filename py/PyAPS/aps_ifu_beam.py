@@ -625,6 +625,11 @@ def parents(point, light, arms=()):
             region |= beam_disc(x, y)
     region &= footprint
     labels, n = ndimage.label(region, structure=np.ones((3, 3)))
+    for k in range(1, n + 1):       # a scrap cut off by the edge, smaller than half a beam and with no source
+        here = labels == k
+        if here.sum() < 0.5 * np.pi * (0.5 * point.fwhm) ** 2 and not any(here[f[1], f[0]] for f in found):
+            region &= ~here
+    labels, n = ndimage.label(region, structure=np.ones((3, 3)))
     edge = outline & ~ndimage.binary_erosion(outline)
     margin = aps_ifu_exclusion.margin_arcsec(fibres.seeing)
     rows, areas = [], []
@@ -741,7 +746,32 @@ def children(point, objects, segmap, areas, arms, stars=()):
     return _objects(rows), segmap, new_areas
 
 
-def segment(infiles, with_children=False, stars=(), **apsob_flags):
+def fill_holes(fibres, holes):
+    """give every fibre inside a disc of `holes` [(x, y, radius) pixels] the value of a plane fitted, without its
+    brightest and faintest tenth, to the fibres of its exposure in the ring round the disc (a star that is excluded:
+    aps_ifu_starmask); the values are used to detect and to size, never in a spectrum"""
+    ring_width = 2.0 * 2.0 * fibres.radius
+    original = fibres.value.copy()
+    covered = np.zeros(len(original), bool)
+    for x, y, radius in holes:
+        covered |= np.hypot(fibres.x - x, fibres.y - y) <= radius
+    for x, y, radius in holes:
+        distance = np.hypot(fibres.x - x, fibres.y - y)
+        for k in np.unique(fibres.exposure):
+            inside = (distance <= radius) & (fibres.exposure == k)
+            ring = (distance <= radius + ring_width) & (fibres.exposure == k) & ~covered
+            if not inside.any() or ring.sum() < 3:
+                continue
+            low, high = np.percentile(original[ring], [10, 90])
+            use = ring & (original >= low) & (original <= high)
+            if use.sum() < 3:
+                use = ring
+            design = np.column_stack([np.ones(use.sum()), fibres.x[use] - x, fibres.y[use] - y])
+            c = np.linalg.lstsq(design, original[use], rcond=None)[0]
+            fibres.value[inside] = c[0] + c[1] * (fibres.x[inside] - x) + c[2] * (fibres.y[inside] - y)
+
+
+def segment(infiles, with_children=False, stars=(), holes=(), **apsob_flags):
     """the patches of a field from the fibres of its single exposures: (objects, segmap, areas, info).
 
     The two detections (a point source over a plane; light without the plane) share the false rate. An mIFU bundle is
@@ -751,6 +781,8 @@ def segment(infiles, with_children=False, stars=(), **apsob_flags):
         return _objects([]), np.zeros(shape, np.int32), [], dict(psf_arcsec=None, mifu=True)
     views = [(None, None)] + ([(None, 0), (None, 1)] if len(infiles) > 1 else [])
     loaded = [load_fibres(infiles, **apsob_flags)] if len(views) == 1 else load_views(infiles, views, **apsob_flags)
+    for one in loaded:
+        fill_holes(one, holes)
     fibres = loaded[0]
     noise, record = clean(fibres)
     point = Detector(fibres, noise, false=0.5 * FALSE_PER_IMAGE)
