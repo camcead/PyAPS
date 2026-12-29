@@ -31,6 +31,7 @@ All notable changes to PyAPS are documented here. The format follows
 - The masked ranges of the IFU emission tab came from a list of pixel numbers read as flags, so they were at the wrong
   wavelengths. Models are no longer drawn as zero in masked ranges.
 - Session handling and access checks of the shared server are stricter.
+- The sky map no longer reports its use to the makers of Aladin Lite.
 - A failed link or load says why.
 
 ### Security (lock file: certifi 2026.11.20, pillow 13.0.0, 2026-12-29)

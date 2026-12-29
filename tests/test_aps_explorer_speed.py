@@ -8,6 +8,7 @@ import gzip
 import json
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -445,3 +446,8 @@ def test_a_click_on_a_target_map_finds_its_number():
     from PyAPS.apsPlot.source_map import source_map_figure
     fig = source_map_figure(np.array([10.0, 10.1, 10.2]), np.array([1.0, 1.1, 1.2]), np.array([5.0, np.nan, 7.0]), np.array([11, 12, 13]))
     assert json.loads(fig.to_json())["data"][0]["customdata"] == [11, 13]
+
+
+def test_the_sky_map_reports_nothing_to_its_makers():
+    import PyAPS.aps_explorer_web as web
+    assert "log: false" in (Path(web.__file__).parent / "assets" / "explorer_sky.js").read_text()

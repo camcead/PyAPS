@@ -153,17 +153,19 @@ class User:
         raise RuntimeError(f"the page did not settle, still waiting for {list(self.open.values())[:5]}")
 
     def step(self, server, action, sel="#tab-content", n=1, timeout=600):
-        """Run `action`; time until `n` plots inside `sel` are drawn anew, and until the last answer of the server."""
+        """Run `action`; time until `n` plots inside `sel` are drawn anew, and until the last answer of the server. With `n=0` only
+        the latter: for an action that draws no plot."""
         self.settle(0.3)
         self.page.evaluate(_MARK_JS, sel)
         u0, b0, n0, t0 = server.usage(), self.bytes, self.n, time.time()
         self.last = t0
         action()
-        self.page.wait_for_function(_DRAWN_JS, arg=[sel, n], timeout=timeout * 1000, polling=20)
+        if n:
+            self.page.wait_for_function(_DRAWN_JS, arg=[sel, n], timeout=timeout * 1000, polling=20)
         drawn = time.time() - t0
         self.settle()
         u1 = server.usage()
-        return dict(drawn_s=round(drawn, 3), all_s=round(max(self.last - t0, drawn), 3), kb=round((self.bytes - b0) / 1e3, 1),
+        return dict(drawn_s=round(drawn, 3) if n else None, all_s=round(max(self.last - t0, drawn), 3), kb=round((self.bytes - b0) / 1e3, 1),
                     requests=self.n - n0, cpu_s=round(u1["cpu_s"] - u0["cpu_s"], 3),
                     read_mb=round(u1["read_mb"] - u0["read_mb"], 1), private_mb=round(u1["private_mb"], 1),
                     rss_mb=round(u1["rss_mb"], 1))
@@ -214,7 +216,7 @@ def run_dataset(browser, args, name, cfg):
                 _shot(user.page.locator("#tab-content"), f"{args.shots}_{name}_{tab}.png")
         if cfg.get("color_by"):
             cid, value = cfg["color_by"]
-            out["map_quantity"] = user.step(server, lambda: user.set(cid, value=value))
+            out["map_quantity"] = user.step(server, lambda: user.set(cid, value=value), n=0)  # the map; its spectra stay
         if cfg.get("maps"):
             rows, cols = cfg["maps"]
             user.set("extra-map-rows-dd", value=rows)

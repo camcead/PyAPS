@@ -77,6 +77,7 @@
       cooFrame: "ICRS",
       projection: "SIN",
       showCooGridControl: true,
+      log: false,  // Aladin would send the position and the address of this page to its makers
       showFullscreenControl: false  // it leaves the box of the map and breaks the page
     });
     window._aladinInstance = aladin;

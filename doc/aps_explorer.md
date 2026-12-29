@@ -123,7 +123,7 @@ All three dataset kinds share one spatial "click-to-select" view: an embedded
 - **DSS background imagery**: the Digitized Sky Survey behind the points, on by default, with a checkbox. The map starts on an
   empty sky served by the explorer itself, so the points appear at once and the map works without any sky server; the DSS image is
   laid over it when a server answers. The browser asks, in this order, ESA Sky's mirror (`https://skies.esac.esa.int/DSSColor`) and
-  CDS (`https://alasky.cds.unistra.fr/DSS/DSSColor`), 4 s each, and says in the Log panel which one it uses, or that none answered.
+  CDS (`https://alasky.cds.unistra.fr/DSS/DSSColor`), 4 s each. The browser console names the one in use; a note at the map says when none answered.
   What counts is what the *user's* network can reach, not the server's. To add or reorder sources edit `DSS` in
   `assets/explorer_sky.js` (a source must send `Access-Control-Allow-Origin`).
 - **"True fibre/spaxel size"** — off by default (a fixed-pixel marker stays
