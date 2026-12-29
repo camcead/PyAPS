@@ -1844,7 +1844,6 @@ def ifu_worker_prepare(
     # candidate's own narrow-band image (aps_ifu_seg3d.add_outlines)
     seg3d_merge_outline=False,
     seg3d_verify=False,
-    seg3d_field_filling=False,
     seg3d_verify_alpha=0.05,
     seg3d_verify_local_zones=False,
     seg3d_verify_pool=None,
@@ -2104,7 +2103,6 @@ def ifu_worker_prepare(
                 outline=seg3d_merge and seg3d_merge_outline,
                 verify=(aps_ifu_seg3d_verify.VerifyConfig(alpha=seg3d_verify_alpha, local_zones=seg3d_verify_local_zones,
                                                          pool=seg3d_verify_pool) if seg3d_verify else None),
-                field_filling=seg3d_field_filling,
                 **star_labels,
             )
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
@@ -2155,10 +2153,7 @@ def ifu_worker_prepare(
                             if seg3d_merge_extreme_safety_margin is not None else None),
                         extreme_snr_safety_margin=(seg3d_merge_extreme_safety_margin or 1.1),
                         outline=seg3d_merge_outline,
-                        field_area_arcsec2=seg3d_out["footprint_arcsec2"] if seg3d_field_filling else None,
                     )
-                    if "on_field_parent" in seg3d_out["table"].colnames:
-                        seg3d_out["table"].write(str(candidates_fname), overwrite=True)
                     if n_merged > 0:
                         fits.table_to_hdu(merged_table).writeto(str(patch_file), overwrite=True,
                                                                  checksum=True)
@@ -2480,9 +2475,6 @@ def ifu_runner(options=None):
                 help="never read the shifted exposures near a real detection at that place")),
             (("--seg3d_verify_pool",), dict(type=none_or_str, default=None,
                 help="file of shifted events of like fields (aps_ifu_seg3d_verify.write_pool)")),
-            (("--seg3d_field_filling",), dict(type=str2bool, default=False,
-                help="for galaxies that fill the field: zero sky level and variance noise for the continuum sources, "
-                     "their mask only flags, and a patch over half the field does not absorb candidates")),
             (("--patch_map",), dict(type=str2bool, default=False)),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
@@ -2602,7 +2594,6 @@ def ifu_runner(options=None):
         seg3d_merge_extreme_safety_margin=seg3d_merge_extreme_safety_margin_val,
         seg3d_merge_outline=args.seg3d_merge_outline,
         seg3d_verify=args.seg3d_verify,
-        seg3d_field_filling=args.seg3d_field_filling,
         seg3d_verify_alpha=args.seg3d_verify_alpha,
         seg3d_verify_local_zones=args.seg3d_verify_local_zones,
         seg3d_verify_pool=args.seg3d_verify_pool,

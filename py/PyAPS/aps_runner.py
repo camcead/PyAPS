@@ -1510,7 +1510,6 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg3d_merge_outline = get_ifu_param(conf_json, conf, 'seg3d_merge_outline', 'False')
     # off: the candidate table as before; on: every candidate verified on the single exposures (no patches)
     seg3d_verify = get_ifu_param(conf_json, conf, 'seg3d_verify', 'False')
-    seg3d_field_filling = get_ifu_param(conf_json, conf, 'seg3d_field_filling', 'False')
     seg3d_verify_alpha = get_ifu_param(conf_json, conf, 'seg3d_verify_alpha', '0.05')
     seg3d_verify_local_zones = get_ifu_param(conf_json, conf, 'seg3d_verify_local_zones', 'False')
     seg3d_verify_pool = get_ifu_param(conf_json, conf, 'seg3d_verify_pool', 'None')
@@ -1590,7 +1589,6 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_merge_extreme_safety_margin ' + seg3d_merge_extreme_safety_margin
         + ' --seg3d_merge_outline ' + seg3d_merge_outline
         + ' --seg3d_verify ' + seg3d_verify
-        + ' --seg3d_field_filling ' + seg3d_field_filling
         + ' --seg3d_verify_alpha ' + seg3d_verify_alpha
         + ' --seg3d_verify_local_zones ' + seg3d_verify_local_zones
         + ' --seg3d_verify_pool ' + seg3d_verify_pool
