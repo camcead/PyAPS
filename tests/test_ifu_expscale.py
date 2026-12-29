@@ -55,3 +55,46 @@ def test_cps_weights_choice_is_explicit(monkeypatch):
         rows, cols = np.indices(w.shape)
         found = ((rows * w).sum() / w.sum(), (cols * w).sum() / w.sum())
         assert np.allclose(found, centre, atol=0.35)
+
+
+@pytest.mark.parametrize("made", ["old", "fixed", "neither"])
+def test_cps_version_is_told_from_the_cube(tmp_path, monkeypatch, made):
+    from astropy.io import fits
+    from astropy.wcs import WCS
+
+    from PyAPS import aps_cube_corrections as corr
+
+    monkeypatch.delenv("APS_CPS_WEIGHTS", raising=False)
+    nx = ny = 40
+    head = fits.Header(dict(CTYPE1="RA---TAN", CTYPE2="DEC--TAN", CRVAL1=150.0, CRVAL2=30.0, CRPIX1=20.0, CRPIX2=20.0,
+                            CD1_1=-0.5 / 3600, CD2_2=0.5 / 3600, CD1_2=0.0, CD2_1=0.0, CTYPE3="AWAV", CRVAL3=4000.0,
+                            CRPIX3=1.0, CD3_3=1.0))
+    rng = np.random.default_rng(3)
+    xs, ys, data, used = [], [], [], []
+    for i, shift in enumerate((0.0, 2.3)):
+        gx, gy = np.meshgrid(np.arange(6, 34, 5.2) + shift, np.arange(6, 34, 5.2) + shift)
+        x, y = gx.ravel() + rng.uniform(-0.4, 0.4, gx.size), gy.ravel() + rng.uniform(-0.4, 0.4, gy.size)
+        ra, dec = WCS(head).celestial.all_pix2world(x, y, 1)
+        d = rng.uniform(1, 100, (len(x), 30)).astype("f4")
+        iv = np.ones_like(d)
+        iv[3, 10:] = 0
+        sh = fits.Header(dict(CRVAL1=4000.0, CRPIX1=1.0, CD1_1=1.0))
+        table = fits.BinTableHDU.from_columns([fits.Column("FIBRERA", "D", array=ra), fits.Column("FIBREDEC", "D", array=dec)],
+                                              name="FIBTABLE")
+        fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(d, sh, name="RED_DATA"), fits.ImageHDU(iv, sh, name="RED_IVAR"),
+                      table]).writeto(tmp_path / f"single_{i}.fit")
+        xs.append(x), ys.append(y), data.append(d), used.append(iv != 0)
+    weights = corr.cps_weight_matrix(np.concatenate(xs), np.concatenate(ys), nx, ny, 2.6,
+                                     "old" if made == "neither" else made)
+    total = weights @ np.vstack(used).astype(float)
+    cube = np.divide(weights @ np.vstack(data), total, out=np.zeros_like(total), where=total != 0)
+    if made == "neither":
+        cube *= 1.3
+    primary = fits.PrimaryHDU()
+    primary.header.update(dict(OBSMODE="LIFU", PROV0001="single_0.fit", PROV0002="single_1.fit"))
+    path = tmp_path / "stackcube.fit"
+    fits.HDUList([primary, fits.ImageHDU(cube.T.reshape(30, ny, nx).astype("f4"), head, name="RED_DATA")]).writeto(path)
+
+    assert corr.cps_generation(str(path)) == (None if made == "neither" else made)
+    offset = corr.wcs_offset(head, primary.header, cube_path=str(path))
+    assert offset == ((0.0, 0.0) if made == "fixed" else corr.WCS_OFFSET["LIFU"])

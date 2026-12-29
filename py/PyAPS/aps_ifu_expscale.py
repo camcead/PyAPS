@@ -137,21 +137,23 @@ def exposure_scale(infiles, nsigma=NSIGMA, weights=None, **apsob_flags):
     Returns a dict: "factor" list of (ny, nx) arrays on the grid of the cube (aps_ifu_collapse.cube_grid), one per
     arm in wavelength order; "gain", "error" per arm and exposure (relative); "applied" per arm (bool per exposure);
     "note" (str). All factors are 1 when the exposures agree or cannot be compared, and when the single exposures
-    are missing, which the note says. `weights`: "old" (default) or "fixed", the CPS that built the cubes
-    (aps_cube_corrections.cps_weights_choice), returned as "weights". `apsob_flags` are those of
+    are missing, which the note says. `weights`: "old" or "fixed", the CPS that built the cubes; None: told from
+    the cube (aps_cube_corrections.cps_weights_choice); returned as "weights". `apsob_flags` are those of
     aps_ifu_collapse.load_arms."""
-    weights = aps_cube_corrections.cps_weights_choice(weights)
     infiles = [str(f) for f in infiles]
     shape, _header = aps_ifu_collapse.cube_grid(infiles)
     order = sorted(infiles, key=lambda f: float(fits.getheader(f, 1).get("CRVAL3", 0.0)))
     out = dict(factor=[np.ones(shape) for _ in order], gain=[], error=[], applied=[], note="", weights=weights)
     reference = aps_cube_corrections.reference_cube(infiles)
+    weights = aps_cube_corrections.cps_weights_choice(weights, reference)
     grid = fits.getheader(reference, 1)                         # the grid CPS built, not the corrected one
     primary = fits.getheader(reference, 0)
     instrument = aps_cube_corrections.ifu_mode(primary)
     diameter = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get(instrument or "LIFU")
     pixel = np.sqrt(aps_cube_corrections.spaxel_area_arcsec2(grid))
     notes = []
+    if weights == "old" and aps_cube_corrections.cps_generation(reference) is None:
+        notes.append("CPS version of the cube not determined from its single exposures; old weights used")
     for k, cube in enumerate(order):
         groups = aps_ifu_noise.exposure_groups([cube])
         head = fits.getheader(cube, 0)
@@ -179,8 +181,7 @@ def exposure_scale(infiles, nsigma=NSIGMA, weights=None, **apsob_flags):
         out["error"].append([float(v) for v in np.exp(log_gain) * sigma])
         out["applied"].append([bool(v) for v in applied])
     out["note"] = "; ".join(notes)
-    print("exposure scale: CPS overlap weights '%s' (no header says which CPS built a cube; APS_CPS_WEIGHTS=fixed "
-          "for cubes of the fixed one)" % weights)
+    print("exposure scale: CPS overlap weights '%s'" % weights)
     for k in range(len(order)):
         print("exposure scale arm %d: gain %s +- %s applied %s" % (
             k, np.round(out["gain"][k], 3).tolist(), np.round(out["error"][k], 3).tolist(), out["applied"][k]))

@@ -263,7 +263,7 @@ def cube_cards(infiles, flux_factor):
     """
     header = fits.getheader(infiles[0], 1)
     primary = fits.getheader(infiles[0], 0)
-    dx, dy = aps_cube_corrections.wcs_offset(header, primary)
+    dx, dy = aps_cube_corrections.wcs_offset(header, primary, cube_path=infiles[0])
     scale = list(flux_factor.values())[0] if flux_factor else 1.0
     d_ra, d_dec = aps_cube_corrections.position_shift(infiles[0], primary)
     moved = {}

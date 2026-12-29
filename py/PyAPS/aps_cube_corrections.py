@@ -88,14 +88,17 @@ def cube_flux_scale(header, primary_header, mode=None):
     return spaxel_area_arcsec2(header) / (np.pi * (diameter / 2.0) ** 2)
 
 
-def wcs_offset(header, primary_header, mode=None):
+def wcs_offset(header, primary_header, mode=None, cube_path=None):
     """(dx, dy) pixels to add to CRPIX; (0, 0) when nothing is to be done."""
     none = (0.0, 0.0)
     if _switched_off("APS_CUBE_WCS_FIX") or _fixed_by_cps("wcs", primary_header):
         return none
     if header.get("APSWCSFX") or (primary_header or {}).get("APSWCSFX"):
         return none
-    return WCS_OFFSET.get(ifu_mode(primary_header, mode), none)
+    offset = WCS_OFFSET.get(ifu_mode(primary_header, mode), none)
+    if offset != none and cube_path and cps_weights_choice(cube_path=cube_path) == "fixed":
+        return none             # a cube of the fixed CPS places the light where its WCS says
+    return offset
 
 
 #: the proper-motion shift is applied when it is larger than this and the exposures agree to this (arcsec)
@@ -176,7 +179,7 @@ def corrected_header(header, primary_header, mode=None, cube_path=None):
     """A copy of a cube (or collapsed image) header with the CPS position offset applied to CRPIX and, when
     `cube_path` (the cube the header is from) is given, the proper-motion shift applied to CRVAL."""
     out = header.copy()
-    dx, dy = wcs_offset(header, primary_header, mode)
+    dx, dy = wcs_offset(header, primary_header, mode, cube_path)
     if (dx or dy) and "CRPIX1" in out:
         out["CRPIX1"] = out["CRPIX1"] + dx
         out["CRPIX2"] = out["CRPIX2"] + dy
@@ -301,11 +304,92 @@ MIN_OVERLAP = 0.25      # weave_cube.c ignores smaller overlaps
 ETA_TABLE = ((1, 1.0), (2, 1.31), (8, 2.33), (48, 3.48), (196, 3.88), (996, 4.06))
 
 
-def cps_weights_choice(choice=None):
-    """'old' or 'fixed': which weave_cube.c built the cubes. 'fixed' is the CPS with the two overlap errors
-    corrected (weavedr 5504517). No header tells the two apart, so it is never guessed: ``choice``, else the
-    environment variable APS_CPS_WEIGHTS, else 'old'."""
-    value = str(choice or os.environ.get("APS_CPS_WEIGHTS") or "old").strip().lower()
+#: share of the voxels of the slice a rebuild has to reproduce, and channels in the slice
+GENERATION_MATCH, GENERATION_CHANNELS = 0.95, 20     # the other version reproduces about a quarter
+#: a voxel is reproduced within this (relative): weave_cube's single precision and its own WCS give about 1e-3
+GENERATION_TOLERANCE = 3e-3
+
+
+def _singles_of(cube_path):
+    """the single exposures of a cube, or None when some are missing"""
+    from PyAPS.aps_ifu_spaxel_contrib import resolve_single_exposure_files
+
+    primary = fits.getheader(cube_path, 0)
+    expected = sum(1 for key in primary
+                   if key.startswith("PROV") and key != "PROV0000" and str(primary[key]).strip())
+    singles = resolve_single_exposure_files(cube_path)
+    return singles if singles and len(singles) >= expected else None
+
+
+def _rebuilt_share(cube_path):
+    """{'old': share, 'fixed': share} of the voxels of a short slice that the rebuild from the single exposures
+    reproduces. The raw counts CPS summed are needed, so DATA and IVAR are read as they are in the files."""
+    singles = _singles_of(cube_path)
+    if singles is None:
+        raise ValueError("single exposures missing")
+    with fits.open(cube_path, memmap=True) as hdul:
+        arm = hdul[1].name.split("_")[0]
+        header = hdul[1].header
+        nwave = header["NAXIS3"]
+        first = nwave // 4          # not the middle: the red arm has its CCD gap there
+        stored = np.array(hdul[1].section[first:first + GENERATION_CHANNELS], dtype="f8")
+        wave0 = header["CRVAL3"] + (first + 1 - header.get("CRPIX3", 1)) * header["CD3_3"]
+        primary = hdul[0].header.copy()
+    wcs = astropy_wcs.WCS(header).celestial
+    radius = FIBRE_RADIUS * (0.5 if ifu_mode(primary) == "MIFU" else 1.0) / np.sqrt(spaxel_area_arcsec2(header))
+    xs, ys, data, used = [], [], [], []
+    for path in singles:
+        with fits.open(path, memmap=True) as hdul:
+            head = hdul[arm + "_DATA"].header
+            start = int(round((wave0 - head["CRVAL1"]) / head["CD1_1"] + head.get("CRPIX1", 1) - 1))
+            if start < 0 or start + GENERATION_CHANNELS > head["NAXIS1"]:
+                raise ValueError(f"{os.path.basename(path)} does not cover the slice")
+            cut = slice(start, start + GENERATION_CHANNELS)
+            data.append(np.array(hdul[arm + "_DATA"].section[:, cut], dtype="f8"))
+            used.append(np.array(hdul[arm + "_IVAR"].section[:, cut]) != 0)
+            table = hdul["FIBTABLE"].data
+            x, y = wcs.all_world2pix(np.asarray(table["FIBRERA"], float), np.asarray(table["FIBREDEC"], float), 1)
+            xs.append(x), ys.append(y)
+    x, y, data, used = np.concatenate(xs), np.concatenate(ys), np.vstack(data), np.vstack(used).astype("f8")
+    ny, nx = stored.shape[1:]
+    stored = stored.reshape(GENERATION_CHANNELS, -1).T
+    share = {}
+    for choice in ("old", "fixed"):
+        weights = cps_weight_matrix(x, y, nx, ny, radius, choice)
+        total = weights @ used
+        rebuilt = np.divide(weights @ data, total, out=weights @ data, where=total != 0)
+        look = (stored != 0) | (rebuilt != 0)
+        same = np.abs(rebuilt - stored) <= GENERATION_TOLERANCE * np.maximum(np.abs(stored), 1.0)
+        share[choice] = float(same[look].mean()) if look.any() else 0.0
+    return share
+
+
+@functools.lru_cache(maxsize=256)
+def cps_generation(cube_path):
+    """'old' or 'fixed': the weave_cube.c that built the cube, told from the cube itself (no header does): the one
+    whose overlap weights reproduce the stored values from the single exposures. None, with a WARNING, when the
+    single exposures are missing or neither reproduces them. Cached per cube."""
+    name = os.path.basename(str(cube_path))
+    try:
+        share = _rebuilt_share(str(cube_path))
+    except Exception as err:
+        print(f"WARNING: CPS version of {name} not determined ({type(err).__name__}: {err}); handled as an OLD cube")
+        return None
+    best = max(share, key=share.get)
+    if share[best] < GENERATION_MATCH:
+        print(f"WARNING: CPS version of {name} not determined: the old weights reproduce {100 * share['old']:.1f}% "
+              f"and the fixed ones {100 * share['fixed']:.1f}% of the voxels; handled as an OLD cube")
+        return None
+    print(f"CPS overlap of {name}: {best} ({100 * share[best]:.1f}% of the voxels reproduced)")
+    return best
+
+
+def cps_weights_choice(choice=None, cube_path=None):
+    """'old' or 'fixed' weights for a cube: ``choice``, else the environment variable APS_CPS_WEIGHTS, else what the
+    cube itself shows (cps_generation), else 'old'. 'fixed' is weavedr 5504517."""
+    value = str(choice or os.environ.get("APS_CPS_WEIGHTS") or "").strip().lower()
+    if not value:
+        value = (cps_generation(str(cube_path)) if cube_path else None) or "old"
     if value not in ("old", "fixed"):
         raise ValueError(f"CPS weights must be 'old' or 'fixed', not {value!r}")
     return value
@@ -355,7 +439,7 @@ def cps_overlap(xpix, ypix, xc, yc, radius, fixed=False):
 
 def cps_weight_matrix(xfib, yfib, nx, ny, radius_pix, choice=None):
     """(npixel, nfibre) overlap weights as weave_cube.c forms them; xfib, yfib are 1-based pixel positions.
-    ``choice``: see cps_weights_choice."""
+    ``choice``: 'old' (default) or 'fixed', see cps_weights_choice."""
     fixed = cps_weights_choice(choice) == "fixed"
     xfib = np.asarray(xfib, "f4")
     yfib = np.asarray(yfib, "f4")
@@ -457,7 +541,7 @@ def bin_error_factors(cube_path, bins):
             instrument = ifu_mode(primary)
             radius = FIBRE_RADIUS * (0.5 if instrument == "MIFU" else 1.0)
             pixel = np.sqrt(spaxel_area_arcsec2(header))
-            weights = cps_weight_matrix(xfib, yfib, nx, ny, radius / pixel)
+            weights = cps_weight_matrix(xfib, yfib, nx, ny, radius / pixel, cps_weights_choice(cube_path=cube_path))
             return eta_from_weights(weights, bins, _fixed_by_cps("variance", primary)), "geometry"
     except Exception as err:
         print("WARNING: bin errors: fibre geometry of %s not usable (%s); using the table" % (cube_path, err))

@@ -5,6 +5,9 @@ All notable changes to PyAPS are documented here. The format follows
 [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR`, patch releases as `MAJOR.MINOR.PATCH`).
 
 ## Unreleased
+- IFU cubes: the CPS version (old or fixed overlap weights) is told from each cube itself; the light-position
+  offset and the fixed/old weights follow it. APS_CPS_WEIGHTS=old|fixed overrides.
+
 
 ### Added (IFU: `seg2d_region = coldhot`, experimental and off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 
