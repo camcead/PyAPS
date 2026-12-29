@@ -1458,6 +1458,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_whole_field = get_ifu_param(conf_json, conf, 'seg2d_whole_field', 'True')
     seg2d_whole_field_share = get_ifu_param(conf_json, conf, 'seg2d_whole_field_share', '0.5')
     seg2d_whole_field_sources = get_ifu_param(conf_json, conf, 'seg2d_whole_field_sources', 'True')
+    seg2d_detect_filter = get_ifu_param(conf_json, conf, 'seg2d_detect_filter', 'sep')
+    seg2d_touching = get_ifu_param(conf_json, conf, 'seg2d_touching', 'off')
     seg2d_field_target   = get_ifu_param(conf_json, conf, 'seg2d_field_target',   'current')
     seg2d_galaxy_table   = get_ifu_param(conf_json, conf, 'seg2d_galaxy_table',   'None')
     seg2d_star_chi2_margin = get_ifu_param(conf_json, conf, 'seg2d_star_chi2_margin', '9')
@@ -1575,6 +1577,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg2d_whole_field ' + seg2d_whole_field
         + ' --seg2d_whole_field_share ' + seg2d_whole_field_share
         + ' --seg2d_whole_field_sources ' + seg2d_whole_field_sources
+        + ' --seg2d_detect_filter ' + seg2d_detect_filter
+        + ' --seg2d_touching ' + seg2d_touching
         + ' --seg2d_field_target '     + seg2d_field_target
         + ' --seg2d_galaxy_table '     + shlex.quote(str(seg2d_galaxy_table))
         + ' --seg2d_star_chi2_margin ' + str(seg2d_star_chi2_margin)

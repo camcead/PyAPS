@@ -6,6 +6,13 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg2d: touching detections and the beam filter, off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+
+- `seg2d_touching = dip`: touching detections with no real dip in the light between them are one object; a fainter one
+  that stays apart is sized from its own pixels above the dip (a companion no longer takes the halo of its neighbour).
+- `seg2d_detect_filter = beam`: detection uses a filter of the fibre and seeing width. Spectra and measured light are
+  not filtered.
+
 ### Added (IFU: `seg2d_region = coldhot`, experimental and off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 
 - A cold pass for large objects (no deblending, split only at a dip) and a hot pass for compact ones, which are

@@ -1730,3 +1730,10 @@ touch are split only where the smoothed light dips between them. A hot pass (the
 small ones: inside a large object each is a child, which takes no pixel from it. Masked stars are taken off the
 exposure differences the noise is measured on. The settings (`aps_ifu_coldhot.PARAMS`) are placeholders: they are not
 tuned and nothing is measured with them.
+
+## Touching detections and the detection filter
+
+| Setting | Default | What it does |
+|---|---|---|
+| `--seg2d_touching` | `off` | `dip`: two touching detections are joined unless the smoothed light dips between them by more than 0.2 of the fainter peak and 3 times the noise. A fainter one that stays apart gets the smallest ellipse round its own pixels above the dip, plus a margin. |
+| `--seg2d_detect_filter` | `sep` | `beam`: the detection filter has the width of a fibre and the seeing of the header. It changes which pixels are detected, not any spectrum. |

@@ -79,6 +79,7 @@ from PyAPS import aps_ifu_gaia
 from PyAPS import aps_ifu_deblend
 from PyAPS import aps_ifu_starmask
 from PyAPS import aps_ifu_coldhot
+from PyAPS import aps_ifu_touch
 from PyAPS import aps_ifu_seg3d
 
 # for photutils <=1.5
@@ -625,12 +626,14 @@ class ifu_seg2d ():
     star_holes = ()     # (x, y, radius) in white-image pixels of the discs filled before sizing
     star_discs = ()     # (x, y, radius, bit of aps_ifu_starmask) of every star on the field
     keep_star_pixels = whole_field = False
+    detect_filter, touching, touch_own = 'sep', 'off', {}
     whole_field_share, whole_field_sources, holes, map_extra = 0.5, True, 0.0, None
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
                  margin=False, star_patches=False, children=False, holes=0.0, star_mask=False,
-                 keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True):
+                 keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True,
+                 detect_filter='sep', touching='off'):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -780,6 +783,11 @@ class ifu_seg2d ():
 
         # a sidecar of an earlier run would describe a run other than this one
         Path(self.outpath).joinpath(self.headname + '_gaia_sources.fits').unlink(missing_ok=True)
+        self.detect_filter = str(detect_filter or 'sep').strip().lower()
+        self.touching = str(touching or 'off').strip().lower()
+        if self.detect_filter not in ('sep', 'beam') or self.touching not in ('off', 'dip'):
+            raise ValueError("seg2d_detect_filter must be 'sep' or 'beam' and seg2d_touching 'off' or 'dip'")
+        self.touch_own = {}
         self.keep_star_pixels, self.holes = bool(keep_star_pixels), float(holes)
         self.whole_field, self.whole_field_sources = bool(whole_field), bool(whole_field_sources)
         self.whole_field_share = float(whole_field_share)
@@ -1101,9 +1109,16 @@ class ifu_seg2d ():
             segmented = self._parents_extract(extc_data)
         elif self.region == 'coldhot':
             segmented = self._segment_extract(extc_data, extc_mask_bool & ~blank_mask, extc_wcs, coldhot=True)
+        beam_pix = None
+        if self.detect_filter == 'beam' or self.touching == 'dip':      # the beam: fibre and seeing of the header
+            beam_pix = aps_ifu_starmask.beam_arcsec(aps_cube_corrections.reference_cube(self.infiles)) \
+                / aps_ifu_gaia.pixel_scale(extc_wcs)
         if segmented is None:
+            found_with = {}
+            if self.detect_filter == 'beam':       # for finding and for the pixels of a detection, not for its light
+                found_with = dict(filter_kernel=aps_ifu_touch.beam_kernel(beam_pix), filter_type='conv')
             objects, segmap = sep.extract(extc_data_ext, ext_thresh ,minarea = minarea, deblend_nthresh= deblend_nthresh , err=extc_rms, mask=extc_mask_bool, segmentation_map=True,
-                                          deblend_cont=1.0 if self.holey else 0.005)
+                                          deblend_cont=1.0 if self.holey else 0.005, **found_with)
         else:
             objects, segmap = segmented
 
@@ -1128,6 +1143,15 @@ class ifu_seg2d ():
                 print("WARNING: seg2d_deblend_mode=auto failed (%s: %s); keeping the normal extraction" % (type(_e).__name__, _e))
                 deblend_info = dict(mode='auto', error="%s: %s" % (type(_e).__name__, _e), n_parents_split=0, n_children=0)
 
+        self.touch_own = {}
+        if self.touching == 'dip' and segmented is None and len(objects) > 1:
+            before = len(objects)
+            light = aps_ifu_segment.filtered(np.where(blank_mask, np.nan, extc_data_sub),
+                                             aps_ifu_segment.psf_kernel(beam_pix))
+            objects, segmap, self.touch_own = aps_ifu_touch.resolve(extc_data_ext, segmap, objects, light, extc_rms)
+            print("seg2d touching: %d detections, %d after joining pieces the light does not dip between; %d sized "
+                  "by their own light above the dip" % (before, len(objects), len(self.touch_own)))
+
         n_detected = len(objects)
         n_cap_dropped = 0
         if segmented is not None and self.region in ('parents', 'coldhot') and self.max_targets \
@@ -1142,6 +1166,8 @@ class ifu_seg2d ():
             drop_labels = np.setdiff1d(np.arange(1, n_detected + 1), keep_idx + 1)
             segmap = np.where(np.isin(segmap, drop_labels), 0, segmap)
             objects = objects[keep_idx]
+            self.touch_own = {new: self.touch_own[int(old)] for new, old in enumerate(keep_idx)
+                              if int(old) in self.touch_own}
             n_cap_dropped = n_detected - len(objects)
             if segmented is not None:        # the areas and the labels of the map follow the objects kept
                 new = {int(old): n for n, old in enumerate(keep_idx)}
@@ -1458,7 +1484,9 @@ class ifu_seg2d ():
         """What the patch map records beside the rows: the pixels left out, by reason, and for a patch whose ellipse
         covers more than ``whole_field_share`` of the observed field its analysis area: the whole field, which ExGal
         and Gal then take instead of the ellipse (the row and its classification are unchanged)."""
-        self.map_extra = None
+        kept, self.map_extra = self.map_extra, None
+        if kept is not None:
+            self.map_extra = kept
         if footprint is None or getattr(self, "white_fill", None) is None:    # not the APS image on the cube grid
             return
         cube = aps_cube_corrections.reference_cube(self.infiles)
@@ -1524,6 +1552,31 @@ class ifu_seg2d ():
             self.map_extra = dict(leftout=left, header=dict(
                 KEEPSTAR=self.keep_star_pixels, WHOLEFLD=self.whole_field, WFSHARE=self.whole_field_share,
                 WFSRC=self.whole_field_sources, WFID=summary['patch_id']))
+
+    def _touch_ellipses(self, patch_table, extc_table):
+        """seg2d_touching = dip: the row of a fainter touching object is the smallest ellipse round its own light
+        above the dip and a margin, taken as it is by the stages (an area of the patch map)"""
+        pixscale = aps_ifu_gaia.pixel_scale(self.extc_wcs)
+        margin = aps_ifu_exclusion.margin_arcsec(self.seg2d_summary.get('psf_arcsec') or aps_ifu_starmask.beam_arcsec(
+            aps_cube_corrections.reference_cube(self.infiles)))
+        outline = aps_ifu_segment.field_outline(self.observed)
+        labels = {int(i): int(k) for i, k in zip(extc_table['id'], extc_table['label'])}
+        for k, row in enumerate(patch_table):
+            own = self.touch_own.get(labels.get(int(row['id']), 0) - 1) if str(row['type']) == 'T' else None
+            if own is None:
+                continue
+            region = aps_ifu_exclusion.grow(own, margin / pixscale) & outline
+            x, y, a, b, angle = aps_ifu_segment.enclosing_ellipse(region, pixscale)
+            place = self.extc_wcs.pixel_to_world(x, y).transform_to('icrs')
+            for name, value in (('RA_icrs', place.ra), ('DEC_icrs', place.dec)):
+                patch_table[name][k] = value if isinstance(patch_table[name], u.Quantity) else value.deg
+            patch_table['A_world'][k], patch_table['B_world'][k] = a / 3600.0, b / 3600.0
+            patch_table['angle'][k] = angle
+            self.area_regions.append(dict(aperture=aps_ifu_patchmap.aperture_of(patch_table[k]),
+                                          spaxels=np.flatnonzero(region), rule='touch', truncated=False, parent_id=0,
+                                          blend=True, region=region))
+            if self.map_extra is None:
+                self.map_extra = dict(header={}, leftout=None)
 
     def _area_rows(self, extc_table, pxsc):
         """Give each row the ellipse with the moments of its area, about its position; ``self.area_regions`` keeps
@@ -1782,6 +1835,8 @@ class ifu_seg2d ():
         if self.margin and self.region not in ('parents', 'coldhot') and extc_table is not None:
             self._margin_ellipses(patch_table, extc_table)
 
+        if self.touch_own and extc_table is not None:
+            self._touch_ellipses(patch_table, extc_table)
         self._whole_field(patch_table, self.extc_wcs, getattr(self, 'observed', None))
 
         ### Step 5 (method 1): Create empty columns for redshift/classification info
@@ -2231,6 +2286,8 @@ def ifu_worker_prepare(
     seg2d_whole_field=True,
     seg2d_whole_field_share=0.5,
     seg2d_whole_field_sources=True,
+    seg2d_detect_filter="sep",
+    seg2d_touching="off",
     seg2d_field_target="current",
     seg2d_galaxy_table=None,
     seg2d_star_chi2_margin=9.0,
@@ -2573,6 +2630,8 @@ def ifu_worker_prepare(
             whole_field=seg2d_whole_field,
             whole_field_share=seg2d_whole_field_share,
             whole_field_sources=seg2d_whole_field_sources,
+            detect_filter=seg2d_detect_filter,
+            touching=seg2d_touching,
             field_target=seg2d_field_target,
             galaxy_table=seg2d_galaxy_table,
             star_chi2_margin=seg2d_star_chi2_margin,
@@ -2963,6 +3022,11 @@ def ifu_runner(options=None):
             (("--seg2d_star_mask",), dict(type=str2bool, default=True,
                 help="LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an "
                      "extended source is excluded from every spectrum (doc/aps_ifu_gaia.md)")),
+            (("--seg2d_detect_filter",), dict(type=str, default="sep", choices=("sep", "beam"),
+                help="'beam': find sources with a filter of the fibre and seeing width (their light is not filtered)")),
+            (("--seg2d_touching",), dict(type=str, default="off", choices=("off", "dip"),
+                help="'dip': join touching detections the light hardly dips between, and size a fainter one that "
+                     "stays apart by its own light above the dip")),
             (("--seg2d_keep_star_pixels",), dict(type=str2bool, default=False,
                 help="keep the pixels of the masked stars in ExGal and Gal (never in sizing or classification)")),
             (("--seg2d_whole_field",), dict(type=str2bool, default=True,
@@ -3114,6 +3178,8 @@ def ifu_runner(options=None):
         seg2d_whole_field=args.seg2d_whole_field,
         seg2d_whole_field_share=args.seg2d_whole_field_share,
         seg2d_whole_field_sources=args.seg2d_whole_field_sources,
+        seg2d_detect_filter=args.seg2d_detect_filter,
+        seg2d_touching=args.seg2d_touching,
         seg2d_field_target=args.seg2d_field_target,
         seg2d_galaxy_table=args.seg2d_galaxy_table,
         seg2d_star_chi2_margin=args.seg2d_star_chi2_margin,
