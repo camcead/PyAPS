@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (IFU seg3d: a cube whose size is no multiple of the spatial bin, 2026-12-29)
+- The searched area is worked out on the whole cube grid; the rows and columns that the binning drops count as not
+  searched. Before, the run stopped with a shape error.
+
 ### Added (IFU seg3d: what is searched, and places with one line, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `seg3d_static_mask`: arm ends, sky line windows and the low-resolution arm overlap are not searched; `searched.fits` and the searched area are written.
 - `run_seg3d(exclude=...)`: a map of places that are not searched, nor read by the controls.
