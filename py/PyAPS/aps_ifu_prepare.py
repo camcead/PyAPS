@@ -69,6 +69,7 @@ from PyAPS import ExGalPrepare as ExGalPrepare
 from PyAPS import ExGalutil
 from PyAPS.apsPlot.export import write_image
 from PyAPS.apsPlot.region_plot import plot_region
+from scipy import ndimage
 from PyAPS import aps_cube_corrections
 from PyAPS import aps_ifu_exclusion
 from PyAPS.aps_ifu_size import STAR_MASK_FLAG, mask_rows_of
@@ -630,7 +631,7 @@ class ifu_seg2d ():
     whole_field_share, whole_field_sources, holes, map_extra = 0.5, True, 0.0, None
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
-                 gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
+                 gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse', exposure_scale=False,
                  margin=False, star_patches=False, children=False, holes=0.0, star_mask=False,
                  keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True,
                  detect_filter='sep', touching='off'):
@@ -667,6 +668,8 @@ class ifu_seg2d ():
         self.margin = bool(margin)
         self.children = bool(children)     # with region = parents: a patch for each secure source inside a parent
         self.region = str(region or 'ellipse').strip().lower()
+        # detect on the exposures brought to one level and smoothed (aps_ifu_expscale); spectra and fluxes unchanged
+        self.exposure_scale = bool(exposure_scale)
         if self.region not in ('ellipse', 'segment', 'parents', 'coldhot'):
             raise ValueError("seg2d_region must be 'ellipse', 'segment', 'parents' or 'coldhot', not %r" % region)
         if self.region != 'ellipse':
@@ -752,7 +755,8 @@ class ifu_seg2d ():
             # silent switch would make the result depend on a failure.
             print('Building the white-light image with APS (calibrated, masked, inverse-variance weighted)')
             self.whiteimage = aps_ifu_collapse.build_white(infiles, self.headname, self.outpath,
-                                                           interpolate=self.holey, **(white_flags or {}))
+                                                           interpolate=self.holey, exposure_scale=self.exposure_scale,
+                                                           **(white_flags or {}))
             # of an interpolated image, the share observed: the threshold stays calibrated on such fields
             self.white_fill = 1.0 - holes if self.holey else \
                 aps_ifu_collapse.footprint_fill(fits.getdata(self.whiteimage))
@@ -1032,6 +1036,14 @@ class ifu_seg2d ():
 
         self.extc_wcs = extc_wcs
 
+        # where the exposures differ, detection runs on the copy with them brought to one level (and smoothed);
+        # `unscaled` keeps the values fluxes are measured on
+        unscaled = None
+        det = Path(str(self.whiteimage).replace('_white.fits', '_white_det.fits'))
+        if self.exposure_scale and str(self.whiteimage).endswith('_white.fits') and det.is_file():
+            unscaled = np.array(extc_data, dtype=float)
+            extc_data = fits.getdata(det).astype(extc_data.dtype)
+            print('seg2d: detection on %s' % det.name)
 
         extc_data[extc_data == 0] = np.nan # or use np.nan
 
@@ -1151,6 +1163,14 @@ class ifu_seg2d ():
             objects, segmap, self.touch_own = aps_ifu_touch.resolve(extc_data_ext, segmap, objects, light, extc_rms)
             print("seg2d touching: %d detections, %d after joining pieces the light does not dip between; %d sized "
                   "by their own light above the dip" % (before, len(objects), len(self.touch_own)))
+
+        if unscaled is not None and len(objects) and 'flux' in (objects.dtype.names or ()):
+            # fluxes are measured on the image as observed, not on the detection copy
+            seen = np.where(blank_mask | ~np.isfinite(unscaled), 0.0, unscaled - extc_bkg_image)
+            index = np.arange(1, len(objects) + 1)
+            objects['flux'] = ndimage.sum(seen, segmap, index)
+            if 'peak' in objects.dtype.names:
+                objects['peak'] = ndimage.maximum(seen, segmap, index)
 
         n_detected = len(objects)
         n_cap_dropped = 0
@@ -2282,6 +2302,7 @@ def ifu_worker_prepare(
     seg2d_mask_stars=True,
     seg2d_gaia_mode="off",
     seg2d_star_mask=True,
+    seg2d_exposure_scale=True,
     seg2d_keep_star_pixels=False,
     seg2d_whole_field=True,
     seg2d_whole_field_share=0.5,
@@ -2626,6 +2647,7 @@ def ifu_worker_prepare(
             deblend_params=seg2d_deblend_params,
             gaia_mode=seg2d_gaia_mode,
             star_mask=seg2d_star_mask,
+            exposure_scale=seg2d_exposure_scale,
             keep_star_pixels=seg2d_keep_star_pixels,
             whole_field=seg2d_whole_field,
             whole_field_share=seg2d_whole_field_share,
@@ -3019,6 +3041,9 @@ def ifu_runner(options=None):
             (("--seg2d_gaia_mode",), dict(type=str, default="off", choices=("off", "catalog"),
                 help="'off' (default): the earlier Gaia options; 'catalog': saved Gaia DR3 catalogue, stars kept "
                      "as targets and cut only from other apertures (doc/aps_ifu_gaia.md)")),
+            (("--seg2d_exposure_scale",), dict(type=str2bool, default=True,
+                help="APS white image: where the exposures of a cube differ, detect on an image with them brought "
+                     "to one level and smoothed (aps_ifu_expscale); spectra and fluxes are not changed")),
             (("--seg2d_star_mask",), dict(type=str2bool, default=True,
                 help="LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an "
                      "extended source is excluded from every spectrum (doc/aps_ifu_gaia.md)")),
@@ -3174,6 +3199,7 @@ def ifu_runner(options=None):
         seg2d_mask_stars=args.seg2d_mask_stars,
         seg2d_gaia_mode=args.seg2d_gaia_mode,
         seg2d_star_mask=args.seg2d_star_mask,
+        seg2d_exposure_scale=args.seg2d_exposure_scale,
         seg2d_keep_star_pixels=args.seg2d_keep_star_pixels,
         seg2d_whole_field=args.seg2d_whole_field,
         seg2d_whole_field_share=args.seg2d_whole_field_share,

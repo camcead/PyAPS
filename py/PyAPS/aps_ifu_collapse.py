@@ -21,6 +21,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import NamedTuple
 
+import json
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
@@ -31,6 +32,7 @@ from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_spaxel_contrib
 
 WEIGHTINGS = ("common", "voxel", "uniform")
 DEFAULT_MIN_COVERAGE = 0.5
+DETECTION_SMOOTH = 0.5      # arcsec, Gaussian sigma of the detection image of scaled exposures
 _CPS_COLLAPSE_EXT = 6   # collapsed image of the CPS cube
 _SAMPLE_SPAXELS = 2000  # spaxels used for the median variance of each channel
 _CHUNK = 2048
@@ -342,9 +344,51 @@ def write_white(white: WhiteImage, aps_ids, shape, header: fits.Header, outfile,
     fits.HDUList(hdus).writeto(maps_file, overwrite=True)
 
 
+def write_detection(infiles, headname, outpath, arms, aps_ids, shape, header, weighting, min_coverage,
+                    apsob_flags, smooth=DETECTION_SMOOTH):
+    """<headname>_white_det.fits, for DETECTION ONLY: the white image from the exposures brought to one level
+    (aps_ifu_expscale), then smoothed with a Gaussian of `smooth` arcsec. Written only where a factor applies; the
+    white image and the spectra are not changed. <headname>_expscale.json records the gains either way.
+    Returns the path or None."""
+    from PyAPS import aps_ifu_expscale
+
+    outfile = Path(outpath) / f"{headname}_white_det.fits"
+    outfile.unlink(missing_ok=True)
+    result = aps_ifu_expscale.exposure_scale(infiles, **apsob_flags)
+    record = {key: result[key] for key in ("gain", "error", "applied", "note", "weights")}
+    (Path(outpath) / f"{headname}_expscale.json").write_text(json.dumps(record))
+    if not any(any(a) for a in result["applied"]):
+        return None
+    ordered = sorted(range(len(arms)), key=lambda k: arms[k][0][0])
+    if len(ordered) != len(result["factor"]):
+        print("WARNING: exposure scale: %d arms read, %d factors; not used" % (len(ordered), len(result["factor"])))
+        return None
+    scaled = list(arms)
+    for factor, k in zip(result["factor"], ordered):
+        wave, flux, ivar = arms[k]
+        f = factor.ravel()[np.asarray(aps_ids, dtype=int) - 1].astype(np.float32)[:, None]
+        scaled[k] = (wave, flux * f, ivar / f ** 2)
+    image = to_grid(collapse_spectra(scaled, weighting=weighting, min_coverage=min_coverage).image, aps_ids, shape)
+    pixel = float(np.sqrt(abs(np.linalg.det(WCS(header).celestial.pixel_scale_matrix)))) * 3600.0
+    good = np.isfinite(image) & (image != 0)
+    total = ndimage.gaussian_filter(np.where(good, image, 0.0), smooth / pixel)
+    weight = ndimage.gaussian_filter(good.astype(float), smooth / pixel)
+    image = np.where(good, total / np.maximum(weight, 1e-6), image)
+    hdr = header.copy()
+    hdr["APSDET"] = (True, "detection only: exposures scaled and smoothed")
+    hdr["APSDETW"] = (result["weights"], "CPS overlap weights used: old or fixed")
+    hdr["APSDETSM"] = (float(smooth), "arcsec, Gaussian sigma of the smoothing")
+    for k, (gain, applied) in enumerate(zip(result["gain"], result["applied"])):
+        for e, (g, used) in enumerate(zip(gain, applied)):
+            hdr[f"APSG{k}E{e}"] = (round(g if used else 1.0, 4), f"gain used, arm {k} exposure {e}")
+    fits.writeto(outfile, image.astype(np.float32), hdr, overwrite=True)
+    print(f"APS detection image: exposures scaled and smoothed -> {outfile}")
+    return str(outfile)
+
+
 def build_white(infiles, headname, outpath, *, weighting: str = "common",
                 min_coverage: float = DEFAULT_MIN_COVERAGE,
-                interpolate: bool = False, **apsob_flags) -> str:
+                interpolate: bool = False, exposure_scale: bool = False, **apsob_flags) -> str:
     """Build <headname>_white.fits (and <headname>_white_maps.fits) from the cube files.
     Returns the path of the image."""
     shape, header = cube_grid(infiles)
@@ -356,6 +400,9 @@ def build_white(infiles, headname, outpath, *, weighting: str = "common",
                 band=band_image(arms, min_coverage=min_coverage))
     if interpolate:
         interpolate_white(outfile, maps_file)
+    elif exposure_scale:        # a field with holes keeps its interpolated image
+        write_detection(infiles, headname, outpath, arms, aps_ids, shape, header, weighting, min_coverage,
+                        apsob_flags)
     ranges = ", ".join(f"{w[0]:.0f}-{w[-1]:.0f}" for w, _f, _i in arms)
     print(f"APS white image: {len(arms)} arm(s) [{ranges}] A, weighting={weighting}, "
           f"{int(np.isfinite(white.image).sum())} of {shape[0] * shape[1]} pixels filled -> {outfile}")

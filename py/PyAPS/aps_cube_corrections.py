@@ -301,10 +301,21 @@ MIN_OVERLAP = 0.25      # weave_cube.c ignores smaller overlaps
 ETA_TABLE = ((1, 1.0), (2, 1.31), (8, 2.33), (48, 3.48), (196, 3.88), (996, 4.06))
 
 
-def cps_overlap(xpix, ypix, xc, yc, radius):
+def cps_weights_choice(choice=None):
+    """'old' or 'fixed': which weave_cube.c built the cubes. 'fixed' is the CPS with the two overlap errors
+    corrected (weavedr 5504517). No header tells the two apart, so it is never guessed: ``choice``, else the
+    environment variable APS_CPS_WEIGHTS, else 'old'."""
+    value = str(choice or os.environ.get("APS_CPS_WEIGHTS") or "old").strip().lower()
+    if value not in ("old", "fixed"):
+        raise ValueError(f"CPS weights must be 'old' or 'fixed', not {value!r}")
+    return value
+
+
+def cps_overlap(xpix, ypix, xc, yc, radius, fixed=False):
     """The overlap of a pixel with a fibre as ``fraction()`` of weave_cube.c computes it (vectorised).
 
-    The C code takes abs(dx) twice and never abs(dy); this is kept, the aim being CPS's own weights.
+    The old C code takes abs(dx) twice and never abs(dy); this is kept unless ``fixed``, the aim being CPS's own
+    weights.
     """
     dx = np.asarray(xpix - xc, dtype="f4")
     dy = np.asarray(ypix - yc, dtype="f4")
@@ -315,6 +326,8 @@ def cps_overlap(xpix, ypix, xc, yc, radius):
     part = (rad <= radius + 0.5 * np.sqrt(2)) & ~inside
     a = np.abs(dx[part]).astype("f8")
     b = dy[part].astype("f8")
+    if fixed:
+        b = np.abs(b)
     rd = rad[part].astype("f8")
     swap = b > a
     a, b = np.where(swap, b, a), np.where(swap, a, b)
@@ -340,8 +353,10 @@ def cps_overlap(xpix, ypix, xc, yc, radius):
     return out
 
 
-def cps_weight_matrix(xfib, yfib, nx, ny, radius_pix):
-    """(npixel, nfibre) overlap weights as weave_cube.c forms them; xfib, yfib are 1-based pixel positions."""
+def cps_weight_matrix(xfib, yfib, nx, ny, radius_pix, choice=None):
+    """(npixel, nfibre) overlap weights as weave_cube.c forms them; xfib, yfib are 1-based pixel positions.
+    ``choice``: see cps_weights_choice."""
+    fixed = cps_weights_choice(choice) == "fixed"
     xfib = np.asarray(xfib, "f4")
     yfib = np.asarray(yfib, "f4")
     reach = int(np.ceil(radius_pix)) + 3
@@ -357,7 +372,8 @@ def cps_weight_matrix(xfib, yfib, nx, ny, radius_pix):
     keep = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny) & ~(
         (ix + 1.5 < x - radius_pix) | (ix + 0.5 > x + radius_pix)
         | (iy + 1.5 < y - radius_pix) | (iy + 0.5 > y + radius_pix))
-    f = cps_overlap(ix[keep], iy[keep], x[keep], y[keep], radius_pix)
+    # the old C code handed fraction() the 0-based pixel, the fixed one the 1-based pixel
+    f = cps_overlap(ix[keep] + fixed, iy[keep] + fixed, x[keep], y[keep], radius_pix, fixed)
     good = f > MIN_OVERLAP
     cols = np.broadcast_to(fib[:, None], ix.shape)[keep][good]
     rows = iy[keep][good] * nx + ix[keep][good]
