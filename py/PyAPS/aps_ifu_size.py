@@ -151,16 +151,41 @@ def is_isophotal(row, apertures, tolerance: float = 1.0) -> bool:
     return False
 
 
+#: "flag" of a star mask row and of the patch made for a star that the segmentation did not find (aps_ifu_gaia)
+STAR_MASK_FLAG, STAR_PATCH_FLAG = 4.0, 5.0
+
+
+def is_star_patch(row) -> bool:
+    """True for a patch made only because a star is cut there (seg2d_star_patches)"""
+    return "flag" in getattr(row, "colnames", ()) and float(row["flag"]) == STAR_PATCH_FLAG
+
+
+def mask_rows_of(row, patch_table) -> list:
+    """The mask rows that apply to a row. A star's mask never applies to the patch centred on that star (within
+    1 arcsec): it would empty the star's own spectrum."""
+    out = []
+    ra, dec = float(row["RA_icrs"]), float(row["DEC_icrs"])
+    for mask in patch_table:
+        if str(mask["type"]).strip().upper() != "M":
+            continue
+        apart = np.hypot((float(mask["RA_icrs"]) - ra) * np.cos(np.radians(dec)), float(mask["DEC_icrs"]) - dec)
+        if "flag" in getattr(mask, "colnames", ()) and float(mask["flag"]) == STAR_MASK_FLAG and apart * 3600.0 <= 1.0:
+            continue
+        out.append(mask)
+    return out
+
+
 def count_target_sources(patch_table) -> int:
-    """Number of target sources of a patch table. The rows of one source, split by redrock's classes, count once."""
+    """Number of target sources of a patch table. The rows of one source, split by redrock's classes, count once; a
+    patch made only for a star that is cut out is not counted (it would change the factor of the others)."""
     return len({(float(r["RA_icrs"]), float(r["DEC_icrs"]), float(r["A_world"]), float(r["B_world"]))
-                for r in patch_table if str(r["type"]).strip().upper() == "T"})
+                for r in patch_table if str(r["type"]).strip().upper() == "T" and not is_star_patch(r)})
 
 
 def aperture_factor(row, n_targets: int, ctarg_excluded: bool, apertures=()) -> float:
     """The factor the extragalactic route puts on a target's aperture: 3 for a single or large target when the
     central target was excluded (moment sizes fall short of a galaxy), 1 for an isophotal size."""
-    if not ctarg_excluded or is_isophotal(row, apertures):
+    if not ctarg_excluded or is_isophotal(row, apertures) or is_star_patch(row):
         return 1.0
     large = float(row["A_world"]) * float(row["B_world"]) > 0.4 * 0.00054
     return 3.0 if n_targets == 1 or large else 1.0

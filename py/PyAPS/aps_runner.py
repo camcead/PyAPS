@@ -1456,6 +1456,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_field_target   = get_ifu_param(conf_json, conf, 'seg2d_field_target',   'current')
     seg2d_galaxy_table   = get_ifu_param(conf_json, conf, 'seg2d_galaxy_table',   'None')
     seg2d_star_chi2_margin = get_ifu_param(conf_json, conf, 'seg2d_star_chi2_margin', '9')
+    seg2d_star_patches = get_ifu_param(conf_json, conf, 'seg2d_star_patches', 'False')
     # ext_thresh/minarea: 'None' in the IFU_params JSON triggers automatic,
     # data-driven estimation (measured PSF size + purity-calibrated
     # threshold) instead of a fixed guess -- see
@@ -1519,12 +1520,16 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg3d_outside_seg2d = get_ifu_param(conf_json, conf, 'seg3d_outside_seg2d', 'False')
     seg3d_lsf_test = get_ifu_param(conf_json, conf, 'seg3d_lsf_test', 'False')
     seg3d_psf_template = get_ifu_param(conf_json, conf, 'seg3d_psf_template', 'False')
+    seg3d_exclude_cap = str(get_ifu_param(conf_json, conf, 'seg3d_exclude_cap', '0'))
     # off: ExGal and Gal take the ellipses of the patch table; on: the spaxels of each patch from a patch map
     patch_map = get_ifu_param(conf_json, conf, 'patch_map', 'False')
     # ellipse: patches are enlarged ellipses; segment: the detected areas, carried by the patch map
     seg2d_region = get_ifu_param(conf_json, conf, 'seg2d_region', 'ellipse')
     # on: every seg2d ellipse holds its detected pixels and a margin round them
     seg2d_margin = get_ifu_param(conf_json, conf, 'seg2d_margin', 'False')
+    # on: measurements beside the patch table, from the single exposures (doc/aps_ifu_prepare.md)
+    seg2d_fibre_noise = get_ifu_param(conf_json, conf, 'seg2d_fibre_noise', 'False')
+    seg2d_beam = get_ifu_param(conf_json, conf, 'seg2d_beam', 'False')
 
 
 
@@ -1573,6 +1578,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg2d_field_target '     + seg2d_field_target
         + ' --seg2d_galaxy_table '     + shlex.quote(str(seg2d_galaxy_table))
         + ' --seg2d_star_chi2_margin ' + str(seg2d_star_chi2_margin)
+        + ' --seg2d_star_patches '     + str(seg2d_star_patches)
         + ' --seg2d_ext_thresh '       + seg2d_ext_thresh
         + ' --seg2d_minarea '          + seg2d_minarea
         + ' --seg2d_deblend_nthresh '  + seg2d_deblend_nthresh
@@ -1607,9 +1613,12 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_outside_seg2d ' + seg3d_outside_seg2d
         + ' --seg3d_lsf_test ' + seg3d_lsf_test
         + ' --seg3d_psf_template ' + seg3d_psf_template
+        + ' --seg3d_exclude_cap ' + seg3d_exclude_cap
         + ' --patch_map '          + patch_map
         + ' --seg2d_region '       + seg2d_region
         + ' --seg2d_margin '       + seg2d_margin
+        + ' --seg2d_fibre_noise '  + str(seg2d_fibre_noise)
+        + ' --seg2d_beam '         + str(seg2d_beam)
         + ' --class_z_rad '            + class_z_rad
         + ' --class_patch '            + conf['class_patch']
         + ' --class_templates '        + f"{Path(conf['IFU_templates_CLASS_PCA'])}{os.sep}"

@@ -31,7 +31,6 @@ from scipy.spatial import cKDTree
 from PyAPS import aps_constants, aps_ifu_spaxel_contrib as contrib
 
 AGREE_ARCSEC = 0.26         # a tenth of a fibre: up to this the two pairs agree
-PLANE_STEP = 100            # wavelength planes of the cube read to find where it has data
 MIN_OVERLAP_GAIN = 0.01     # the pair of the cube must overlap its data this much better than the other
 PLATE_TOLERANCE_ARCSEC = 0.5    # a pair this close to the plate geometry at the bundle agrees with it
 STAR_SEARCH_ARCSEC = 8.0    # the image peak of a star is looked for this far from its catalogue place
@@ -60,11 +59,11 @@ def offset_of(singles):
 
 # ---------------------------------------------------------------- what the cube was built with
 def _cube_data(cube_path):
-    """(where the cube has data, celestial WCS) from a few wavelength planes of its inverse variance"""
-    with fits.open(cube_path, memmap=True, lazy_load_hdus=True) as hdul:
-        hdu = next(h for h in hdul[1:] if h.name.endswith("_IVAR") and h.header.get("NAXIS") == 3)
-        planes = np.asarray(hdu.data[::PLANE_STEP])
-        return np.any(np.isfinite(planes) & (planes > 0), axis=0), WCS(hdu.header).celestial
+    """(where the cube has data, celestial WCS): CPS's collapsed image of the cube, read as PyAPS reads it
+    (aps_utils.read_l1_collapse, with the position APS uses)"""
+    from PyAPS.aps_utils import read_l1_collapse          # aps_utils imports the modules that import this one
+    _image, ivar, header = read_l1_collapse(str(cube_path))
+    return np.isfinite(ivar) & (ivar > 0), WCS(header).celestial
 
 
 def _footprint(wcs, shape, ra, dec, radius_arcsec):

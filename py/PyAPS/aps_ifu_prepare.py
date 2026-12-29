@@ -42,7 +42,7 @@ from reproject import reproject_interp
 from scipy.interpolate import interp1d
 
 import PyAPS
-from PyAPS import aps_constants, aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_positions, aps_ifu_skyqc
+from PyAPS import aps_constants, aps_ifu_beam, aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_positions, aps_ifu_skyqc
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
@@ -618,7 +618,7 @@ class ifu_seg2d ():
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
-                 margin=False):
+                 margin=False, star_patches=False):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -766,7 +766,7 @@ class ifu_seg2d ():
                 aps_cube_corrections.reference_cube(infiles), WCS(header), (header['NAXIS2'], header['NAXIS1']),
                 self.outpath, self.headname,
                 use_gaia=self.gaia_mode == 'catalog', field_target=self.field_target,
-                galaxy_table=galaxy_table, chi2_margin=star_chi2_margin)
+                galaxy_table=galaxy_table, chi2_margin=star_chi2_margin, star_patches=star_patches)
 
         ## check if search_gaia starts is requested
         if search_gaia:
@@ -1371,8 +1371,8 @@ class ifu_seg2d ():
         labels = {int(i): int(k) for i, k in zip(extc_table['id'], extc_table['label'])}
         enlarged, added = 0, np.zeros(outline.shape, bool)
         for k, row in enumerate(patch_table):
-            if str(row['type']) != 'T':
-                continue
+            if str(row['type']) != 'T' or float(row['flag']) == aps_ifu_gaia.STAR_PATCH_FLAG:
+                continue        # a patch made for a cut star is its mask disc, taken as it is
             area = areas.get(tuple(aps_ifu_patchmap.aperture_of(row)))
             if area is not None:
                 region = area['region']
@@ -1944,7 +1944,7 @@ def patch_table_needs_modification(patch_table):
 #  STAGE 1 — preparation                                                      #
 # =========================================================================== #
 
-def _seg2d_exclusion(infiles, seg2d_out, patch_file):
+def _seg2d_exclusion(infiles, seg2d_out, patch_file, cap=0.0):
     """Where seg3d does not look: the map of the seg2d sources (aps_ifu_exclusion), on the grid of the cubes."""
     if seg2d_out is None:
         raise ValueError("seg3d_outside_seg2d needs seg2d in the same run: it takes the sources from its patch table")
@@ -1961,7 +1961,8 @@ def _seg2d_exclusion(infiles, seg2d_out, patch_file):
         pixscale = 3600.0 * np.sqrt(abs(np.linalg.det(WCS(header).pixel_scale_matrix)))
         noise = aps_ifu_segment.noise_images(infiles, image, header, None, pixscale, **seg2d_out.white_flags)
     return aps_ifu_exclusion.exclude_map(patch_file, header, shape, image=image, error=error,
-                                         psf_arcsec=seg2d_out.seg2d_summary.get("psf_arcsec"), noise_images=noise)
+                                         psf_arcsec=seg2d_out.seg2d_summary.get("psf_arcsec"), noise_images=noise,
+                                         cap=cap if cap > 0 else None)
 
 
 def ifu_worker_prepare(
@@ -2085,6 +2086,7 @@ def ifu_worker_prepare(
     seg3d_static_mask=False,
     seg3d_lsf_test=False,
     seg3d_psf_template=False,
+    seg3d_exclude_cap=0.0,
     seg3d_outside_seg2d=False,
     # off: the ExGal and Gal stages take the ellipses of the patch table; on: the spaxels of every patch are also
     # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
@@ -2093,6 +2095,9 @@ def ifu_worker_prepare(
     # targets; 'segment': detection and areas of aps_ifu_segment, carried by the patch map
     seg2d_region='ellipse',
     seg2d_margin=False,
+    seg2d_star_patches=False,
+    seg2d_fibre_noise=False,
+    seg2d_beam=False,
     class_patch=False,
     class_templates=None,
     class_templates_ARC=None,
@@ -2168,6 +2173,11 @@ def ifu_worker_prepare(
         else changes (see aps_ifu_deblend.py, doc/aps_ifu_seg2d_robust.md section 7).
     seg2d_radii_factor : float
         Ellipse radii scale factor (~3 sigma = 7).
+    seg2d_fibre_noise : bool
+        Record gains, bad fibres and fibre noise of the single exposures in the seg2d summary (aps_ifu_beam).
+    seg2d_beam : bool
+        Also write ``<headname>_beam_sources.fits``, point sources fitted over a local plane; the patch table
+        is not changed.
     class_patch : bool
         Run the Redrock classifier to assign redshifts and classes.
     class_templates : str or None
@@ -2315,11 +2325,20 @@ def ifu_worker_prepare(
             star_chi2_margin=seg2d_star_chi2_margin,
             region=seg2d_region,
             margin=seg2d_margin,
+            star_patches=seg2d_star_patches,
         )
         patch_file  = ifu_seg2d_out.get_targets_fname()
         area_regions = getattr(ifu_seg2d_out, "area_regions", ())      # a stand-in object may not have it
         field_rules = getattr(ifu_seg2d_out, "field_rules", None)
         class_patch = True   # always classify after segmentation
+
+        if seg2d_fibre_noise or seg2d_beam:       # beside the patch table, which it does not change
+            try:
+                aps_ifu_beam.run(infiles, outpath, headname, beam=seg2d_beam, sens_corr=sens_corr,
+                                 mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps, tellurics=tellurics,
+                                 vacuum=vacuum, arms_ratio=arms_ratio)
+            except Exception as exc:     # a measurement beside the products: they are made without it
+                print("WARNING: the fibre noise and point-source step failed: %s: %s" % (type(exc).__name__, exc))
 
     # ------------------------------------------------------------------
     # 3b. 3D matched-filter segmentation (optional, opt-in, additive --
@@ -2360,7 +2379,7 @@ def ifu_worker_prepare(
                 static_mask=seg3d_static_mask,
                 lsf_test=seg3d_lsf_test,
                 psf_template=seg3d_psf_template,
-                exclude=(_seg2d_exclusion(infiles, ifu_seg2d_out if seg2d else None, patch_file)
+                exclude=(_seg2d_exclusion(infiles, ifu_seg2d_out if seg2d else None, patch_file, seg3d_exclude_cap)
                          if seg3d_outside_seg2d else None),
                 verify=(aps_ifu_seg3d_verify.VerifyConfig(alpha=seg3d_verify_alpha, local_zones=seg3d_verify_local_zones,
                                                          pool=seg3d_verify_pool,
@@ -2747,11 +2766,21 @@ def ifu_runner(options=None):
                 help="drop seg3d detections whose peak one channel fits better than the calibration line spread function")),
             (("--seg3d_psf_template",), dict(type=str2bool, default=False,
                 help="seg3d spatial template: a point source at the header seeing seen through a fibre")),
+            (("--seg3d_exclude_cap",), dict(type=float, default=0.0,
+                help="seg3d_outside_seg2d: a compact patch excludes nothing beyond this many PSF widths; 0: no limit")),
             (("--seg3d_outside_seg2d",), dict(type=str2bool, default=False,
                 help="search only away from the seg2d sources (needs --seg2d True)")),
             (("--patch_map",), dict(type=str2bool, default=False)),
             (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment"))),
             (("--seg2d_margin",), dict(type=str2bool, default=False)),
+            (("--seg2d_star_patches",), dict(type=str2bool, default=False,
+                help="with seg2d_gaia_mode=catalog: cut a point-like star only from an extended patch that holds it, "
+                     "and give every star that is cut a patch of its own")),
+            (("--seg2d_fibre_noise",), dict(type=str2bool, default=False,
+                help="record the fibre noise, gains and bad fibres of the single exposures in the seg2d summary")),
+            (("--seg2d_beam",), dict(type=str2bool, default=False,
+                help="also write <head>_beam_sources.fits: point sources fitted over a local plane, with the noise "
+                     "of seg2d_fibre_noise; the patch table is not changed")),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
@@ -2877,10 +2906,14 @@ def ifu_runner(options=None):
         seg3d_static_mask=args.seg3d_static_mask,
         seg3d_lsf_test=args.seg3d_lsf_test,
         seg3d_psf_template=args.seg3d_psf_template,
+        seg3d_exclude_cap=args.seg3d_exclude_cap,
         seg3d_outside_seg2d=args.seg3d_outside_seg2d,
         patch_map=args.patch_map,
         seg2d_region=args.seg2d_region,
         seg2d_margin=args.seg2d_margin,
+        seg2d_star_patches=args.seg2d_star_patches,
+        seg2d_fibre_noise=args.seg2d_fibre_noise,
+        seg2d_beam=args.seg2d_beam,
         class_patch=args.class_patch,
         class_templates=args.class_templates,
         class_templates_ARC=args.class_templates_ARC,

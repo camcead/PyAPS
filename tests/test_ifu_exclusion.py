@@ -83,6 +83,15 @@ def test_the_lit_pixels_take_their_noise_from_the_exposure_differences_when_give
     assert wrong.mean() > 0.6 and right.mean() < 0.2 and right[60, 100] and not right[15, 20]
 
 
+def test_light_on_an_over_subtracted_sky_is_still_lit(tmp_path):
+    rng = np.random.default_rng(3)
+    yy, xx = np.indices(SHAPE)
+    image = rng.normal(-400.0, 0.1, SHAPE) + 50.0 * np.exp(-((xx - 100) ** 2 + (yy - 60) ** 2) / 72.0)
+    path = patch_table(tmp_path / "p.fits", [("C", 70, 60, 80.0)])
+    out = ex.exclude_map(path, header(), SHAPE, image=image, error=np.full(SHAPE, 0.1), psf_arcsec=2.6)
+    assert out[60, 100] and not out[100, 30] and out.mean() < 0.25
+
+
 def test_a_compact_patch_is_not_excluded_beyond_the_cap(tmp_path):
     yy, xx = np.indices(SHAPE)
     star = 100.0 * np.exp(-((xx - 70) ** 2 + (yy - 60) ** 2) / (2 * 2.2 ** 2))

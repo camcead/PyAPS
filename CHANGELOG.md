@@ -6,6 +6,9 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU seg3d: limit of what a compact patch excludes, off by default, 2026-12-29)
+- `seg3d_exclude_cap` passes `cap` to `exclude_map`; 0 (default) leaves it off.
+
 ### Added (IFU seg3d: a source template from seeing and fibre size, off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 - `seg3d_psf_template` (`--seg3d_psf_template`): the search's spatial template is a point source at each exposure's
   header seeing seen through a fibre, on the search bins.
@@ -25,6 +28,39 @@ All notable changes to PyAPS are documented here. The format follows
 
 ### Added (IFU seg3d searches only outside the seg2d sources, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 - `seg3d_outside_seg2d`: the map of `aps_ifu_exclusion` is what the line search and its controls leave alone.
+
+### Added (IFU: fibre noise, and point sources fitted to the fibres, both off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+
+- `seg2d_fibre_noise`: gains of the exposures, bad fibres and the fibre noise, recorded in the seg2d summary.
+- `seg2d_beam`: the same, and `<head>_beam_sources.fits`, point sources fitted over a local plane, with noise images and
+  a threshold at 0.5 false peaks per image. The patch table is not changed.
+
+### Changed (IFU: the sky along the slit is read through APSOB, 2026-12-29)
+
+- `aps_ifu_segment.slit_fit` reads the single exposures through `aps_utils.APSOB` as every other cube read does.
+  On five development fields the predicted residual moved by at most 0.0012 (values up to 0.09); on one exposure the
+  gate, whose gain sat at its error, changed from applied to not applied.
+
+### Fixed (IFU: an over-subtracted sky hid lit pixels from the exclusion map, 2026-12-29)
+
+- `aps_ifu_exclusion` takes a negative median of the white image off before testing which pixels are lit.
+
+### Changed (IFU: star positions from their light need agreement within 1.0", 2026-12-29; doc/aps_ifu_gaia.md)
+
+- The light of each star is found by its centroid; two or more offsets must agree within 1.0".
+
+### Added (IFU: a patch for every star that is cut, off by default, 2026-12-29; doc/aps_ifu_gaia.md)
+
+- `seg2d_star_patches` (`--seg2d_star_patches`, with `seg2d_gaia_mode = catalog`): a point-like star is cut only from
+  an extended patch that holds it and is not centred on it; every star that is cut and was not detected gets a patch
+  (`flag = 5`), which does not count for the x3 aperture factor. Star positions follow the cube's pair of fibre
+  positions when the two pairs differ, and, with fewer than three detected stars, the light of two or more stars
+  that agree on an offset.
+
+### Fixed (IFU: a star's mask row emptied the star's own patch, 2026-12-29)
+
+- ExGal applied every mask row to every row. The mask of a star (`flag = 4`) is no longer applied to the patch
+  centred on that star.
 
 ### Added (IFU: margin round the seg2d patches, and what is left to the line search, off by default, 2026-12-28)
 
