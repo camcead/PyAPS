@@ -45,6 +45,7 @@ NEVER_OBSERVED = 16
 ANALYSIS_COLOUR = "rgba(60,200,120,0.28)"
 STAR_MASK_FLAG = 4
 SEG3D_FLAG = 3
+SOFTENING = 5.0      # sky noise units at which the asinh stretch turns from linear to logarithmic
 CLOSING = 8          # pixels: gaps narrower than this belong to the footprint
 RIM = 3              # pixels: the ragged edge of the fibre hexagon is not drawn as never observed
 
@@ -175,14 +176,17 @@ def build_figure(products):
     image = products["image"]
     frame = _Frame(image, products["wcs"])
     fig = go.Figure()
+    # A gentle asinh stretch: the sky noise takes only a few percent of the grey scale, the faint outskirts and the
+    # structure of a bright centre stay visible. The sky noise is measured below the median, where no source lies.
     seen = image[frame.data]
     level = float(np.median(seen)) if seen.size else 0.0
-    noise = float(1.4826 * np.median(np.abs(seen - level))) if seen.size else 1.0
-    # asinh stretch: faint outskirts and the structure of a bright centre in one picture
-    shown = np.where(frame.data, np.arcsinh((image - level) / (3 * (noise or 1.0))), np.nan)
-    top = float(np.nanpercentile(shown, 99.7)) if seen.size else 1.0
-    fig.add_trace(frame.layer(shown, colorscale="gray", showscale=False, zmin=float(np.arcsinh(-2 / 3.0)),
-                              zmax=max(top, 1.0), hoverinfo="skip"))
+    below = level - seen[seen < level]
+    noise = float(1.4826 * np.median(below)) if below.size else 1.0
+    shown = np.where(frame.data, np.arcsinh((image - level) / (SOFTENING * (noise or 1.0))), np.nan)
+    top = float(np.nanpercentile(shown, 99.5)) if seen.size else 1.0
+    fig.add_trace(frame.layer(shown, colorscale="gray", showscale=False,
+                              zmin=float(np.arcsinh(-2.0 / SOFTENING)), zmax=max(top, float(np.arcsinh(4.0))),
+                              hoverinfo="skip"))
 
     # the analysis area of the patch the whole field is taken for
     regions = products["regions"]
