@@ -1288,5 +1288,6 @@ agreeing Redrock candidate becomes rank 0 and is marked (bit 13). After a swap D
 
 
 `--rr_astrom_hint warn|choose` (MOS only) does the same with a STAR hint for targets whose FIBTABLE astrometry says
-they move (total proper motion above 5 mas/yr or parallax above 0.5 mas). It runs before the TARGCLASS hint, which
+they move (total proper motion above 1.29 mas/yr or parallax above 0.32 mas: only 1 in 1000 fibres known to be galaxies or
+QSOs exceed either, on 5643 development fibres). It runs before the TARGCLASS hint, which
 then leaves those targets alone. It uses no redshift from any survey. Do not use it for IFU patches.

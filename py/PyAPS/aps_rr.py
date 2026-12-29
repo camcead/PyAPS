@@ -283,8 +283,10 @@ _RR_CLASS_HINT = _os.environ.get('APS_RR_CLASS_HINT', 'off').lower()
 # moves is hinted STAR, ahead of TARGCLASS. Set by rrweave_worker(rr_astrom_hint=), --rr_astrom_hint or
 # APS_RR_ASTROM_HINT.
 _RR_ASTROM_HINT = _os.environ.get('APS_RR_ASTROM_HINT', 'off').lower()
-_ASTROM_PM_CUT = 5.0     # mas/yr, total proper motion
-_ASTROM_PLX_CUT = 0.5    # mas
+# Cuts: the 99.9 % points of the FIBTABLE values of 5643 MOS fibres known from public redshifts to be galaxies or
+# QSOs (development set, 49 OBs; 99.8 % of the galaxies and 96 % of the QSOs have exactly zero).
+_ASTROM_PM_CUT = 1.29    # mas/yr, total proper motion
+_ASTROM_PLX_CUT = 0.32   # mas
 
 # Arm balancing: APSOB rescales each arm's inverse variance to equal total weight (computed over the whole file).
 # On by default, as before. Off: the pipeline's own errors. Set by rrweave_worker(rr_arm_balance=),
