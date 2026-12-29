@@ -6,6 +6,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Added (IFU: emission-line image for seg2d)
+
+- IFU: new `aps_ifu_lines.line_image`: an emission-line image of a cube with no line list and no redshift (second detection image for seg2d; spectra and fluxes unchanged). Sky lines are masked from the subtracted sky; nothing is returned when the sign-flipped control finds as much.
+
 ### Added (IFU: `seg2d_region = coldhot`, experimental and off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 
 - A cold pass for large objects (no deblending, split only at a dip) and a hot pass for compact ones, which are
