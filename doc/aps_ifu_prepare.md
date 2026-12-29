@@ -1736,5 +1736,5 @@ tuned and nothing is measured with them.
 | Setting | Default | What it does |
 |---|---|---|
 | `--seg2d_star_radius` | `light` | A star is masked only where its own point-like light shows on the white image, out to where it falls below the scatter round it. `catalog`: radius from magnitude and seeing. |
-| `--seg2d_lines` | `True` | The summed emission lines (no line list, no redshift) are searched at 0.5 false detections per field. A region that overlaps no detection of the white image is added as a patch. |
+| `--seg2d_lines` | `True` | The summed emission lines (no line list, no redshift) are searched at 0.5 false detections per field. A line region that lies in or touches the ellipse of a patch is a knot of it: that ellipse grows to enclose it, and the knot is a child patch (`--seg2d_line_children False`: no child row). One linked to nothing is its own patch. Linking is by position only. |
 | `--seg2d_touching` | `dip` | `dip`: two touching detections are joined unless the smoothed light dips between them by more than 0.2 of the fainter peak and 3 times the noise. A fainter one that stays apart gets the smallest ellipse round its own pixels above the dip, plus a margin. |

@@ -630,13 +630,15 @@ class ifu_seg2d ():
     star_discs = ()     # (x, y, radius, bit of aps_ifu_starmask) of every star on the field
     keep_star_pixels = whole_field = False
     touching, touch_own, star_radius, lines = 'off', {}, 'catalog', False
+    exposure_scale, line_children, line_regions = False, True, ()
     whole_field_share, whole_field_sources, holes, map_extra = 0.5, True, 0.0, None
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse', exposure_scale=False,
                  margin=False, star_patches=False, children=False, holes=0.0, star_mask=False,
                  keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True,
-                 touching='off', star_radius='catalog', lines=False):
+                 touching='off', star_radius='catalog', lines=False,
+                 line_children=True):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -792,7 +794,7 @@ class ifu_seg2d ():
         self.touching = str(touching or 'off').strip().lower()
         if self.touching not in ('off', 'dip'):
             raise ValueError("seg2d_touching must be 'off' or 'dip'")
-        self.lines = bool(lines)
+        self.lines, self.line_children, self.line_regions = bool(lines), bool(line_children), []
         self.touch_own = {}
         self.star_radius = str(star_radius or 'catalog').strip().lower()
         if self.star_radius not in ('catalog', 'light'):
@@ -1539,8 +1541,9 @@ class ifu_seg2d ():
         return x, y, seen, radii, masked
 
     def _add_line_sources(self, objects, segmap, wcs):
-        """seg2d_lines: what the summed emission lines show (aps_ifu_lines) and the white image does not. A line
-        region that overlaps no detection is one more patch, sized by its own pixels; one that does adds nothing."""
+        """seg2d_lines: what the summed emission lines show (aps_ifu_lines). Each line region becomes an object,
+        sized by its own pixels; _link_lines then says whether it is a knot of a galaxy or a patch of its own. A
+        region that is a whole detection over again adds nothing."""
         observed = self.observed
         stars = np.zeros(observed.shape, bool)
         yy, xx = np.indices(observed.shape)
@@ -1564,20 +1567,91 @@ class ifu_seg2d ():
         added = []
         for label in range(1, int(regions.max()) + 1):
             region = regions == label
-            if not region.any() or segmap[region].any() or stars[region].any():
+            if not region.any() or stars[region].any():
                 continue
+            under = np.bincount(segmap[region], minlength=len(objects) + 1)
+            if any(under[k] and under[k] >= 0.5 * (segmap == k).sum() and under[k] >= 0.5 * region.sum()
+                   for k in range(1, len(under))):
+                continue                                   # the same source as a detection of the white image
             row = np.zeros(1, dtype=objects.dtype)
             for name, value in aps_ifu_touch.measure(np.where(region, snr, 0.0), region).items():
                 if name in row.dtype.names:
                     row[name] = value
             objects = np.concatenate([objects, row])
-            segmap[region] = len(objects)
+            segmap[region & (segmap == 0)] = len(objects)
             self.touch_own[len(objects) - 1] = region          # its row is the ellipse round these pixels
+            self.line_regions.append(region)
             added.append(label)
         self.line_summary['n_added'] = len(added)
-        print("seg2d lines: %d features, %d patch(es) added where the white image shows no source"
+        print("seg2d lines: %d features, %d line region(s) beside the detections of the white image"
               % (len(found['lines']), len(added)))
         return objects, segmap
+
+    def _link_lines(self, patch_table):
+        """One patch holds a whole galaxy with its knots: a line region that lies in or touches the ellipse of
+        another patch is its child (PARENT of the patch map) and that ellipse grows to enclose it; one linked to
+        nothing stays a patch of its own. Linking is by position only. ``line_children`` off: the knot gets no row."""
+        wcs, outline = self.extc_wcs, aps_ifu_segment.field_outline(self.observed)
+        pixscale = aps_ifu_gaia.pixel_scale(wcs)
+        reach = 0.5 * aps_ifu_starmask.beam_arcsec(aps_cube_corrections.reference_cube(self.infiles)) / pixscale
+        yy, xx = np.indices(outline.shape)
+        step = int(np.ceil(reach))
+        disc = np.hypot(*np.mgrid[-step:step + 1, -step:step + 1]) <= reach
+
+        def area_of(k):
+            aperture = aps_ifu_patchmap.aperture_of(patch_table[k])
+            return next((a for a in self.area_regions if a['aperture'] == aperture and not a.get('analysis')), None)
+
+        def pixels(k):
+            row = patch_table[k]
+            return aps_ifu_gaia.ellipse_pixels(wcs, outline.shape, float(row['RA_icrs']), float(row['DEC_icrs']),
+                                               float(row['A_world']) * 3600.0, float(row['B_world']) * 3600.0,
+                                               float(row['angle'])) & outline
+
+        targets = [k for k in range(len(patch_table)) if str(patch_table['type'][k]).strip() == 'T']
+        knots = {}
+        for k in targets:
+            area = area_of(k)
+            if area is not None and any(area.get('region') is r for r in self.line_regions):
+                knots[k] = area
+        parents = {k: pixels(k) for k in targets if k not in knots}
+        links, grown = {}, {}
+        for k, area in knots.items():
+            region = area['region']
+            near = ndimage.binary_dilation(region, structure=disc)
+            found = [(int((parents[j] & region).sum()), int((parents[j] & near).sum()), int(parents[j].sum()), j)
+                     for j in parents if (parents[j] & near).any() and parents[j].sum() > region.sum()]
+            if not found:
+                continue
+            j = max(found)[3]
+            links[k] = j
+            if (region & ~parents[j]).any():
+                grown.setdefault(j, parents[j].copy())
+                grown[j] |= region
+        for j, region in grown.items():
+            old = area_of(j)
+            x, y, a, b, angle = aps_ifu_segment.enclosing_ellipse(region, pixscale)
+            place = wcs.pixel_to_world(x, y).transform_to('icrs')
+            for name, value in (('RA_icrs', place.ra), ('DEC_icrs', place.dec)):
+                patch_table[name][j] = value if isinstance(patch_table[name], u.Quantity) else value.deg
+            patch_table['A_world'][j], patch_table['B_world'][j] = a / 3600.0, b / 3600.0
+            patch_table['angle'][j] = angle
+            entry = dict(aperture=aps_ifu_patchmap.aperture_of(patch_table[j]), spaxels=np.flatnonzero(region),
+                         rule='linked', truncated=False, parent_id=0, blend=False, region=region)
+            if old is None:
+                self.area_regions.append(entry)
+            else:
+                old.update(entry)
+        for k, j in links.items():
+            knots[k]['parent_id'] = int(patch_table['id'][j])
+        if (links or knots) and self.map_extra is None:
+            self.map_extra = dict(header={}, leftout=None)
+        if not self.line_children:
+            for k in sorted(links, reverse=True):
+                self.area_regions.remove(knots[k])
+                patch_table.remove_row(k)
+        print("seg2d lines: %d knot(s) of a patch%s, %d patch(es) of their own" % (
+            len(links), "" if self.line_children else " (no rows: seg2d_line_children off)", len(knots) - len(links)))
 
     def _detect(self, data, rms, mask, threshold, minarea, nthresh):
         """(objects, segmentation map) of the sources of the white image: the one place the detection is made. Stars,
@@ -1942,6 +2016,8 @@ class ifu_seg2d ():
 
         if self.touch_own and extc_table is not None:
             self._touch_ellipses(patch_table, extc_table)
+        if self.line_regions:
+            self._link_lines(patch_table)
         self._whole_field(patch_table, self.extc_wcs, getattr(self, 'observed', None))
 
         ### Step 5 (method 1): Create empty columns for redshift/classification info
@@ -2395,6 +2471,7 @@ def ifu_worker_prepare(
     seg2d_touching="dip",
     seg2d_star_radius="light",
     seg2d_lines=True,
+    seg2d_line_children=True,
     seg2d_field_target="current",
     seg2d_galaxy_table=None,
     seg2d_star_chi2_margin=9.0,
@@ -2741,6 +2818,7 @@ def ifu_worker_prepare(
             touching=seg2d_touching,
             star_radius=seg2d_star_radius,
             lines=seg2d_lines,
+            line_children=seg2d_line_children,
             field_target=seg2d_field_target,
             galaxy_table=seg2d_galaxy_table,
             star_chi2_margin=seg2d_star_chi2_margin,
@@ -3141,6 +3219,8 @@ def ifu_runner(options=None):
                 help="'light': mask a star only where its point-like light shows, as far as it shows")),
             (("--seg2d_lines",), dict(type=str2bool, default=True,
                 help="add a patch where the emission lines show a source the white image does not")),
+            (("--seg2d_line_children",), dict(type=str2bool, default=True,
+                help="a line knot of a galaxy also gets its own patch row, child of that patch")),
             (("--seg2d_keep_star_pixels",), dict(type=str2bool, default=False,
                 help="keep the pixels of the masked stars in ExGal and Gal (never in sizing or classification)")),
             (("--seg2d_whole_field",), dict(type=str2bool, default=True,
@@ -3296,6 +3376,7 @@ def ifu_runner(options=None):
         seg2d_touching=args.seg2d_touching,
         seg2d_star_radius=args.seg2d_star_radius,
         seg2d_lines=args.seg2d_lines,
+        seg2d_line_children=args.seg2d_line_children,
         seg2d_field_target=args.seg2d_field_target,
         seg2d_galaxy_table=args.seg2d_galaxy_table,
         seg2d_star_chi2_margin=args.seg2d_star_chi2_margin,
