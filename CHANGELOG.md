@@ -4,6 +4,9 @@ All notable changes to PyAPS are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR`, patch releases as `MAJOR.MINOR.PATCH`).
 
+## Unreleased (rr step 1)
+- Redrock: options rr_swap_rule (off/flag/keep) and rr_gap_cut; mark is ZWARN bit 12; DELTACHI2 recomputed after a swap. Off by default.
+
 ## Unreleased
 
 ### Changed (IFU: LIFU fields with holes, 2026-12-29)

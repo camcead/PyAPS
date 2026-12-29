@@ -261,6 +261,41 @@ _original_calc_zchi2_batch = _rr_zscan.calc_zchi2_batch
 import os as _os
 _RR_SOLVER = _os.environ.get('APS_RR_SOLVER', 'perarm').lower()
 
+# Archetype fallback rule and weak-answer mark. Both are off by default and add
+# only ZWARN bit 12 (in the doubtful mask, bits 0-15 and 20). Set by
+# rrweave_worker(rr_swap_rule=, rr_gap_cut=), --rr_swap_rule / --rr_gap_cut, or
+# APS_RR_SWAP_RULE / APS_RR_GAP_CUT.
+#   swap rule 'flag': swapped answers are marked (no redshift change);
+#             'keep': the archetype answer is also kept when its chi2 is lower.
+#   gap cut > 0: mark rank 0 when DELTACHI2 / max(1, reduced chi2) is below it.
+_SWAP_RULES = ('off', 'flag', 'keep')
+_RR_SWAP_RULE = _os.environ.get('APS_RR_SWAP_RULE', 'off').lower()
+_RR_GAP_CUT = float(_os.environ.get('APS_RR_GAP_CUT', '0') or 0)
+_ZWARN_APS_WEAK = 4096   # bit 12; Redrock uses bits 0-11 only
+
+
+def _rank0_deltachi2(chi2, z, zwarn, classes):
+    """DELTACHI2 of entry 0 by Redrock's rule (zfind.calc_deltachi2), for a
+    list that is no longer in chi2 order. Negative if a kept rank 0 has a
+    higher chi2 than a different good answer."""
+    from redrock.zfind import badfit_mask
+    chi2, z, zwarn = np.asarray(chi2, float), np.asarray(z, float), np.asarray(zwarn)
+    limit = np.array([100.0 if str(c).strip() == 'STAR' else 1000.0 for c in classes])
+    dv = 299792.458 * np.abs(z - z[0]) / (1.0 + z[0])
+    other = (dv > np.minimum(limit[0], limit)) & ((zwarn & badfit_mask) == 0)
+    other[0] = False
+    return float(np.min(chi2[other] - chi2[0])) if np.any(other) else 0.0
+
+
+def _mark_small_gap(zfitall, cut):
+    """Set bit 12 on each rank 0 whose DELTACHI2 / max(1, reduced chi2) < cut."""
+    rank0 = np.where(np.asarray(zfitall['ZNUM']) == 0)[0]
+    dof = np.maximum(np.asarray(zfitall['NPIXELS'])[rank0].astype(float)
+                     - np.asarray(zfitall['NCOEFF'])[rank0], 1.0)
+    rchi2 = np.asarray(zfitall['CHI2'], float)[rank0] / dof
+    gap = np.asarray(zfitall['DELTACHI2'], float)[rank0] / np.maximum(rchi2, 1.0)
+    zfitall['ZWARN'][rank0[~(gap >= cut)]] |= _ZWARN_APS_WEAK
+
 # Optional diagnostics sink for tests / audits (single process only).
 # When set to a list, each multi-arm call appends a dict with the reported
 # chi2 array, the chi2 re-evaluated from the RETURNED (mean) coefficients, and
@@ -1631,6 +1666,13 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
         # ----------------------------------------------------------------
         # Apply fallback
         # ----------------------------------------------------------------
+        if (_RR_SWAP_RULE == 'keep' and fallback_idx is not None and fallback_idx > 0
+                and arch_chi2 < float(targ_rows['CHI2'][fallback_idx])):
+            zfitall['ZWARN'][mask_znum0] |= _ZWARN_APS_WEAK
+            print(f"  APS_ID={aps_id_int}: archetype answer kept and marked, chi2 {arch_chi2:.0f} "
+                  f"below the replacement's {float(targ_rows['CHI2'][fallback_idx]):.0f}")
+            continue
+
         if fallback_idx is not None and fallback_idx > 0:
 
             fallback_row   = targ_rows[fallback_idx]
@@ -1682,6 +1724,14 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
                 zfitall['ZWARN'][mask_znum0] = (
                     (zfitall['ZWARN'][mask_znum0] & 0xFFFF) |
                     aps_bits_to_restore)
+
+                if _RR_SWAP_RULE != 'off':
+                    zfitall['ZWARN'][mask_znum0] |= _ZWARN_APS_WEAK
+                    rows = np.where(zfitall['APS_ID'] == aps_id)[0]
+                    rows = rows[np.argsort(np.asarray(zfitall['ZNUM'])[rows])]
+                    zfitall['DELTACHI2'][mask_znum0] = _rank0_deltachi2(
+                        zfitall['CHI2'][rows], zfitall['Z'][rows],
+                        zfitall['ZWARN'][rows], zfitall['CLASS'][rows])
 
                 n_fallback += 1
                 fallback_log.append(
@@ -1765,6 +1815,9 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
         print(f"    Details:")
         for entry in fallback_log:
             print(entry)
+
+    if _RR_GAP_CUT > 0:
+        _mark_small_gap(zfitall, _RR_GAP_CUT)
 
     return zfitall, n_fallback
 
@@ -2541,14 +2594,21 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     comm_rank=0, comm_size=1, nminima=3, archetypes=None, cache_Rcsr= False, priors=None, chi2_scan=None, figdir=None,
     debug=False, return_outputs=False, collapse = False, collapse_fname=None, match_table=None, gpu=False, max_gpuprocs = None, catdir=None, caldir=None, configdir=None, prior_sigma=0.01, n_nearest=3,skysub_mask_residuals=True,
     spaxel_weighted_lsf=False, extinction_corr=False, extinction_ebv_scale=1.0, extinction_mapdir=None,
-    star_z_prior_sigma=None, rr_solver=None, raise_errors=False):
+    star_z_prior_sigma=None, rr_solver=None, raise_errors=False,
+    rr_swap_rule=None, rr_gap_cut=None):
 
     """
     Function description:
 
     """
 
-    global _RR_SOLVER
+    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT
+    if rr_swap_rule is not None:
+        _RR_SWAP_RULE = str(rr_swap_rule).lower()
+    if _RR_SWAP_RULE not in _SWAP_RULES:
+        raise ValueError("rr_swap_rule must be one of %s, not %r" % (_SWAP_RULES, _RR_SWAP_RULE))
+    if rr_gap_cut is not None:
+        _RR_GAP_CUT = float(rr_gap_cut)
     if rr_solver is not None:
         _RR_SOLVER = str(rr_solver).lower()
     print("  [APS] multi-arm Redrock chi2 solver: %s" % _RR_SOLVER)
@@ -3338,6 +3398,13 @@ def rrweave(options=None, comm=None):
                                           "independent coefficients, chi2 summed (default); "
                                           "'joint' = upstream Redrock shared-coefficient solve. "
                                           "Default: $APS_RR_SOLVER or 'perarm'.")),
+            (("--rr_swap_rule",), dict(type=str, default=None, required=False, choices=list(_SWAP_RULES),
+                                     help="archetype fallback: 'flag' marks swapped answers (ZWARN bit 12); "
+                                          "'keep' also keeps the archetype answer with the lower chi2. "
+                                          "Default: $APS_RR_SWAP_RULE or off.")),
+            (("--rr_gap_cut",), dict(type=float, default=None, required=False,
+                                     help="mark (ZWARN bit 12) answers with DELTACHI2 / max(1, reduced chi2) "
+                                          "below this. Default: $APS_RR_GAP_CUT or 0 (off).")),
         ],
     )
 
@@ -3476,7 +3543,7 @@ def rrweave(options=None, comm=None):
         priors=args.priors, chi2_scan=args.chi2_scan, figdir=figdir, debug=args.debug, return_outputs=False, collapse=False,
         collapse_fname=None, match_table=None,gpu=args.gpu, max_gpuprocs = args.max_gpuprocs, catdir=args.catdir, caldir=args.caldir, configdir=args.configdir, skysub_mask_residuals=args.skysub_mask_residuals,
         extinction_corr=args.extinction_corr, extinction_ebv_scale=args.extinction_ebv_scale, extinction_mapdir=args.extinction_mapdir,
-        star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver)
+        star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_swap_rule=args.rr_swap_rule, rr_gap_cut=args.rr_gap_cut)
 
     ## Please note, if you set return_outputs=True, then the rrweave_worker function will return
     ## scandata, zbest, zspec, zfitall
