@@ -251,3 +251,16 @@ def test_a_refined_position_stays_inside_the_image():
     snr = np.zeros((6, 8))
     snr[5, 7], snr[5, 6], snr[4, 7] = 9.0, 1.0, 1.0          # a peak in the last pixel, rising outwards
     assert beam._refine(snr, 7, 5) == (7.0, 5.0)
+
+
+@pytest.mark.parametrize("holes, used", [(0.05, "parents"), (0.5, "ellipse")])
+def test_a_field_with_holes_keeps_the_ellipses(tmp_path, monkeypatch, holes, used):
+    from PyAPS import aps_ifu_collapse, aps_ifu_prepare
+    white = str(tmp_path / "white.fits")
+    fits.writeto(white, np.ones((40, 40), dtype=np.float32))
+    monkeypatch.setattr(aps_ifu_collapse, "build_white", lambda *a, **k: white)
+    monkeypatch.setattr(aps_ifu_prepare.ifu_seg2d, "wcs_info", lambda self, frame: (None, None))
+    monkeypatch.setattr(aps_ifu_prepare.ifu_seg2d, "create_aps_targets", lambda self: None)
+    stage = aps_ifu_prepare.ifu_seg2d(["cube.fit"], "s", str(tmp_path), white_src="APS", search_gaia=False,
+                                      extract=False, region="parents", holes=holes)
+    assert stage.region == used

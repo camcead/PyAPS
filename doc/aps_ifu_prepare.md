@@ -200,9 +200,9 @@ standalone, all equivalent parameters are passed as command-line arguments.
 
 ## 6. Step 1 — Target Preparation and Segmentation
 
-**Complete dither first (LIFU).** seg2d and seg3d run only when every stack cube has 3 or more exposures at 3 or more
-positions, includes every single exposure of that observation found beside it, and has no gaps between the fibres
-(`aps_ifu_collapse.dither_fault`). Otherwise the field is one patch over the whole cube, without seg3d.
+**Holes first (LIFU).** When up to 10% of the field was never observed, seg2d and seg3d run; a seg3d candidate next to
+a gap inside the field is dropped. Above 10%, seg3d is off and seg2d uses the interpolated APS white image, splitting
+nothing (`aps_ifu_collapse.hole_fraction`, `interpolate_white`, `near_hole`).
 
 `aps_ifu_prepare.py` is the entry point for the full pipeline. It performs
 source detection, aperture fitting, star masking, and Redrock classification
@@ -1533,7 +1533,8 @@ of made-up sources are found.
 ### Parents and children (`seg2d_region = parents`, `seg2d_children`, off by default)
 
 Detection, areas and ellipses from the fibres of the single exposures (aps_ifu_beam). It needs `seg2d_white_src: APS` and
-`seg2d_mode: sep`, and switches the patch map on.
+`seg2d_mode: sep`, and switches the patch map on. On a field with holes (more than 10% never
+observed) neither `parents` nor `segment` is used: ellipses on the interpolated image, with a warning.
 
 A **parent** is a connected region joined from: where a point source over a local plane is above its threshold, a disc of
 one beam on each, and where the light without a plane is above its threshold if that light is mostly smooth (half or more

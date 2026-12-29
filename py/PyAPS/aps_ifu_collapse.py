@@ -24,9 +24,10 @@ from typing import NamedTuple
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
+from astropy.wcs.utils import proj_plane_pixel_scales
 from scipy import ndimage
 
-from PyAPS import aps_cube_corrections, aps_ifu_spaxel_contrib
+from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_spaxel_contrib
 
 WEIGHTINGS = ("common", "voxel", "uniform")
 DEFAULT_MIN_COVERAGE = 0.5
@@ -34,7 +35,8 @@ _CPS_COLLAPSE_EXT = 6   # collapsed image of the CPS cube
 _SAMPLE_SPAXELS = 2000  # spaxels used for the median variance of each channel
 _CHUNK = 2048
 FULL_COVERAGE_FILL = 0.9   # footprint / filled footprint; below it the cube is a fibre lattice
-MIN_DITHER_EXPOSURES = 3   # the smallest LIFU dither pattern that fills the gaps between fibres
+MAX_HOLE_FRACTION = 0.1   # more of the field unobserved than this: no seg3d, seg2d on the interpolated image
+EDGE_ARCSEC = 3.0         # gaps this close to the outline are its ragged edge, not holes inside the field
 SIZE_BAND = (5500.0, 7000.0)  # A; image for isophotal sizes (mean flux per Angstrom)
 
 
@@ -214,67 +216,95 @@ def _flux_scale(targs, infiles, k: int) -> float:
     return 1.0
 
 
+def _observed_and_outline(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(spaxels with data, filled outline of the footprint). A gap between fibres is inside the outline, without data."""
+    data = np.isfinite(image) & (image != 0)
+    if not data.any():
+        return data, data
+    closed = ndimage.binary_closing(np.pad(data, 6), iterations=3)
+    solid = ndimage.binary_fill_holes(closed)[6:-6, 6:-6]
+    return data, solid | data
+
+
 def footprint_fill(image: np.ndarray) -> float:
     """Fraction of the filled outline of the footprint that has data. About 1 for dithered cubes,
     about 0.55 for undithered ones, where the gaps between fibres stay empty."""
-    data = np.isfinite(image) & (image != 0)
-    if not data.any():
-        return 0.0
-    closed = ndimage.binary_closing(np.pad(data, 6), iterations=3)
-    solid = ndimage.binary_fill_holes(closed)[6:-6, 6:-6]
-    return float(data.sum() / max((solid | data).sum(), 1))
+    data, outline = _observed_and_outline(image)
+    return float(data.sum() / max(outline.sum(), 1))
 
 
-def _dither_offset(header) -> tuple[float, float]:
-    return round(float(header.get("RAOFF") or 0.0), 1), round(float(header.get("DECOFF") or 0.0), 1)
+def _is_lifu(f) -> bool:
+    try:
+        return aps_cube_corrections.ifu_mode(fits.getheader(f, 0)) == "LIFU"
+    except OSError:
+        return False
 
 
-def _cube_dither_fault(path: Path) -> str:
-    """Why this LIFU cube is not a complete dithered observation, "" when it is."""
-    head = fits.getheader(path, 0)
-    used = [Path(str(head[k]).strip()).name for k in head if k.startswith("PROV") and k != "PROV0000"]
-    ncomb = int(head.get("NCOMB") or len(used))
-    if ncomb < MIN_DITHER_EXPOSURES:
-        return f"{path.name} is made of {ncomb} exposure(s)"
-
-    # The single exposures, when they are beside the cube: distinct positions, and none left out of the stack.
-    positions, observations, found = set(), set(), 0
-    for name in used:
-        single = path.parent / name
-        if single.exists():
-            h = fits.getheader(single, 0)
-            found += 1
-            positions.add(_dither_offset(h))
-            observations.add((h.get("OBID"), h.get("OBSTART"), h.get("CAMERA")))
-    if used and found == len(used):
-        if len(positions) < MIN_DITHER_EXPOSURES:
-            return f"{path.name} has {len(positions)} dither position(s) only"
-    if observations:
-        for other in sorted(path.parent.glob("single_*.fit")):
-            if other.name not in used:
-                h = fits.getheader(other, 0)
-                if (h.get("OBID"), h.get("OBSTART"), h.get("CAMERA")) in observations:
-                    return f"{path.name} does not include {other.name} of the same observation"
-
-    fill = footprint_fill(np.asarray(fits.getdata(path, _CPS_COLLAPSE_EXT), dtype=float))
-    if fill < FULL_COVERAGE_FILL:
-        return f"{path.name} fills {100 * fill:.0f}% of its outline: gaps between the fibres"
-    return ""
-
-
-def dither_fault(infiles) -> str:
-    """"" when every LIFU cube of `infiles` is a complete dithered observation, so that segmentation can be used.
-    Otherwise the reason. A cube that cannot be checked counts as not complete. Other modes give ""."""
+def hole_fraction(infiles) -> float:
+    """Largest share of the field never observed, over the LIFU cubes of `infiles` (0 for other modes). A file that
+    cannot be opened is left to the step that reads it, which reports it. A LIFU cube whose collapsed image cannot be
+    measured counts as all holes."""
+    worst = 0.0
     for f in infiles:
+        if not _is_lifu(f):
+            continue
         try:
-            if aps_cube_corrections.ifu_mode(fits.getheader(f, 0)) != "LIFU":
-                continue
-            fault = _cube_dither_fault(Path(f))
+            image = np.asarray(fits.getdata(f, _CPS_COLLAPSE_EXT), dtype=float)
+            worst = max(worst, 1.0 - footprint_fill(image))
         except Exception as err:
-            fault = f"{Path(f).name} could not be checked ({type(err).__name__}: {err})"
-        if fault:
-            return fault
-    return ""
+            print(f"WARNING: cannot measure the holes of {Path(f).name}: {type(err).__name__}: {err}")
+            return 1.0
+    return worst
+
+
+def interpolate_gaps(image: np.ndarray, sigma_px: float) -> np.ndarray:
+    """Smooth image without gaps: every spaxel inside the outline is the Gaussian-weighted mean of the observed
+    spaxels round it. NaN outside the outline."""
+    data, outline = _observed_and_outline(image)
+    weight = ndimage.gaussian_filter(data.astype(float), sigma_px, mode="constant")
+    total = ndimage.gaussian_filter(np.where(data, image, 0.0).astype(float), sigma_px, mode="constant")
+    good = outline & (weight > 1e-3)
+    return np.where(good, total / np.where(good, weight, 1.0), np.nan)
+
+
+def interpolate_white(whitefile, maps_file) -> None:
+    """Replace the white image of a cube with holes (and its error and size-band images) by the interpolated ones.
+    The error is the weighted mean of the errors: neighbouring values are correlated, so it is not reduced."""
+    header = fits.getheader(whitefile)
+    pix = float(np.mean(proj_plane_pixel_scales(WCS(header)))) * 3600.0
+    sigma = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC["LIFU"] / 2.355 / pix
+    with fits.open(whitefile, mode="update") as hdul:
+        hdul[0].data = interpolate_gaps(np.asarray(hdul[0].data, float), sigma).astype(np.float32)
+        hdul[0].header["APSINTRP"] = (True, "gaps interpolated: smooth image, not for flux")
+    with fits.open(maps_file, mode="update") as hdul:
+        for name in ("ERROR", "SIZEBAND"):
+            if name in hdul:
+                hdul[name].data = interpolate_gaps(np.asarray(hdul[name].data, float), sigma).astype(np.float32)
+
+
+def near_hole(infiles, ra, dec) -> np.ndarray:
+    """True for the positions within one beam (fibre and seeing) of a spot inside the field that was never observed."""
+    ra, dec = np.atleast_1d(np.asarray(ra, float)), np.atleast_1d(np.asarray(dec, float))
+    out = np.zeros(ra.shape, bool)
+    for f in infiles:
+        if not _is_lifu(f):
+            continue
+        head = fits.getheader(f, 0)
+        wcs = WCS(aps_cube_corrections.file_header(f, _CPS_COLLAPSE_EXT)).celestial
+        pix = float(np.mean(proj_plane_pixel_scales(wcs))) * 3600.0
+        data, outline = _observed_and_outline(np.asarray(fits.getdata(f, _CPS_COLLAPSE_EXT), float))
+        inner = ndimage.binary_erosion(outline, iterations=max(int(round(EDGE_ARCSEC / pix)), 1))
+        holes = inner & ~data
+        if not holes.any():
+            continue
+        distance = ndimage.distance_transform_edt(~holes) * pix
+        seeing = [float(head[k]) for k in ("AGXSEE", "AGYSEE") if 0 < float(head.get(k) or 0) < 10]
+        beam = np.hypot(aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC["LIFU"], np.mean(seeing) if seeing else 1.0)
+        x, y = wcs.all_world2pix(ra, dec, 0)
+        ix, iy = np.round(x).astype(int), np.round(y).astype(int)
+        inside = (ix >= 0) & (iy >= 0) & (ix < distance.shape[1]) & (iy < distance.shape[0])
+        out[inside] |= distance[iy[inside], ix[inside]] <= beam
+    return out
 
 
 def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:
@@ -310,7 +340,8 @@ def write_white(white: WhiteImage, aps_ids, shape, header: fits.Header, outfile,
 
 
 def build_white(infiles, headname, outpath, *, weighting: str = "common",
-                min_coverage: float = DEFAULT_MIN_COVERAGE, **apsob_flags) -> str:
+                min_coverage: float = DEFAULT_MIN_COVERAGE,
+                interpolate: bool = False, **apsob_flags) -> str:
     """Build <headname>_white.fits (and <headname>_white_maps.fits) from the cube files.
     Returns the path of the image."""
     shape, header = cube_grid(infiles)
@@ -320,6 +351,8 @@ def build_white(infiles, headname, outpath, *, weighting: str = "common",
     maps_file = Path(outpath) / f"{headname}_white_maps.fits"
     write_white(white, aps_ids, shape, header, outfile, maps_file, weighting, min_coverage,
                 band=band_image(arms, min_coverage=min_coverage))
+    if interpolate:
+        interpolate_white(outfile, maps_file)
     ranges = ", ".join(f"{w[0]:.0f}-{w[-1]:.0f}" for w, _f, _i in arms)
     print(f"APS white image: {len(arms)} arm(s) [{ranges}] A, weighting={weighting}, "
           f"{int(np.isfinite(white.image).sum())} of {shape[0] * shape[1]} pixels filled -> {outfile}")

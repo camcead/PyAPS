@@ -617,9 +617,11 @@ class ifu_seg2d ():
     margin = False
     children = False
 
+    holey = False   # also for an object built without __init__
+
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse',
-                 margin=False, star_patches=False, children=False):
+                 margin=False, star_patches=False, children=False, holes=0.0):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -727,6 +729,10 @@ class ifu_seg2d ():
 
         self.thresh_rule = 'explicit' if ext_thresh is not None else 'calibrated'
         self.white_fill = None
+        self.holey = holes > aps_ifu_collapse.MAX_HOLE_FRACTION
+        if self.holey and self.region != 'ellipse':   # both would split, and parents reads the fibres, not this image
+            print("WARNING: seg2d_region = %s is not used on a field with holes: ellipses" % self.region)
+            self.region = 'ellipse'
 
         ### Creating white-light image: 2 possible scenarios, or an image built by APS
         if (white_src).upper().replace(" ", "") == 'APS':
@@ -734,8 +740,10 @@ class ifu_seg2d ():
             # silent switch would make the result depend on a failure.
             print('Building the white-light image with APS (calibrated, masked, inverse-variance weighted)')
             self.whiteimage = aps_ifu_collapse.build_white(infiles, self.headname, self.outpath,
-                                                           **(white_flags or {}))
-            self.white_fill = aps_ifu_collapse.footprint_fill(fits.getdata(self.whiteimage))
+                                                           interpolate=self.holey, **(white_flags or {}))
+            # of an interpolated image, the share observed: the threshold stays calibrated on such fields
+            self.white_fill = 1.0 - holes if self.holey else \
+                aps_ifu_collapse.footprint_fill(fits.getdata(self.whiteimage))
             # On full-coverage cubes a fixed threshold replaces the per-image calibration (unless a
             # threshold was given, or aps_thresh is None). Gappy cubes keep the calibration.
             if self.ext_thresh is None and aps_thresh is not None and \
@@ -1059,7 +1067,8 @@ class ifu_seg2d ():
         elif self.region == 'parents':
             segmented = self._parents_extract(extc_data)
         if segmented is None:
-            objects, segmap = sep.extract(extc_data_ext, ext_thresh ,minarea = minarea, deblend_nthresh= deblend_nthresh , err=extc_rms, mask=extc_mask_bool, segmentation_map=True)
+            objects, segmap = sep.extract(extc_data_ext, ext_thresh ,minarea = minarea, deblend_nthresh= deblend_nthresh , err=extc_rms, mask=extc_mask_bool, segmentation_map=True,
+                                          deblend_cont=1.0 if self.holey else 0.005)
         else:
             objects, segmap = segmented
 
@@ -1671,18 +1680,17 @@ def str_to_array(s):
     return np.array([float(value) for value in s.split(',')])
 
 
-def whole_field_axes(infiles, width, height, cover_all=False):
+def whole_field_axes(infiles, width, height):
     """Axes of the whole-field patch. An mIFU bundle is one patch: its ellipse goes through the corners of the cube,
-    so that no fibre is cut off. A LIFU keeps the ellipse inside the cube, unless `cover_all` (an observation without a
-    complete dither, which is one patch)."""
+    so that no fibre is cut off. A LIFU keeps the ellipse inside the cube."""
     if not infiles:
         return width, height
     header = fits.getheader(aps_cube_corrections.reference_cube(infiles), 0)
-    grow = np.sqrt(2.0) if cover_all or aps_cube_corrections.ifu_mode(header) == "MIFU" else 1.0
+    grow = np.sqrt(2.0) if aps_cube_corrections.ifu_mode(header) == "MIFU" else 1.0
     return width * grow, height * grow
 
 
-def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1, cover_all=False):
+def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1):
     """
     Create a minimal single-target patch file from the IFU field centre.
 
@@ -1714,7 +1722,7 @@ def ifu_make_central_patch(infiles, headname, outpath, class_ntop=1, cover_all=F
     patch_table['id']       = [0]
     patch_table['RA_icrs']  = [ra_cent]  * u.degree
     patch_table['DEC_icrs'] = [dec_cent] * u.degree
-    ra_width, dec_width = whole_field_axes(infiles, ra_width, dec_width, cover_all)
+    ra_width, dec_width = whole_field_axes(infiles, ra_width, dec_width)
     patch_table['A_world']  = [ra_width]  * u.degree
     patch_table['B_world']  = [dec_width] * u.degree
     patch_table['angle']    = [0.0]      * u.degree
@@ -2310,13 +2318,14 @@ def ifu_worker_prepare(
         print("INFO: ANALYSIS MODE — using existing patch file")
         assert Path(patch_file).exists(), f"Patch file not found: {patch_file}"
 
-    # Segmentation needs a complete dithered observation: without it the image is full of holes. Such a field is one
-    # patch over the whole cube and seg3d is not run.
-    one_patch_fault = aps_ifu_collapse.dither_fault(infiles) if (seg2d or seg3d) else ""
-    if one_patch_fault:
-        print(f"WARNING: no complete dither ({one_patch_fault}): one patch over the whole field, no seg2d, no seg3d")
-        class_patch = class_patch or seg2d
-        seg2d = seg3d = False
+    # Holes (missing dither steps): seg3d needs observed data, and interpolated data cannot support a split.
+    holes = aps_ifu_collapse.hole_fraction(infiles) if (seg2d or seg3d) else 0.0
+    holey = holes > aps_ifu_collapse.MAX_HOLE_FRACTION
+    if holey:
+        print(f"WARNING: {100 * holes:.0f}% of the field was not observed: seg2d on the interpolated white image, "
+              "nothing split, no seg3d")
+        seg3d = False
+        seg2d_white_src, seg2d_white_images, seg2d_mode, seg2d_deblend_mode = "APS", None, "sep", "fixed"
 
     # ------------------------------------------------------------------
     # 2. Load existing patch file (analysis mode)
@@ -2375,6 +2384,7 @@ def ifu_worker_prepare(
             margin=seg2d_margin,
             children=seg2d_children,
             star_patches=seg2d_star_patches,
+            holes=holes,
         )
         patch_file  = ifu_seg2d_out.get_targets_fname()
         area_regions = getattr(ifu_seg2d_out, "area_regions", ())      # a stand-in object may not have it
@@ -2427,6 +2437,11 @@ def ifu_worker_prepare(
                 outline=seg3d_merge and seg3d_merge_outline,
                 **star_labels,
             )
+            if len(seg3d_out["table"]):
+                drop = aps_ifu_collapse.near_hole(infiles, seg3d_out["table"]["RA_icrs"], seg3d_out["table"]["DEC_icrs"])
+                if drop.any():
+                    print(f"INFO: seg3d: {int(drop.sum())} candidate(s) next to a spot never observed are dropped")
+                    seg3d_out["table"] = seg3d_out["table"][~drop]
             candidates_fname = Path(outpath) / f"{headname}_seg3d_candidates.fits"
             seg3d_out["table"].write(str(candidates_fname), overwrite=True)
             print(f"INFO: seg3d candidate table written to {candidates_fname} "
@@ -2519,7 +2534,7 @@ def ifu_worker_prepare(
                     "the central target is the only target and will be kept."
                 )
             patch_file = ifu_make_central_patch(
-                infiles, headname, outpath, class_ntop=class_ntop, cover_all=bool(one_patch_fault)
+                infiles, headname, outpath, class_ntop=class_ntop
             )
 
         patch_table = ifu_class(
