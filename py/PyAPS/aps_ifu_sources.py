@@ -29,7 +29,7 @@ from scipy.spatial import cKDTree
 from scipy.stats import norm
 
 from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_beam, aps_ifu_collapse, aps_ifu_expscale
-from PyAPS import aps_ifu_noise, aps_ifu_positions, aps_ifu_segment, aps_ifu_spaxel_contrib
+from PyAPS import aps_ifu_noise, aps_ifu_positions, aps_ifu_segment, aps_ifu_spaxel_contrib, aps_ifu_starfit
 
 FALSE = 0.05            # false sources allowed per field and scale
 LEVEL = 2.0             # sigma: outline of a region, and what the other exposures must show of a source
@@ -706,8 +706,10 @@ def detect(F, zero=(0.0, 0.0), info=None):
         light, slope, steep = light_maps(F)
         s0, c, h = noise_law(F, d, light, steep)
         # without the light of a source
-        dark = np.sqrt(s0 ** 2 + (c * np.maximum(light, 0)) ** 2 + (h * slope) ** 2)
-        sigma = np.sqrt(s0 ** 2 + (c * np.maximum(np.maximum(F.v, light), 0)) ** 2 + (h * steep) ** 2)
+        extra = getattr(F, "extra", None)
+        extra = 0.0 if extra is None else extra
+        dark = np.sqrt(s0 ** 2 + (c * np.maximum(light, 0)) ** 2 + (h * slope) ** 2 + extra ** 2)
+        sigma = np.sqrt(s0 ** 2 + (c * np.maximum(np.maximum(F.v, light), 0)) ** 2 + (h * steep) ** 2 + extra ** 2)
         bad = lone_fibres(F, d, sigma, dark, light)
         F.use &= ~bad
         info["lone_fibres"] += int(bad.sum())
@@ -731,6 +733,42 @@ def detect(F, zero=(0.0, 0.0), info=None):
         extended = cold(noise, image, [q for q in objects if q["scale"] < 2], zero, info)
     info.update(noise=noise, image=image)
     return objects, extended
+
+
+# ---------------------------------------------------------------- catalogued stars
+def take_off_stars(F, stars):
+    """aps_ifu_starfit.Stars of the catalogued stars [(x, y)] and the field without their light (None, F without any).
+    What the model misses of a bright star, a few per cent of its light, joins the noise of the fibres (F.extra)"""
+    if not len(stars):
+        return None, F
+    law = noise_law(F, other_exposures(F, F.v), *light_maps(F)[::2])
+    fit = aps_ifu_starfit.Stars(F, stars, np.full(len(F.v), law[0]), aps_ifu_starfit.smooth_level(F, 4 * F.fwhm))
+    return fit, F.copy(v=F.v - fit.model, extra=fit.miss * fit.model, ripple=None)
+
+
+def star_sources(F, fit, noise, limit, others):
+    """the stars that show, as sources: height over `limit` times its error. A star has the pixels where its light can
+    be seen in one beam, is brighter than the light that is left, and no other source of `others` is"""
+    if fit is None:
+        return []
+    ok, s = noise.ok, scales(F)
+    error = noise.through(lambda a: np.nan_to_num(smooth(a, s[1], ok)), "beam")[0]
+    rest = np.nan_to_num(smooth(np.where(ok, on_pixels(F, F.v), np.nan), s[1], ok)) - F.zero
+    taken = np.any([q["mask"] for q in others] + [np.zeros(ok.shape, bool)], 0)
+    light = {k: np.nan_to_num(on_pixels(F, fit.height[k] * fit.each[k])) for k in np.flatnonzero(
+        fit.height > limit * fit.error)}
+    brightest = np.max(list(light.values()) + [np.zeros(ok.shape)], 0)
+    out = []
+    for k, image in light.items():
+        x, y = int(round(fit.x[k])), int(round(fit.y[k]))
+        if not (0 <= y < ok.shape[0] and 0 <= x < ok.shape[1]):
+            continue
+        mask = ok & (image > LEVEL * error) & (image >= rest) & (image >= brightest) & ~taken
+        label = ndimage.label(mask)[0]
+        own = np.unique(label[max(y - 1, 0):y + 2, max(x - 1, 0):x + 2])
+        mask = np.isin(label, own[own > 0])
+        out.append(dict(x=x, y=y, sn=float(fit.height[k] / fit.error[k]), scale=0, mask=mask, catalogued=True))
+    return out
 
 
 def sky_bundles(F):
@@ -880,7 +918,14 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
     F.v = F.v - pattern
     zero = sky_level(F)
     white_info, line_info, lines = {}, {}, dict(error=None)
-    white, line = detect(F, zero, white_info), ([], [])
+    light = on_pixels(F, F.v) - zero[0]          # with the stars, for what is measured
+    fit, bare = take_off_stars(F, stars)
+    bare.zero = zero[0]
+    white, line = detect(bare, zero, white_info), ([], [])
+    if fit is not None:         # a residual at the place of a star is not a second source
+        white[0][:] = [q for q in white[0] if not np.any((np.hypot(fit.x - q["x"], fit.y - q["y"]) <= F.fwhm / 2)
+                                                         & (fit.height > 0))]
+        white[0][:] += star_sources(bare, fit, white_info["noise"], white_info["threshold"][0], white[0])
     try:
         line = aps_ifu_linesearch.detect_lines(F, line_info)
         lines["under_stars"] = aps_ifu_linesearch.knots_under_stars(F, line_info, holes)
@@ -895,10 +940,10 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
                   or any(np.hypot(q["x"] - x, q["y"] - y) <= F.fwhm for x, y in stars)]
         halos += beside
         kind[1][:] = [q for q in kind[1] if not any(q is p for p in beside)]
-    image = on_pixels(F, F.v) - zero[0]
+    image = light
     observed = np.isfinite(image) if observed is None else observed & np.isfinite(image)
     apart = []
-    found = assemble(F, white, line, stars, None if single_line else apart)
+    found = assemble(bare, white, line, stars, None if single_line else apart)
     objects = {id(q): i for i, q in enumerate(found)}
     inside = [objects.get(id(q["inside"]), -1) for q in apart]
     found = with_beam(F, found, observed, inside)
@@ -908,6 +953,9 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
                  zero=line_info.get("zero"))
     info = dict(psf_arcsec=F.fwhm * F.pixscale, seeing=F.seeing, exposures=int(len(np.unique(F.e))),
                 star_halos=len(halos), sky=list(zero),
+                star_fit=None if fit is None else dict(
+                    n=int((fit.height > 0).sum()), width=[round(w, 2) for w in fit.width.values()], slope=fit.slope,
+                    miss=round(fit.miss, 3)),
                 noise=[float(v) for v in white_info["noise"].law], n_whole=sum(q["kind"] == "host" for q in found),
                 n_sources=n, n_children=sum(q["parent"] >= 0 for q in found),
                 slit_pattern=[int((pattern != 0).sum()), float(np.max(np.abs(pattern)))], lines=lines,

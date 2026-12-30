@@ -202,7 +202,7 @@ def test_a_failed_line_image_is_recorded_and_the_white_patches_stay(monkeypatch,
     assert len(objects) == len(areas) >= 2 and sorted(a["rule"] for a in areas) == ["child"] * (len(areas) - 2) + ["nucleus", "parent"]
     assert areas[1]["parent"] == 0 and set(np.unique(segmap)) == set(range(len(areas) + 1))
     alone = segment(monkeypatch, F, children=False)
-    assert [a["rule"] for a in alone[2]] == ["parent"]
+    assert [a["rule"] for a in alone[2]] == ["parent", "nucleus"]
 
 
 def test_no_patch_without_an_observed_spaxel():
@@ -264,3 +264,38 @@ def test_a_galaxy_always_has_a_patch_on_its_nucleus_and_its_spectrum_is_taken_th
         assert nucleus[0]["region"][50, 35]
         ys, xs = np.nonzero(galaxy["region"])
         assert abs(xs.mean() - 35) > 4                      # where the spectrum was taken before
+
+
+def real_star(F, x, y, height, slope=2.5):
+    """a star with wings: Moffat of slope 2.5, its width different in each exposure"""
+    from PyAPS import aps_ifu_starfit
+    r, out = np.hypot(F.x - x, F.y - y) * PIX, np.zeros(len(F.x))
+    for e, width in enumerate((0.8, 1.1, 1.4)):
+        table = aps_ifu_starfit.profile(width, slope, DIAMETER)
+        out[F.e == e] = aps_ifu_starfit.at(table, r[F.e == e]) / table[0]
+    return height * out
+
+
+def test_a_bright_star_is_one_patch_that_grows_with_it_without_rings_or_a_halo_object(monkeypatch):
+    monkeypatch.setattr(aps_ifu_linesearch, "detect_lines", lambda *a, **k: ([], []))
+    sizes = []
+    for height in (60.0, 4000.0):
+        F = field(seed=11)
+        F.v = F.v + real_star(F, 40.0, 55.0, height)
+        _objects, _segmap, areas, info = segment(monkeypatch, F, stars=[(40.3, 54.8)])
+        assert info["n_whole"] == 0 and len(areas) <= 1 + (height > 1000)       # no ring, no halo
+        assert info["patches"][0]["star"] and areas[0]["region"][55, 40]
+        sizes.append(int(areas[0]["region"].sum()))
+    assert sizes[1] > 3 * sizes[0]
+
+
+def test_a_star_field_is_no_extended_object(monkeypatch):
+    monkeypatch.setattr(aps_ifu_linesearch, "detect_lines", lambda *a, **k: ([], []))
+    rng = np.random.default_rng(2)
+    F = field(seed=12)
+    places = [(x + rng.uniform(-3, 3), y + rng.uniform(-3, 3)) for x in range(15, 90, 14) for y in range(15, 90, 14)]
+    for x, y in places:
+        F.v = F.v + real_star(F, x, y, 10 ** rng.uniform(1.6, 3.3))
+    _objects, _segmap, _areas, info = segment(monkeypatch, F, stars=places)
+    assert info["n_whole"] == 0 and info["n_children"] == 0
+    assert sum(p["star"] for p in info["patches"]) >= 0.9 * len(places) and len(info["patches"]) <= 1.1 * len(places)
