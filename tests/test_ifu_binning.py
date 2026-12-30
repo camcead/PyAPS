@@ -224,3 +224,58 @@ def test_an_excluded_spaxel_is_in_no_bin(tmp_path, several):
     assert table["BIN_ID"][inside].tolist() == bins.tolist() == list(range(len(inside)))
     assert (table["BIN_ID"][outside] < 0).all()
     assert table["BIN_ID"][[0, 6, 11]].tolist() == ([-1, -1, -3] if several else [-1, -1, -1])
+
+
+def bin_of_four(level=(1.0, 2.0, 3.0, 10.0), sigma=0.1, n=600, missing=(3,), gap=slice(200, 300), seed=5):
+    """Four members of different brightness; in `gap` those of `missing` are masked, with a wrong flux there."""
+    rng = np.random.default_rng(seed)
+    true = 1.0 + 0.2 * np.sin(np.arange(n) / 40.0)
+    spec = true[:, None] * np.array(level) + rng.normal(0, sigma, (n, len(level)))
+    error = np.full(spec.shape, sigma)
+    for k in missing:
+        spec[gap, k], error[gap, k] = 77.0, 1e18
+    return true * sum(level), spec, error
+
+
+def test_a_member_without_data_costs_its_share_and_no_more():
+    truth, spec, error = bin_of_four()
+    flux, err = ExGalPrepare.coadd_spectra(spec, error)
+    gap = np.zeros(len(truth), bool)
+    gap[200:300] = True
+    assert np.allclose(flux[~gap], spec[~gap].sum(axis=1)) and np.allclose(err[~gap], 0.2)
+    factor = 16.0 / 6.0                                     # the member without data has 10 of the 16 parts of the light
+    assert np.allclose(err[gap], factor * 0.1 * np.sqrt(3), rtol=0.02)
+    pull = (flux - truth)[gap] / err[gap]
+    assert abs(pull.mean()) < 0.4 and 0.8 < pull.std() < 1.2
+
+
+def test_without_a_measurable_level_every_member_counts_the_same():
+    _, spec, error = bin_of_four(level=(0.0, 0.0, 0.0, 0.0), missing=(0, 1))
+    flux, err = ExGalPrepare.coadd_spectra(spec, error)
+    assert np.allclose(err[200:300], 2 * 0.1 * np.sqrt(2))
+    assert np.allclose(flux[200:300], 2 * spec[200:300, 2:].sum(axis=1))
+
+
+def test_a_pixel_without_data_in_every_member_stays_without_data():
+    _, spec, error = bin_of_four(missing=(0, 1, 2, 3))
+    _, err = ExGalPrepare.coadd_spectra(spec, error)
+    assert (err[200:300] > ExGalPrepare.NO_DATA_ERROR).all() and np.allclose(err[300:], 0.2)
+    spec[10, 1] = np.nan                                    # no number is no data either
+    flux, err = ExGalPrepare.coadd_spectra(spec, error)
+    assert np.isfinite(flux).all() and err[10] < 0.4
+
+
+def test_voronoi_and_spatial_bins_survive_a_masked_spaxel():
+    """One spaxel masked over a range: its spatial bin, the Voronoi bin and the bin of the Galactic route keep their errors."""
+    truth, spec, error = bin_of_four()
+    values, errors, _ = ExGalPrepare.voronoi_binning(np.array([0, 0, 0, 0]), spec, error)
+    assert errors.max() < 1 and np.allclose(values[:, 0], truth, atol=5 * errors.max())
+    n = 4
+    ones, zeros = np.ones(n), np.zeros(n)
+    cube = {"x": np.array([0.0, 0.1, 0.2, 0.3]), "y": zeros, "signal": ones, "noise": 0.1 * ones, "snr": 10 * ones,
+            "aps_id": np.arange(n) + 1, "z": zeros, "zerr": zeros, "targid": np.array(["t"] * n), "cname": np.array(["c"] * n),
+            "healpix": np.zeros(n, int), "spec": spec, "error": error, "wave": 5000.0 + np.arange(len(truth)),
+            "x_0": zeros, "y_0": zeros, "pixelsize": 0.5, "velscale": 50.0}
+    bins, _ = ExGalPrepare.spatial_bin_with_provenance(cube, 1.0, verbose=False)
+    assert bins["n_bins"] == 1
+    assert np.allclose(bins["spec"], values) and np.allclose(bins["error"], errors)

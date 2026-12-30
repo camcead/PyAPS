@@ -87,6 +87,17 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - A line source and a white one closer than one beam are one source (before: half a beam). Six fields compared: the false patch beside a nucleus
   is gone. The noise is measured without the hits, so sources near the threshold change too: 3 with S/N below 7 go and 7 come.
 
+### Fixed (IFU: a spaxel without data no longer spoils its bin, 2026-12-30)
+
+- **Spatial and Voronoi bins, ExGal and Gal, since 2.0.** The errors of the spaxels of a bin were added in quadrature with the no-data error (1e18) of the masked
+  ones among them, so one masked spaxel took the whole bin out of every fit at those wavelengths, and its masked flux was in the sum. Now the spaxels with data
+  are summed, and flux and error are scaled by the same factor to the light of the whole bin (`ExGalPrepare.coadd_spectra`). Pixels where every spaxel has data
+  do not change, nor do the bins. In low resolution most cases are 5800-6800 A, masked per spaxel where the two arms disagree in their overlap: H-alpha, [N II]
+  and [O I] could be NaN with the line in the spectrum. In 11 LIFU fields, more than 5 % of the spectrum comes back in 8 % of the ExGal and 15 % of the Gal
+  bins of the seven low-resolution fields (more than half of the bins in the worst one), in none of the four high-resolution ones, where only single masked
+  pixels return. In a galaxy of the worst field H-alpha is measured in 31 of 32 bins, before in 14. Stellar kinematics, emission lines, line strengths, RVS
+  and FERRE of such bins change. Tests: `tests/test_ifu_binning.py`.
+
 ### Fixed (line strengths and excluded spaxels, 2026-12-30)
 
 - **Lines that are not detected are no longer subtracted before the line strengths (IFU and MOS).** `FLUX_CLEAN_EMI`, the spectrum of the line-strength step, was the
