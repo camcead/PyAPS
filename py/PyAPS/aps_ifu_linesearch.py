@@ -339,7 +339,7 @@ def search(F, nnull=2):
     alone = [max(tail([q for q in noise_peaks if q[5] == kind]), turned[kind]) for kind in (False, True)]
     good = [q for q in found if q[4] > chance and q[4] > lowest.get(key(q), 0)]
     good = supported(good, at, reach, alone, lowest, key)
-    return dict(peaks=good, threshold=chance, alone=[float(v) for v in alone], at=at,
+    return dict(peaks=good, turned_peaks=thin([q for q in flipped if q[4] > chance], at, reach), threshold=chance, alone=[float(v) for v in alone], at=at,
                 flipped=turned, noise_peaks=len(noise_peaks),
                 arms=arms, slit=slit)
 
@@ -394,8 +394,13 @@ def line_field(F, info):
         wrong.append(v)
     info.update(lines=lines, weight=weight, values=values, noise=noise,
                 extra=1.4826 * np.median(np.abs(np.stack(wrong) - np.median(wrong, 0)), 0))
-    peaks = [dict(x=float(at[q[3]][0]), y=float(at[q[3]][1]), arm=q[0], channel=q[1], width=q[2], sn=q[4], bright=q[5])
-             for q in thin(s["peaks"], at, reach)]
+
+    def named(peaks_):
+        return [dict(x=float(at[q[3]][0]), y=float(at[q[3]][1]), arm=q[0], channel=q[1], width=q[2], sn=q[4],
+                     bright=q[5], sky=q[6]) for q in peaks_]
+
+    peaks = named(thin(s["peaks"], at, reach))
+    info.update(peaks=peaks, turned_peaks=named(s["turned_peaks"]))
     return values @ weight, peaks
 
 
@@ -462,8 +467,41 @@ def line_zero(F, info):
     return float(level.min() + error * (np.sqrt(2 * np.log(n)) - 0.6 if n > 2 else 0)), error
 
 
+def object_lines(F, info, mask, x, y):
+    """the lines an object shows without the source at (x, y): list of dict(arm, low, high: channels; wave, n, sn).
+
+    From the peaks of the search inside `mask`, two beams or more from that source and from each other, not on a sky line:
+    each has passed without any one exposure and any one fibre. Peaks at neighbouring wavelengths are one line, whose
+    range is that of its peaks and the width of the filter that fitted each: the instrument profile and the motions in
+    the object, as measured. `n`: the places it is seen at."""
+    lines = []
+    seen = [p for p in info.get("peaks", ()) if not p["sky"] and np.hypot(p["x"] - x, p["y"] - y) >= 2 * F.fwhm
+            and mask[int(round(p["y"])), int(round(p["x"]))]]
+    for p in sorted(seen, key=lambda p: (p["arm"], p["channel"])):
+        half = max(int(round(1.5 * p["width"] / src.SIGMA)), 1)
+        low, high = p["channel"] - half, p["channel"] + half
+        if lines and lines[-1]["arm"] == p["arm"] and low <= lines[-1]["high"] + 1:
+            lines[-1]["high"] = max(lines[-1]["high"], high)
+            lines[-1]["peaks"].append(p)
+        else:
+            lines.append(dict(arm=p["arm"], low=low, high=high, peaks=[p]))
+    for line in lines:
+        best = max(line["peaks"], key=lambda p: p["sn"])
+        apart = []
+        for p in sorted(line.pop("peaks"), key=lambda p: -p["sn"]):
+            if all(np.hypot(p["x"] - o["x"], p["y"] - o["y"]) >= 2 * F.fwhm for o in apart):
+                apart.append(p)
+        line.update(n=len(apart), sn=float(best["sn"]), wave=round(float(F.arms[best["arm"]][0][best["channel"]]), 1))
+    return lines
+
+
+def on_own_line(lines, arm, channel):
+    """the line of `lines` (object_lines) seen at SHARED places or more whose range holds this channel, else None"""
+    return next((l for l in lines if l["n"] >= SHARED and l["arm"] == arm and l["low"] <= channel <= l["high"]), None)
+
+
 def lone_line(F, info, q):
-    """wavelength of the line that a source of the summed lines rests on alone, else None. Alone: without that line (and
+    """(wavelength, arm, channel) of the line that a source of the summed lines rests on alone, else None. Alone: without that line (and
     what is within LINE_APART channels of it) less than LEVEL sigma of the source is left"""
     lines, weight = info["lines"], info["weight"]
     arm = np.array([l["arm"] for l in lines])
@@ -482,7 +520,16 @@ def lone_line(F, info, q):
     for i in np.argsort(-light):
         other = (arm != arm[i]) | (np.abs(channel - channel[i]) > LINE_APART)
         if not other.any() or q["sn"] * share[other].sum() <= src.LEVEL * np.sqrt(noise[other].sum() / noise.sum()):
-            return round(float(lines[i]["wave"]), 1)
+            # the channel of this source, not of the brightest place with that line
+            line, near = lines[i], np.hypot(F.x - q["x"], F.y - q["y"])
+            low, high = max(line["start"] - LINE_APART // 2, 0), line["stop"] + LINE_APART // 2
+            rest = info["arms"][line["arm"]]["rest"][:, low:high]
+            inner, ring = F.use & (near <= F.fwhm / 2), F.use & (near > F.fwhm) & (near <= 2 * F.fwhm)
+            excess = rest[inner].mean(0) - (np.median(rest[ring], 0) if ring.sum() > 3 else 0)
+            excess = ndimage.gaussian_filter1d(excess, WIDTHS[0] / src.SIGMA)
+            inside = slice(line["start"] - low, line["stop"] - low)
+            at = line["start"] + int(np.argmax(excess[inside]))
+            return round(float(F.arms[line["arm"]][0][at]), 1), int(line["arm"]), at
     return None
 
 
@@ -525,7 +572,7 @@ def detect_lines(F, info=None):
         have |= compact[-1]["mask"]
         if not any(np.hypot(o["x"] - p["x"], o["y"] - p["y"]) <= F.fwhm / 2
                    and (o["arm"] != p["arm"] or abs(o["channel"] - p["channel"]) > LINE_APART) for o in peaks):
-            compact[-1]["one_line"] = compact[-1]["single"]
+            compact[-1]["one_line"] = compact[-1]["single"], int(p["arm"]), int(p["channel"])
     for q in compact + extended:
         if "single" not in q:
             q["one_line"] = lone_line(G, info, q)

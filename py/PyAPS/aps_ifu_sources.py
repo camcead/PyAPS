@@ -791,7 +791,7 @@ def sky_level(F):
 
 
 # ---------------------------------------------------------------- one list of patches
-def assemble(F, white, line, stars=(), candidates=None):
+def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=False):
     """One list of dict(x, y, sn, mask, kind 'host' or 'source', light 'white', 'line' or 'both', parent (index or -1)).
 
     What overlaps of the extended light of the two images is one object. A line source and a white one are the same
@@ -799,7 +799,10 @@ def assemble(F, white, line, stars=(), candidates=None):
     whose region, lies in extended light belongs to it, and its region is part of that object. Every object seen in white
     light has a source at its centre (`nucleus`). Position decides, never a redshift; only a catalogued moving
     star of `stars` [(x, y)] belongs to nothing. `candidates`: a list that takes what only the line image shows and only
-    one line carries (`one_line`); it is no object then, and `inside` is the object it lies in."""
+    one line carries (`one_line`); it is no object then, and `inside` is the object it lies in. `lines_of(mask, x, y)`: the
+    lines that object shows elsewhere; with `own_line` a candidate at one of those is a source of the object."""
+    from PyAPS import aps_ifu_linesearch        # it imports this module
+
     (white_hot, white_cold), (line_hot, line_cold) = white, line
     nothing = np.zeros(F.shape, bool)
     hosts = [dict(q, light="white") for q in white_cold]
@@ -836,8 +839,15 @@ def assemble(F, white, line, stars=(), candidates=None):
         own = [] if q["star"] else own
         q.update(kind="source", parent=min(own, key=lambda i: hosts[i]["mask"].sum()) if own else -1)
     for q in apart:
-        own = [p for p in hosts if p["mask"][q["y"], q["x"]]]
-        candidates.append(dict(q, inside=min(own, key=lambda p: p["mask"].sum()) if own else None))
+        own = [i for i, p in enumerate(hosts) if p["mask"][q["y"], q["x"]]]
+        host = min(own, key=lambda i: hosts[i]["mask"].sum()) if own else None
+        shown = lines_of(hosts[host]["mask"], q["x"], q["y"]) if own and lines_of is not None else []
+        match = aps_ifu_linesearch.on_own_line(shown, *q["one_line"][1:])
+        if own_line and match is not None:
+            sources.append(dict(q, kind="source", parent=host, star=False, own_line=match["wave"]))
+        else:
+            candidates.append(dict(q, inside=hosts[host] if own else None, shown=shown,
+                                   match=None if match is None else match["wave"]))
     level = smooth(on_pixels(F, F.v), F.fwhm / SIGMA / 2) if hosts else None
     for i, p in enumerate(hosts):
         p.update(kind="host", parent=-1)
@@ -897,13 +907,14 @@ def with_beam(F, found, observed, inside=None):
 
 
 def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(), single_line=False,
-            **apsob_flags):
+            own_line=False, **apsob_flags):
     """the patches of a field: (objects, segmap, areas, info), as aps_ifu_beam.segment gives them. `children`: rows for
     the sources inside a whole object as well. `observed`: spaxels with data (default: where a fibre looked). `holes`:
     (x, y, radius) of the stars that are cut out; `stars`: (x, y) of the moving stars that stay targets;
     `wings`: (x, y, radius) of bright stars outside the field. Extended light that peaks at a moving star or beside such
     a wing is the halo of the star and no object. info['lines']['under_stars']: `holes` on a line source.
-    `single_line` False: a source that only one emission line shows is no patch but an entry of info['candidates'].
+    `single_line` False: a source that only one emission line shows is no patch but an entry of info['candidates'];
+    `own_line`: unless it lies in an object that shows the same line at other places.
     A failure
     of the line image is recorded in info['lines']['error'] and printed; the patches of the white light stay."""
     from PyAPS import aps_ifu_linesearch
@@ -943,7 +954,8 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
     image = light
     observed = np.isfinite(image) if observed is None else observed & np.isfinite(image)
     apart = []
-    found = assemble(bare, white, line, stars, None if single_line else apart)
+    found = assemble(bare, white, line, stars, None if single_line else apart,
+                     lambda mask, x, y: aps_ifu_linesearch.object_lines(F, line_info, mask, x, y), own_line)
     objects = {id(q): i for i, q in enumerate(found)}
     inside = [objects.get(id(q["inside"]), -1) for q in apart]
     found = with_beam(F, found, observed, inside)
@@ -985,6 +997,7 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
             shape = aps_ifu_segment.enclosing_ellipse(q["mask"] & observed, F.pixscale)
             info["candidates"].append(dict(
                 x=int(q["x"]), y=int(q["y"]), a_arcsec=round(float(shape[2]), 2), b_arcsec=round(float(shape[3]), 2),
-                angle=round(float(shape[4]), 1), n_spaxels=int((q["mask"] & observed).sum()), wave=q["one_line"],
+                angle=round(float(shape[4]), 1), n_spaxels=int((q["mask"] & observed).sum()), wave=q["one_line"][0],
+                own_line=q["match"], parent_lines=[[l["wave"], l["n"]] for l in sorted(q["shown"], key=lambda l: -l["n"])],
                 sn=round(float(q["sn"]), 1), extended=q["scale"] == NSCALE, inside=i))
     return aps_ifu_beam._objects(rows), segmap, areas, info

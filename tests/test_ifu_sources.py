@@ -156,7 +156,7 @@ def test_one_line_seen_in_white_light_as_well_is_a_patch():
         return dict(x=x, y=y, sn=8.0, scale=0, mask=np.hypot(xx - x, yy - y) < 4, **more)
     big = dict(x=50, y=50, sn=9.0, scale=src.NSCALE, mask=np.hypot(xx - 50, yy - 50) < 30)
     apart = []
-    found = src.assemble(F, ([spot(40, 50)], [big]), ([spot(40, 50, one_line=5321.0), spot(60, 50, one_line=5321.0),
+    found = src.assemble(F, ([spot(40, 50)], [big]), ([spot(40, 50, one_line=(5321.0, 0, 640)), spot(60, 50, one_line=(5321.0, 0, 640)),
                                                        spot(50, 65, one_line=None)], []), candidates=apart)
     assert sorted((q["x"], q["y"]) for q in found if q["kind"] == "source") == [(40, 50), (50, 65)]
     assert [(q["x"], q["inside"] is found[0]) for q in apart] == [(60, True)]
@@ -299,3 +299,39 @@ def test_a_star_field_is_no_extended_object(monkeypatch):
     _objects, _segmap, _areas, info = segment(monkeypatch, F, stars=places)
     assert info["n_whole"] == 0 and info["n_children"] == 0
     assert sum(p["star"] for p in info["patches"]) >= 0.9 * len(places) and len(info["patches"]) <= 1.1 * len(places)
+
+
+def line_peaks(places, channel=640, **more):
+    return [dict(dict(x=x, y=y, arm=0, channel=channel + k % 3, width=3, sn=9.0, bright=False, sky=False), **more)
+            for k, (x, y) in enumerate(places)]
+
+
+def test_the_lines_of_an_object_come_from_other_places_in_it_and_no_sky_line():
+    F, inside = field(), np.hypot(*(np.indices(SHAPE) - 50)) < 35
+    F.arms = [(5000.0 + 0.5 * np.arange(2000), None, None)]
+    places = [(40, 40), (60, 40), (40, 62), (62, 62)]
+    peaks = line_peaks(places) + line_peaks(places, 900, sky=True) + line_peaks([(40, 40), (42, 41)], 1200) \
+        + line_peaks([(95, 95)] * 4, 1500)
+    lines = aps_ifu_linesearch.object_lines(F, dict(peaks=peaks), inside, 60, 40)
+    assert [(l["n"], l["wave"]) for l in lines] == [(3, 5320.0), (1, 5600.0)]        # not its own peak; two too close
+    match = aps_ifu_linesearch.on_own_line
+    assert match(lines, 0, 641) is lines[0] and match(lines, 0, lines[0]["high"] + 1) is None
+    assert match(lines, 1, 641) is None and match(lines, 0, 1200) is None            # one place is no line of an object
+
+
+@pytest.mark.parametrize("own_line, channel, patch", [(True, 640, True), (True, 700, False), (False, 640, False)])
+def test_a_knot_on_the_line_of_its_own_object_is_a_patch_when_asked_for(own_line, channel, patch):
+    yy, xx = np.indices(SHAPE)
+    F = field()
+    big = dict(x=50, y=50, sn=9.0, scale=src.NSCALE, mask=np.hypot(xx - 50, yy - 50) < 30)
+    knots = [dict(x=x, y=50, sn=8.0, scale=0, mask=np.hypot(xx - x, yy - 50) < 4, one_line=(5320.0, 0, channel))
+             for x in (60, 90)]                                      # the second lies in no object
+    shown = [dict(arm=0, low=637, high=643, wave=5320.0, n=4, sn=9.0)]
+    apart = []
+    found = src.assemble(F, ([], [big]), (knots, []), candidates=apart, lines_of=lambda mask, x, y: shown,
+                         own_line=own_line)
+    kept = [q for q in found if q["kind"] == "source" and not q.get("nucleus")]
+    assert [q["x"] for q in kept] == ([60] if patch else []) and all(found[q["parent"]]["kind"] == "host" for q in kept)
+    assert [q["x"] for q in apart] == ([90] if patch else [60, 90])
+    if not patch:
+        assert apart[0]["match"] == (5320.0 if channel == 640 else None) and apart[0]["shown"] == shown
