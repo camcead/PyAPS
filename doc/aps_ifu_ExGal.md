@@ -781,10 +781,13 @@ least `aon_threshold` in `measurement_settings` of `configs/ExGal_configs/ppxf-e
 `*_emippxf_spec_BIN.fits` holds the value as `AONMIN`. With 0 every fitted line is subtracted, as up to version 2.0.
 
 - A fitted line below the threshold is mostly noise or template mismatch; subtracting it moves the indices of galaxies without emission.
-- Each line is judged alone. H-delta and H-gamma are weaker than H-beta and H-alpha, so with weak emission H-beta may be corrected while H-delta stays filled in.
-  With lines of known flux added to four low-resolution LIFU galaxies (S/N 20-60 per bin, H-beta equivalent width 1 Angstrom, case B ratios) H-beta was detected in
-  98 % of the bins, H-gamma in 48 % and H-delta in none. Where the line was not detected, HgA was 0.60 and HdA 0.39 Angstrom too low; at 3 Angstrom H-delta was detected
-  in 52 % of the bins, and HdA was 0.98 too low in the others. **Compare `AON_Hd_4101.73`, `AON_Hg_4340.46` and `AON_Hbeta_4861.32` before using HdA, HdF, HgA or HgF of a spectrum with emission.**
+- **When H-beta is detected, every other fitted Balmer line of that spectrum is subtracted too, also below the threshold.** H-gamma and H-delta are weaker than H-beta and
+  must be there when H-beta is. A Balmer line that was not fitted or has no positive flux is left alone. There is no setting for this.
+- With lines of known flux added to four low-resolution LIFU galaxies (S/N 20-60 per bin, H-beta equivalent width 1 Angstrom, case B ratios), H-beta was detected in 98 % of the
+  bins, H-gamma in 48 % and H-delta in none. The median error of HdA over all bins was -0.39 Angstrom when each line was judged alone and is -0.08 now; that of HgA went from
+  -0.36 to +0.19. At 3 Angstrom one bin in six had an HdA more than 1.1 too low; now 68 % of the bins are within 0.28.
+- Weak emission in a spectrum without a detected H-beta stays in the index and fills it in by about its equivalent width: at 0.5 Angstrom H-beta was not detected in 23 % of
+  the bins, and their Hbeta index is 0.5 too low. **Look at `AON_Hbeta_4861.32` before using the Balmer indices of a spectrum with weak emission.**
 - `EMISSION_EMI` holds all fitted lines, detected or not. `FLUX_EMI - EMISSION_EMI` gives the spectrum with all of them removed.
 
 ### Line strengths: broadening to the LIS resolution and `FWHM_FLAG`

@@ -1470,7 +1470,8 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
     dataHDU.header['APSEMIV'] = ('pPXF_v1.0', 'PyAPS (MOS) EMIPPXF wrapper version')
     dataHDU.header['CSB_EMI'] = (configs['stitched'], 'Combines Spectral Bands Status for EMIPPXF')
     dataHDU.header['AONMIN'] = (aps_line_flux.aon_threshold(emission_config), 'Lines below this AON stay in FLUX_CLEAN_EMI')
-    dataHDU.header['COMMENT'] = 'FLUX_CLEAN_EMI = FLUX_EMI less the lines with AON >= AONMIN'
+    dataHDU.header['COMMENT'] = 'FLUX_CLEAN_EMI = FLUX_EMI less the lines with AON >= AONMIN;'
+    dataHDU.header['COMMENT'] = 'if Hbeta is one of them, less all other fitted Balmer lines too'
 
     # UPDATED: Add per-line kinematics info to spectra header too
     dataHDU.header['PER_LINE_KIN'] = (True, 'Per-line kinematics used (no global V/Sigma)')
@@ -2891,7 +2892,7 @@ def run_ppxf_emi_mos(templates, emi_template, emi_template_unbroadened, log_bin_
             seen = aps_line_flux.lines_with_partners(seen, line_names, emission_fluxes, line_sigmas, line_wavelengths)
             emission_fluxes = aps_line_flux.blank_lines(seen, emission_fluxes, mc_results, formal_error)
         mc_results["emission_detected"] = aps_line_flux.detected_emission(
-            pp.matrix, pp.weights, mc_results["aon"], goodpixels, emission_setup.get('aon_threshold', 4.0))
+            pp.matrix, pp.weights, mc_results["aon"], goodpixels, emission_setup.get('aon_threshold', 4.0), line_names)
 
         return ({"stellar": stellar_sol, "emi": emi_sol},
                 combined_bestfit,

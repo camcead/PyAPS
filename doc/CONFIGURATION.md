@@ -80,7 +80,8 @@ Values: LIFU / mIFU. All are in the settings files of the modes (except `seg2d` 
 | `pca_grids_FR`, `regrid_FR` | see file | see file | FERRE with PCA grids, and spectra on the pixels of the grid ([aps_ferre.md](aps_ferre.md), 4.4 and 4.5); MOS and IFU |
 
 `aon_threshold` (4.0) is in the emission line list, `configs/ExGal_configs/ppxf-emission-lines.yaml`, used by all modes: the amplitude/noise from which an emission line
-is subtracted before the line strengths are measured ([aps_ifu_ExGal.md](aps_ifu_ExGal.md)).
+is subtracted before the line strengths are measured. If H-beta reaches it, the other fitted Balmer lines of that spectrum are subtracted too
+([aps_ifu_ExGal.md](aps_ifu_ExGal.md)).
 
 To go back to one SEP pass with ellipses for a survey, set `seg2d_white_src: "weave"`, `seg2d_star_mask: "False"` and `seg3d: "False"` in its settings file.
 

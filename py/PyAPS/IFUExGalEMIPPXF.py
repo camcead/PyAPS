@@ -1122,7 +1122,7 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
             seen = aps_line_flux.lines_with_partners(seen, line_names, emission_fluxes, line_sigmas, line_wavelengths)
             emission_fluxes = aps_line_flux.blank_lines(seen, emission_fluxes, mc_results, formal_error)
         mc_results["emission_detected"] = aps_line_flux.detected_emission(
-            pp.matrix, pp.weights, mc_results["aon"], goodpixels, emission_setup.get('aon_threshold', 4.0))
+            pp.matrix, pp.weights, mc_results["aon"], goodpixels, emission_setup.get('aon_threshold', 4.0), line_names)
 
         return ({"stellar": stellar_sol, "emi": emi_sol},
                 combined_bestfit,
@@ -4457,7 +4457,8 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
 
     # Comments about structure
     specHDU.header['COMMENT'] = 'EMISSION_EMI contains fitted emission line model'
-    specHDU.header['COMMENT'] = 'FLUX_CLEAN_EMI = FLUX_EMI less the lines with AON >= AONMIN'
+    specHDU.header['COMMENT'] = 'FLUX_CLEAN_EMI = FLUX_EMI less the lines with AON >= AONMIN;'
+    specHDU.header['COMMENT'] = 'if Hbeta is one of them, less all other fitted Balmer lines too'
     specHDU.header['COMMENT'] = f'Main table has columns for ALL {nlines_all} lines'
 
     for n_province, province in enumerate(configs['infiles']):

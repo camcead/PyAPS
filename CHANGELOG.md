@@ -24,7 +24,7 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
   warning 172 -> 24. For MOS, CHI2 and DELTACHI2 are on another scale than before. `doc/aps_rr.md`
 - **Emission lines and stellar kinematics (IFU and MOS):** widths, fluxes and errors corrected; some columns change meaning. H-alpha and [N II] in high-resolution products.
 - **Line strengths (IFU and MOS):** only emission lines with amplitude/noise of at least `aon_threshold` (4, in the emission line list) are subtracted
-  before the indices are measured. Before, every fitted line was subtracted, detected or not. All indices near a line change.
+  before the indices are measured, and with a detected H-beta the other Balmer lines too. Before, every fitted line was subtracted, detected or not. All indices near a line change.
 - **IFU cubes:** arm cubes of different size, places of fibres, noise of summed spaxels, bins.
 - **FERRE:** incomplete runs are never merged; calibrated errors; new meaning of `FLAG_FR`; metallicity columns `MH`.
 - **Stages without any result** are marked: `APSQFLAG` is then not 0 and `APSEMPTY` names them. The job still ends well.
@@ -62,7 +62,11 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
   indices (medians in three galaxies: HdA -0.64, Mgb -0.34, Fe5270 -0.40 Angstrom). Now it is less the lines whose `AON_<line>` is at least `aon_threshold` of
   `configs/ExGal_configs/ppxf-emission-lines.yaml` (4.0, not changed). That setting was only written to the products before. No new parameter. A line with `AON` NaN (not
   observed) is not subtracted. `EMISSION_EMI` and `MODEL_EMI` still hold all fitted lines; `MODEL_CLEAN_EMI` is the continuum as before. The header has the threshold as
-  `AONMIN`. `aon_threshold` 0 gives the former result. A line that is present but below the threshold stays in the index: see `doc/aps_ifu_ExGal.md`. Tests: `tests/test_line_tables.py`.
+  `AONMIN`. `aon_threshold` 0 gives the former result. Tests: `tests/test_line_tables.py`.
+- **With a detected H-beta the other fitted Balmer lines of that spectrum are subtracted too, also below the threshold (IFU and MOS).** Judged alone, H-gamma and H-delta
+  stayed in the spectrum although H-beta was clearly there. With lines of known flux added to four LIFU galaxies (H-beta equivalent width 1 Angstrom) the median error of HdA
+  goes from -0.39 to -0.08 Angstrom and that of HgA from -0.36 to +0.19; Hbeta and the metal indices do not change, nor does a spectrum without a detected H-beta. No new
+  setting; not with `aon_threshold` 0, where all lines are subtracted. Emission without a detected H-beta stays in the index: see `doc/aps_ifu_ExGal.md`.
 - **IFU: excluded spaxels next to Voronoi bin 0 counted as its members.** Excluded spaxels carry minus the number of the nearest bin, and minus 0 is 0. They now
   take the nearest of the other bins (-1 if there is only one bin), so `BIN_ID` of an excluded spaxel is always negative. The bin spectra never held these spaxels;
   `BIN_ID`, `NSPAX` of bin 0 in patches with spatial pre-binning, and the maps change, where there are such spaxels (none in the 141 patches checked). Tests: `tests/test_ifu_binning.py`.
