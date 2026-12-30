@@ -74,6 +74,19 @@ L1_STACKED_LIFU_FILES = [
 L1_STACKED_MULTI_PROV_FILE = PYAPS_DATA + "/L1/20251010/stackcube_3117934.fit"
 
 
+def _colours(payload):
+    """The colour of every point of a sky-map payload (None: no value)."""
+    import base64
+    levels = base64.b64decode(payload["levels"])
+    assert len(levels) == payload.get("n", len(levels))
+    return [None if k == 255 else payload["lut"][k] for k in levels]
+
+
+def _contrib_colours(payload):
+    """The colours of all points of the single exposures, file after file."""
+    return [c for f in payload["files"] for c in _colours({"levels": f["levels"], "lut": payload["lut"]})]
+
+
 def _skip_unless_exists(*paths):
     for p in paths:
         if not Path(p).exists():
@@ -173,7 +186,7 @@ def test_ifu_exgal_map_and_tabs():
     from PyAPS import aps_explorer as ex
     initial_item = ex._route_and_load_l2(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
     assert ex.EXPLORER.kind == "ifu"
-    assert ex._aladin_catalog_points()
+    assert len(ex._sky_points())
     labels = [t.label for t in ex._tabs_for_current(initial_item)]
     assert "Stellar (PPXF)" in labels
     assert "Processing History" in labels
@@ -461,7 +474,7 @@ def test_color_scale_dropdown_wired_for_ifu_l1_mos():
     assert "color-scale-dd" in ids
 
     result, crversion = ex.on_color_scale_change("log", 0)
-    assert result is not no_update and result["buckets"]
+    assert result is not no_update and result["n"]
     assert crversion == 1
     assert ex.ifu_mod.STATE.color_scale == "log"
     # no-op guard
@@ -521,14 +534,14 @@ def test_color_palette_dropdown_wired_and_reaches_catalog():
     assert "color-palette-dd" in ids
 
     payload_default = ex._aladin_catalog_payload()
-    colors_default = {b["color"] for b in payload_default["buckets"]}
+    colors_default = set(_colours(payload_default)) - {None}
 
     try:
         result, crversion = ex.on_color_palette_change("greyscale", 0)
-        assert result is not no_update and result["buckets"]
+        assert result is not no_update and result["n"]
         assert crversion == 1
         assert ex.EXPLORER.color_palette == "greyscale"
-        colors_grey = {b["color"] for b in result["buckets"]}
+        colors_grey = set(_colours(result)) - {None}
         assert colors_grey != colors_default
         assert all(c.startswith("rgb(") for c in colors_grey)
         # no-op guard
@@ -873,7 +886,11 @@ def test_banner_present_with_both_logos_and_version():
     imgs = []
     _find_imgs(banner, imgs)
     assert len(imgs) == 2
-    assert all(img.src.startswith("data:image/png;base64,") for img in imgs)
+    # files with an address of their own, which the browser keeps, not 0.6 MB inside every page
+    client = ex.app.server.test_client()
+    for img in imgs:
+        answer = client.get(img.src)
+        assert answer.status_code == 200 and answer.mimetype == "image/png"
 
     banner_text = str(banner)
     assert "WEAVE Data Explorer" in banner_text
@@ -892,7 +909,6 @@ def test_banner_logos_and_fonts_are_enlarged():
     from PyAPS import aps_explorer as ex
     from dash import html
 
-    assert ex._CAMCEAD_LOGO_URI == ex._logo_data_uri("camCEAD_main_logo.png")
     assert (ex._LOGO_DIR / "camCEAD_main_logo.png").exists()
     assert (ex._LOGO_DIR / "weave_logo.png").exists()
 
@@ -1005,14 +1021,16 @@ def test_graph_config_scrollzoom():
 
 def test_ifu_color_range_round_trips_into_figure():
     _skip_unless_exists(f"{IFU_EXGAL_OUTPATH}/{IFU_EXGAL_HEADNAME}_APS.fits")
-    from PyAPS import aps_IFUviewer as ifu_mod
+    from PyAPS import aps_explorer as ex
 
-    ifu_mod.STATE.load(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
-    assert ifu_mod.STATE.color_vmin is None and ifu_mod.STATE.color_vmax is None
-    ifu_mod.STATE.color_vmin, ifu_mod.STATE.color_vmax = 5.0, 50.0
-    fig = ifu_mod._build_map_figure(ifu_mod.STATE.current_maptype, None)
-    assert fig.data[0].marker.cmin == 5.0
-    assert fig.data[0].marker.cmax == 50.0
+    ex._route_and_load_l2(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
+    st = ex.ifu_mod.STATE
+    assert st.color_vmin is None and st.color_vmax is None
+    st.color_vmin, st.color_vmax = 5.0, 50.0
+    colouring = ex._current_colouring()
+    assert (colouring["vmin"], colouring["vmax"]) == (5.0, 50.0)
+    fig = ex._build_extra_map_figure(st.current_maptype, "linear", None, 5.0, 50.0)
+    assert (fig.data[0].zmin, fig.data[0].zmax) == (5.0, 50.0)
 
 
 def test_color_range_reset_clears_override():
@@ -1030,7 +1048,7 @@ def test_color_range_reset_clears_override():
     ex._route_and_load_l2(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
     ex.ifu_mod.STATE.color_vmin, ex.ifu_mod.STATE.color_vmax = 5.0, 50.0
     catalog, vmin_out, vmax_out, crversion = ex.on_color_range_reset(1, 0)
-    assert catalog is not no_update and catalog["buckets"]
+    assert catalog is not no_update and catalog["n"]
     assert vmin_out is None and vmax_out is None
     assert crversion == 1
     assert ex.ifu_mod.STATE.color_vmin is None
@@ -1051,7 +1069,7 @@ def test_color_range_typed_updates_aladin_catalog():
 
     ex._route_and_load_l2(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
     catalog, crversion = ex.on_color_range_typed(3.0, 40.0, 0)
-    assert catalog is not no_update and catalog["buckets"]
+    assert catalog is not no_update and catalog["n"]
     assert crversion == 1
     assert ex.ifu_mod.STATE.color_vmin == 3.0
     assert ex.ifu_mod.STATE.color_vmax == 40.0
@@ -1105,8 +1123,8 @@ def test_ifu_aladin_target_recenters_on_the_selected_bin():
     the constant field-centre (PATCH_TABLE.X_0/Y_0, the same value on
     every row) regardless of which bin was selected, so clicking a
     different spaxel/bin never actually recentred Aladin on it. Fixed to
-    use the selected bin's own XBIN/YBIN centroid — same convention
-    aps_IFUviewer._build_map_figure uses for its "Selected" marker."""
+    use the selected bin's own XBIN/YBIN centroid — the place the
+    selection marker is drawn at."""
     _skip_unless_exists(f"{IFU_EXGAL_OUTPATH}/{IFU_EXGAL_HEADNAME}_APS.fits")
     from PyAPS import aps_explorer as ex
 
@@ -1223,50 +1241,32 @@ def test_color_range_debounce_enabled():
     assert all(flags), "color-vmin/color-vmax must have debounce=True"
 
 
-def test_aladin_catalog_buckets_all_kinds():
+def test_sky_points_of_all_kinds():
     _skip_unless_exists(f"{MOS_OUTPATH}/{MOS_HEADNAME}_APS.fits",
                          f"{IFU_EXGAL_OUTPATH}/{IFU_EXGAL_HEADNAME}_APS.fits",
                          L1_SMALL_FILE)
     from PyAPS import aps_explorer as ex
     import numpy as np
 
-    def _check(buckets, expect_total):
-        assert buckets
-        total = 0
-        for b in buckets:
-            assert b["color"]
-            assert b["points"]
-            for p in b["points"]:
-                assert np.isfinite(p["ra"]) and 0 <= p["ra"] < 360
-                assert np.isfinite(p["dec"]) and -90 <= p["dec"] <= 90
-                total += 1
-        assert total == expect_total
+    def _check(points):
+        assert np.all((points.ra >= 0) & (points.ra < 360))
+        assert np.all(np.abs(points.dec) <= 90)
+        assert len(points.items) == len(points.ra) == len(points.dec) == len(points.levels) == len(points)
+        assert any(points.colours())
 
     ex._route_and_load_l2(MOS_OUTPATH, MOS_HEADNAME)
-    n_mos = len(ex.mos_mod.STATE.data["class_table"])
-    _check(ex._aladin_catalog_points(), n_mos)
+    _check(ex._sky_points())
+    assert len(ex._sky_points()) == len(ex.mos_mod.STATE.data["class_table"])
 
     ex._route_and_load_l2(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
-    n_ifu = len(ex.ifu_mod.STATE.data["table"]["BIN_ID"])
-    _check(ex._aladin_catalog_points(), n_ifu)
+    _check(ex._sky_points())
+    assert len(ex._sky_points()) == len(ex.ifu_mod.STATE.data["table"]["BIN_ID"])
 
     l1_args = ex.l1_mod._build_arg_parser().parse_args([])
     l1_args.infiles = [L1_SMALL_FILE]
     ex._load_l1(l1_args)
-    n_l1 = len(ex.l1_mod.STATE.targs)
-    buckets_l1 = ex._aladin_catalog_points()
-    total_l1 = sum(len(b["points"]) for b in buckets_l1)
-    assert total_l1 <= n_l1  # some fibres have no coordinates at all (skipped)
-    assert total_l1 > 0
-
-
-def test_aladin_catalog_ifu_bucket_count_capped():
-    _skip_unless_exists(f"{IFU_EXGAL_OUTPATH}/{IFU_EXGAL_HEADNAME}_APS.fits")
-    from PyAPS import aps_explorer as ex
-
-    ex._route_and_load_l2(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
-    buckets = ex._aladin_catalog_points()
-    assert len(buckets) <= ex._ALADIN_N_COLOR_BUCKETS
+    _check(ex._sky_points())
+    assert 0 < len(ex._sky_points()) <= len(ex.l1_mod.STATE.targs)  # a fibre without a position is not drawn
 
 
 def test_aladin_target_and_catalog_update_when_loaded():
@@ -1281,7 +1281,7 @@ def test_aladin_target_and_catalog_update_when_loaded():
     target = ex.update_aladin_target(initial_item, 1)
     assert target is not no_update and target["ra"] is not None
     catalog = ex.update_aladin_catalog(1)
-    assert catalog is not no_update and catalog["buckets"]
+    assert catalog is not no_update and catalog["n"]
 
     ex.EXPLORER.kind = None
     assert ex.update_aladin_target(initial_item, 1) is no_update
@@ -1536,7 +1536,7 @@ def test_aladin_legend_none_when_not_loaded():
 
 def test_aladin_legend_matches_catalog_color_range():
     """Rigorous, not just visual, check that the legend can never disagree
-    with what _aladin_catalog_points() actually plots: independently
+    with what the map actually plots: independently
     recompute the same 1st/99th-percentile vmin/vmax fallback from the raw
     maptype values and compare against what the legend reports, both with
     and without an explicit colour-range override."""
@@ -1554,7 +1554,7 @@ def test_aladin_legend_matches_catalog_color_range():
         expected_vmin, expected_vmax = np.percentile(finite, [1, 99])
         assert info["vmin"] == pytest.approx(expected_vmin)
         assert info["vmax"] == pytest.approx(expected_vmax)
-        assert info["colorscale"] == ex.ifu_mod.select_colorscale(ex.ifu_mod.STATE.current_maptype)
+        assert info["colorscale"] == ex.select_colorscale(ex.ifu_mod.STATE.current_maptype)
 
         # With an explicit override, the legend must track it exactly, not
         # the percentile fallback.
@@ -1585,7 +1585,7 @@ def test_aladin_legend_l1_matches_catalog_defaults():
 def test_aladin_legend_categorical_for_mos():
     """MOS is categorical (Gal/ExGal/Both/None) — exact swatches straight
     from _AVAIL_STYLE, no continuous bar, matching what
-    _aladin_catalog_points's MOS branch colours points with."""
+    the points of the map are coloured with."""
     _skip_unless_exists(f"{MOS_OUTPATH}/{MOS_HEADNAME}_APS.fits")
     from PyAPS import aps_explorer as ex
 
@@ -1598,7 +1598,7 @@ def test_aladin_legend_categorical_for_mos():
 
 def test_mos_color_by_switches_catalog_and_legend_to_continuous():
     """The "Colour Aladin points by" dropdown (item 8: "can we have more
-    options?") must actually change what _aladin_catalog_points/
+    options?") must actually change what _sky_points/
     _aladin_legend_info return — redshift/S/N are continuous, unlike the
     default categorical availability view."""
     _skip_unless_exists(f"{MOS_OUTPATH}/{MOS_HEADNAME}_APS.fits")
@@ -1622,8 +1622,7 @@ def test_mos_color_by_switches_catalog_and_legend_to_continuous():
         assert ex.mos_mod.STATE.color_by == key
         info = ex._aladin_legend_info()
         assert info["kind"] == "continuous"
-        buckets = ex._aladin_catalog_points()
-        assert buckets and all(b["color"] for b in buckets)
+        assert any(ex._sky_points().colours())
         # the shared colour-range control now applies to MOS too
         assert ex._color_range_state() is ex.mos_mod.STATE
         assert ex._aladin_color_range_control() is not None
@@ -1713,8 +1712,7 @@ def test_l1_color_by_switches_catalog_and_legend():
     info = ex._aladin_legend_info()
     assert info["kind"] == "continuous"
     assert info["colorscale"] == "Plasma"
-    buckets = ex._aladin_catalog_points()
-    assert buckets and all(b["color"] for b in buckets)
+    assert any(ex._sky_points().colours())
 
     from dash import no_update
     assert ex.on_l1_color_by_change("snr", 1) is no_update
@@ -2077,19 +2075,17 @@ def test_true_size_radius_off_by_default_and_computed_correctly_when_on():
     ex.EXPLORER.aladin_true_size = False  # restore default for other tests
 
 
-def test_aladin_catalog_payload_always_has_both_keys():
-    """Every writer of aladin-catalog-data must go through
-    _aladin_catalog_payload (not hand-build {"buckets": ...}) or a
-    colour-range/scale/maptype tweak would silently blank out radius_deg
-    on its next fire — same "Dash replaces the whole prop" trap
-    _load_panel_style/_main_panel_style were fixed for earlier."""
+def test_sky_payload_sends_positions_once():
+    """Only a new dataset sends positions. Every other change sends colours for the same points, which the browser recognises by
+    their key."""
     _skip_unless_exists(f"{IFU_EXGAL_OUTPATH}/{IFU_EXGAL_HEADNAME}_APS.fits")
     from PyAPS import aps_explorer as ex
 
     ex._route_and_load_l2(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
-    payload = ex._aladin_catalog_payload()
-    assert set(payload.keys()) == {"buckets", "radius_deg"}
-    assert payload["buckets"]
+    whole, colours = ex._aladin_catalog_payload(positions=True), ex._aladin_catalog_payload()
+    assert {"items", "ra", "dec"} <= set(whole) and not {"items", "ra", "dec"} & set(colours)
+    assert whole["key"] == colours["key"] and whole["n"] == colours["n"] > 0
+    assert whole["size_deg"] and whole["square"]
 
 
 def test_aladin_true_size_toggle_callback():
@@ -2102,13 +2098,12 @@ def test_aladin_true_size_toggle_callback():
         assert ex.EXPLORER.aladin_true_size is False
         result = ex.on_aladin_true_size_toggle(["true"])
         assert result is not no_update
-        assert set(result.keys()) == {"buckets", "radius_deg"}
+        assert result["true_size"] is True and result["size_deg"]
         assert ex.EXPLORER.aladin_true_size is True
-        assert result["radius_deg"] is not None  # IFU: real pixelsize available
         # no-op guard: re-firing with the same effective value changes nothing
         assert ex.on_aladin_true_size_toggle(["true"]) is no_update
         result2 = ex.on_aladin_true_size_toggle([])
-        assert result2["radius_deg"] is None
+        assert result2["true_size"] is False
         assert ex.EXPLORER.aladin_true_size is False
     finally:
         ex.EXPLORER.aladin_true_size = False
@@ -2385,7 +2380,7 @@ def test_stacked_graphs_sized_to_own_figure_height_with_spacer():
     graphs = container.children
     assert len(graphs) == 2
     for g in graphs:
-        assert g.style["height"] == f"{g.figure.layout.height}px"
+        assert g.style["height"] == f"{g.figure['layout']['height']:.0f}px"
     assert "marginBottom" in graphs[0].style   # spacer before the next plot
     assert "marginBottom" not in graphs[1].style  # none needed after the last
 
@@ -2412,16 +2407,16 @@ def test_mos_and_ifu_l2_figures_have_no_fixed_width():
     aps_id = ex.mos_mod.STATE.selected_aps_id
     mos_container = ex.mos_mod.update_tab_content("redrock", aps_id, 1)
     mos_graph = _graph_in(mos_container)
-    assert mos_graph.figure.layout.width is None
-    assert mos_graph.figure.layout.autosize is True
+    assert "width" not in mos_graph.figure["layout"]
+    assert mos_graph.figure["layout"]["autosize"] is True
 
     _skip_unless_exists(f"{IFU_EXGAL_OUTPATH}/{IFU_EXGAL_HEADNAME}_APS.fits")
     ex._route_and_load_l2(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
     bin_id = int(ex.ifu_mod.STATE.data["table"]["BIN_ID"][0])
     ifu_container = ex.ifu_mod.update_tab_content("spectrum", bin_id, 1)
     ifu_graph = _graph_in(ifu_container)
-    assert ifu_graph.figure.layout.width is None
-    assert ifu_graph.figure.layout.autosize is True
+    assert "width" not in ifu_graph.figure["layout"]
+    assert ifu_graph.figure["layout"]["autosize"] is True
 
 
 def test_mos_and_ifu_l2_graphs_get_explicit_pixel_height_style():
@@ -2459,18 +2454,18 @@ def test_mos_and_ifu_l2_graphs_get_explicit_pixel_height_style():
     aps_id = ex.mos_mod.STATE.selected_aps_id
     mos_container = ex.mos_mod.update_tab_content("redrock", aps_id, 1)
     mos_graph = _graph_in(mos_container)
-    real_height = mos_graph.figure.layout.height
+    real_height = mos_graph.figure["layout"]["height"]
     assert real_height is not None
-    assert mos_graph.style["height"] == f"{real_height}px"
+    assert mos_graph.style["height"] == f"{real_height:.0f}px"
 
     _skip_unless_exists(f"{IFU_EXGAL_OUTPATH}/{IFU_EXGAL_HEADNAME}_APS.fits")
     ex._route_and_load_l2(IFU_EXGAL_OUTPATH, IFU_EXGAL_HEADNAME)
     bin_id = int(ex.ifu_mod.STATE.data["table"]["BIN_ID"][0])
     ifu_container = ex.ifu_mod.update_tab_content("spectrum", bin_id, 1)
     ifu_graph = _graph_in(ifu_container)
-    real_height = ifu_graph.figure.layout.height
+    real_height = ifu_graph.figure["layout"]["height"]
     assert real_height is not None
-    assert ifu_graph.style["height"] == f"{real_height}px"
+    assert ifu_graph.style["height"] == f"{real_height:.0f}px"
 
 
 def test_tab_plot_scrollboxes_use_persistent_scrollbar_class():
@@ -2561,7 +2556,7 @@ def test_slit_explorer_callback_listens_to_aladin_catalog_data():
 
     entry = ex.app.callback_map["slit-explorer-container.children"]
     input_ids = {i["id"] for i in entry["inputs"]}
-    assert "aladin-catalog-data" in input_ids
+    assert "map-version" in input_ids and "color-range-version" in input_ids  # quantity; range and scale
     assert "selected-item" in input_ids
     assert "dataset-version" in input_ids
 
@@ -2660,15 +2655,9 @@ def test_contributing_fibre_positions_state_method_and_dedup_note():
     assert len(payload["files"]) == 16
     assert "RED" in payload["files"][0]["label"] and "BLUE" in payload["files"][0]["label"]
     assert payload["radius_deg"] == ex._CONTRIB_MARKER_RADIUS_DEG  # real angular size again
-    # Flattened to one point-list per file (each point carrying its own
-    # colour), not one nested list per (file, colour-bucket) pair — see
-    # _contrib_exposures_payload's own docstring for why (confirmed live
-    # that A.circle's per-shape `color` option works, cutting overlay
-    # object count from up to files*buckets down to just one per file).
-    assert all("points" in f and "buckets" not in f for f in payload["files"])
-    colors = {p["color"] for f in payload["files"] for p in f["points"]}
+    colors = set(_contrib_colours(payload))
     assert len(colors) > 1  # actually multiple distinct colours, not one flat colour
-    total_points = sum(len(f["points"]) for f in payload["files"])
+    total_points = len(_contrib_colours(payload))
     assert total_points == 16 * 600  # every fibre from every file present (all files, always)
     note = ex._contrib_exposures_note_text(payload)
     note_text = str(note)
@@ -2699,11 +2688,11 @@ def test_contrib_exposures_colour_matches_main_catalog():
 
     l1_mod.STATE.color_by = "flux"
     payload_flux = ex._contrib_exposures_payload()
-    colors_flux = {p["color"] for f in payload_flux["files"] for p in f["points"]}
+    colors_flux = _contrib_colours(payload_flux)
 
     l1_mod.STATE.color_by = "snr"
     payload_snr = ex._contrib_exposures_payload()
-    colors_snr = {p["color"] for f in payload_snr["files"] for p in f["points"]}
+    colors_snr = _contrib_colours(payload_snr)
 
     # Different colour-by must actually change what gets drawn here too —
     # if this overlay were still colouring by file (or some fixed
@@ -2764,13 +2753,13 @@ def test_contrib_exposures_legend_checkbox_present_and_payload_always_full():
     # driven now, a fixed per-file swatch would just be misleading.
     assert all(isinstance(opt["label"], str) for opt in checklist.options)
 
-    total_before = sum(len(f["points"]) for f in payload["files"])
+    total_before = len(_contrib_colours(payload))
     assert total_before == 16 * 600
 
     # A second call — nothing about selection can ever reduce this any
     # more, there is no selection state left server-side to consult.
     payload2 = ex._contrib_exposures_payload()
-    total_after = sum(len(f["points"]) for f in payload2["files"])
+    total_after = len(_contrib_colours(payload2))
     assert total_after == total_before
 
     ex.EXPLORER.contrib_exposures_on = False
@@ -2808,10 +2797,9 @@ def test_contrib_exposures_toggle_is_clientside_not_serverside():
     input_ids = {i["id"] for i in entry["inputs"]}
     assert input_ids == {"contrib-legend-checklist"}
 
-    import inspect
-    src = inspect.getsource(ex)
-    assert "_contribCheckedFiles = checked_files" in src
-    assert "_contribApplyVisibility" in src
+    from pathlib import Path
+    src = (Path(ex.__file__).parent / "assets" / "explorer_sky.js").read_text(encoding="utf-8")
+    assert "showExposures" in src
     assert ".show()" in src and ".hide()" in src
 
 
@@ -3135,17 +3123,17 @@ def test_flux_cube_figure_z_axis_aspect_is_stretched_not_cubic():
     import numpy as np
     from PyAPS.apsPlot.flux_cube import flux_cube_figure, _Z_ASPECT_STRETCH
 
-    ra = np.array([10.0, 10.01])
-    dec = np.array([40.0, 40.01])
+    ra, dec = (g.ravel() for g in np.meshgrid(10.0 + 0.01 * np.arange(6), 40.0 + 0.01 * np.arange(6)))
     wave = np.linspace(4000.0, 5000.0, 50)
-    flux_matrix = np.random.default_rng(0).normal(size=(2, 50))
-    items = np.array([1, 2])
+    flux_matrix = np.random.default_rng(0).normal(size=(36, 50))
+    items = np.arange(36)
 
     fig = flux_cube_figure(ra, dec, wave, flux_matrix, items, shape="square")
     assert fig.layout.scene.aspectmode == "manual"
     ratio = fig.layout.scene.aspectratio
-    assert ratio.x == pytest.approx(1.0)
+    # the field keeps its shape on the sky: a degree of RA is shorter than one of declination
     assert ratio.y == pytest.approx(1.0)
+    assert ratio.x == pytest.approx(np.cos(np.radians(40.0)), abs=0.05)
     assert ratio.z == pytest.approx(_Z_ASPECT_STRETCH)
     assert ratio.z > ratio.x  # genuinely "longer along z", not cubic
 
@@ -4048,19 +4036,13 @@ def test_banner_shows_the_template_set_and_templatesz_reports_it(tmp_path, monke
 
 
 def test_dss_background_source_is_chosen_in_the_browser_with_a_fallback():
-    """The DSS background (2026-11-06): the survey is no longer the bare CDS id 'P/DSS2/color'
-    (Aladin Lite resolves that through CDS only; where CDS cannot be reached the map stays grey on
-    "DSS colored loading..." for ever). The browser probes ESA Sky's mirror of the same HiPS first,
-    then CDS, and falls back to the old id when neither answers. Static check of the clientside callback."""
+    """The DSS image comes from ESA Sky's mirror, else from CDS (which is not reachable from everywhere), and only while its box is
+    ticked. The map itself starts on an empty sky of our own, so it never waits for either."""
     import pathlib
-    src = (pathlib.Path(__file__).resolve().parents[1] / "py" / "PyAPS" / "aps_explorer.py").read_text(encoding="utf-8")
-    assert "survey: window._dssSurvey," in src
-    assert "survey: 'P/DSS2/color'," not in src, "the survey must come from the probe, not a fixed CDS id"
+    src = (pathlib.Path(__file__).resolve().parents[1] / "py" / "PyAPS" / "assets" / "explorer_sky.js").read_text(encoding="utf-8")
     esa = src.index("https://skies.esac.esa.int/DSSColor")
     cds = src.index("https://alasky.cds.unistra.fr/DSS/DSSColor")
     assert esa < cds, "ESA Sky mirror is asked first, CDS second"
-    assert "url: 'P/DSS2/color'" in src, "last resort = the previous behaviour"
-    assert "'/properties'" in src and "mode: 'cors'" in src
-    # aladin.js must not be created before the source is chosen, and the probe must be able to start it
-    assert "if (!window._dssSurvey)" in src and "window._dssOnReady" in src
+    assert '"/properties"' in src and 'mode: "cors"' in src
+
 

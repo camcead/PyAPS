@@ -188,13 +188,12 @@ def _fake_fwhm_cache(n_fibers, n_wave=200):
     return aps_ids, wave, fiber_fwhm, global_fwhm
 
 
-def _count_cloud_traces(fig):
-    """"Cloud" traces are the thin grey unlabelled ones — everything except
-    the always-drawn "Global FWHM" trace and any highlighted-fibre trace."""
-    return sum(
-        1 for tr in fig.data
-        if tr.name not in ("Global FWHM",) and not (tr.name or "").startswith("Fibre ")
-    )
+def _count_cloud_curves(fig):
+    """The background curves are one line with a gap after each curve: count the gaps. The other traces are "Global FWHM" and the
+    highlighted fibre."""
+    cloud = [tr for tr in fig.data if tr.name != "Global FWHM" and not (tr.name or "").startswith("Fibre ")]
+    assert len(cloud) <= 1  # per arm, and these figures have one
+    return sum(int(np.isnan(np.asarray(tr.y)).sum()) for tr in cloud)
 
 
 def test_fwhm_overview_caps_cloud_traces_for_large_fiber_counts():
@@ -206,7 +205,7 @@ def test_fwhm_overview_caps_cloud_traces_for_large_fiber_counts():
     aps_ids, wave, fiber_fwhm, global_fwhm = _fake_fwhm_cache(30832)
     fig = fwhm_overview_figure(["Arm0"], [wave], fiber_fwhm, global_fwhm, aps_ids)
 
-    n_cloud = _count_cloud_traces(fig)
+    n_cloud = _count_cloud_curves(fig)
     assert n_cloud <= _MAX_CLOUD_FIBERS
     assert n_cloud > 0  # didn't accidentally drop the cloud entirely
     assert "showing" in fig.layout.title.text and "of 30,832 fibres" in fig.layout.title.text
@@ -224,9 +223,24 @@ def test_fwhm_overview_does_not_subsample_small_fiber_counts():
     aps_ids, wave, fiber_fwhm, global_fwhm = _fake_fwhm_cache(n)
     fig = fwhm_overview_figure(["Arm0"], [wave], fiber_fwhm, global_fwhm, aps_ids)
 
-    n_cloud = _count_cloud_traces(fig)
+    n_cloud = _count_cloud_curves(fig)
     assert n_cloud == n
     assert "showing" not in fig.layout.title.text
+
+
+def test_fwhm_overview_draws_a_shared_curve_once():
+    """All spaxels of a stacked cube share one curve; it is drawn once and nothing is reported as left out."""
+    from PyAPS.apsPlot.fwhm import fwhm_overview_figure
+
+    wave = np.linspace(4700.0, 5400.0, 1000)
+    curve = [2.0 + 1e-4 * (wave - 4700.0)]
+    aps_ids = list(range(1, 30001))
+    fig = fwhm_overview_figure(["Arm0"], [wave], {a: curve for a in aps_ids}, [np.ones(1000)], aps_ids)
+    assert _count_cloud_curves(fig) == 1
+    assert "showing" not in fig.layout.title.text
+    x, y = np.asarray(fig.data[0].x)[:-1], np.asarray(fig.data[0].y)[:-1]
+    np.testing.assert_allclose(y, np.interp(x, wave, curve[0]), rtol=1e-6)
+    assert x[0] == wave[0] and x[-1] == wave[-1]
 
 
 def test_fwhm_overview_highlighted_fiber_always_included_even_when_capped():
