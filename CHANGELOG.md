@@ -18,6 +18,11 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Changed (IFU: the cube-based seg3d is off in the LIFU settings, 2026-12-30)
+
+- `configs/ExGal_configs/LIFU*.json`: `seg3d` "True" -> "False". Its detections could not be confirmed
+  reliably. It stays available by setting.
+
 ### Fixed (FERRE: runs of ferre.x that do not finish, 2026-12-30)
 
 - **An older fault, in every version so far:** when a `ferre.x` died before its end (killed for memory, for example), the results
