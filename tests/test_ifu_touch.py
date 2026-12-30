@@ -31,9 +31,9 @@ def test_one_object_cut_in_two_is_joined():
 
 
 def test_a_faint_piece_that_touches_two_galaxies_does_not_make_them_one():
-    image = blob(35, 50, 6.0, 60.0) + blob(62, 50, 6.0, 50.0)
+    image = blob(35, 50, 6.0, 60.0) + blob(62, 50, 6.0, 50.0)     # a deep dip between them
     segmap, _two = halves(image, 48)
-    segmap[(image > 1.0) & (np.indices(SHAPE)[0] < 45)] = 3                # the southern edge of both
+    segmap[:, 47:51][image[:, 47:51] > 0.5] = 3             # a narrow bridge: no real dip from it to either
     objects = np.zeros(3, dtype=_two.dtype)
     for k in (1, 2, 3):
         for name, value in touch.measure(image, segmap == k).items():

@@ -368,8 +368,14 @@ class FieldRules:
         self.stars = dict(ra=np.array([]), dec=np.array([]), g=np.array([]),
                           source_id=np.array([], np.int64), provenance={})
         if use_gaia:
-            self.stars = stars_of_field(wcs, shape, observation_mjd(infile),
-                                        self.outpath / (headname + "_gaia.json"), self.galaxies, query=query)
+            saved = self.outpath / (headname + "_gaia.json")        # made once per field; a rerun takes the same stars
+            had = saved.is_file()
+            self.stars = stars_of_field(wcs, shape, observation_mjd(infile), saved, self.galaxies, query=query)
+            origin = self.stars["provenance"]
+            print("Gaia catalogue: %s" % ("NONE for this field: a later run may find stars and give other patches"
+                                          if "error" in origin else "%s of %s (%s)" % (
+                                              "the one saved with the products" if had else "queried and saved",
+                                              origin.get("date"), origin.get("service"))))
         self.star_patches = bool(star_patches)
         self.position = aps_ifu_positions.record([str(infile)]) if self.star_patches and use_gaia else None
         self.moved = None          # (east, north) arcsec applied to the stars for the cube's position pair

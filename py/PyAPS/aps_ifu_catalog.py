@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import time
 import urllib.parse
 import urllib.request
 
@@ -162,6 +163,9 @@ def query_gaia(ra, dec, radius_deg, read=_read):
 
 
 # ---------------------------------------------------------------------- saved catalogue
+RETRY_SECONDS = 20.0         # wait before the services are asked a second time
+
+
 def _table(rows):
     if rows:
         return Table(rows=rows, names=COLUMNS)
@@ -209,7 +213,14 @@ def get_catalogue(ra, dec, radius_deg, path, query=query_gaia):
                   "request": adql(float(ra), float(dec), float(radius_deg)),
                   "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
     try:
-        rows, service, text = query(ra, dec, radius_deg)
+        try:
+            rows, service, text = query(ra, dec, radius_deg)
+        except CatalogueError as error:          # an archive that is busy often answers a little later
+            if "truncated" in str(error):
+                raise
+            print("Gaia catalogue: %s; asked once more in %.0f s" % (error, RETRY_SECONDS))
+            time.sleep(RETRY_SECONDS)
+            rows, service, text = query(ra, dec, radius_deg)
     except CatalogueError as error:
         print("WARNING: no Gaia catalogue for this field: %s" % error)
         provenance["error"] = str(error)

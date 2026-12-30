@@ -64,22 +64,25 @@ def resolve(data, segmap, objects, light, rms, fraction=DIP_FRACTION, sigma=DIP_
             k = group[k]
         return k
 
-    saddles, joins, apart = [], [], set()
-    for i, j in touching_pairs(segmap):
+    def dip(i, j):
+        """(fainter, brighter, how far the light falls between their peaks, whether that is a real dip)"""
         faint, bright = (i, j) if peak[i][2] <= peak[j][2] else (j, i)
         depth = seg.prominence(light, peak[faint][:2], [peak[bright][:2]], 0.5)
-        if depth < max(fraction * peak[faint][2], sigma * float(np.median(rms))):
-            joins.append((depth / max(peak[faint][2], 1e-30), faint, bright))
-        else:
+        return faint, bright, depth, depth >= max(fraction * peak[faint][2], sigma * float(np.median(rms)))
+
+    saddles, joins = [], []
+    for i, j in touching_pairs(segmap):
+        faint, bright, depth, real = dip(i, j)
+        if real:
             saddles.append((faint, bright, peak[faint][2] - depth))
-            apart.add((faint, bright))
+        else:
+            joins.append((depth / max(peak[faint][2], 1e-30), faint, bright))
     # the shallowest dip first; a piece between two objects goes to one of them and never makes them one
     for _depth, faint, bright in sorted(joins):
-        a, b = root(faint), root(bright)
-        if a == b or any({root(i), root(j)} == {a, b} for i, j in apart):
-            continue
-        low, high = (a, b) if peak[a][2] <= peak[b][2] else (b, a)
-        group[low] = high
+        a, b = root(faint), root(bright)            # the brightest piece of each
+        if a != b and not dip(a, b)[3]:
+            low, high = (a, b) if peak[a][2] <= peak[b][2] else (b, a)
+            group[low] = high
     heads = sorted({root(k) for k in peak})
     new = {head: index for index, head in enumerate(heads)}
     out = np.zeros_like(segmap)
