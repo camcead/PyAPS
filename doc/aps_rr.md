@@ -1311,7 +1311,7 @@ later calls in the same process.
 | `--rr_conflict_cut` | 100 | inf |
 
 **Header keys.** Both extensions of every Redrock product say how it was made: `RRPROF` (profile), `RRSOLVER`, `RRARMBAL`,
-`RRSKYVAR`, `RRSKYN` (number of sky residual shapes fitted), `RRDUST`, `RRRANGE`, `RRSWAP`, `RRCONFL`, `RRGAPCUT`,
+`RRSKYVAR`, `RREDGE` (`off`, `ok` or `masked`, see below), `RRSKYN` (number of sky residual shapes fitted), `RRDUST`, `RRRANGE`, `RRSWAP`, `RRCONFL`, `RRGAPCUT`,
 `RRTCHINT`, `RRASHINT`.
 
 **CHI2 and DELTACHI2 are on another scale with this profile.** Without the arm balancing they use the errors of the L1
@@ -1343,6 +1343,27 @@ offset and slope per arm, not the step and the sky shapes.
   continuum level of the sky fibres scatters by more than the level of the faint targets, with a solar spectrum.
 
 With fewer than 10 sky fibres nothing is added.
+
+**Lost flux at the red end of the blue arm (`--rr_edge_loss True`, `APS_RR_EDGE_LOSS=1`; MOS LR; off by default, not in the profile).**
+In L1 files of 9 to 16 March 2026 (MOS and LIFU, blue LR arm) the flux rises by about 14 % near 5790 A and then falls to 20-35 % of the right
+level at 5922 A. The counts are lost, in the sky as well; the sensitivity function is the usual one and the red arm is
+normal. The files of 8 March and of 28 March on are normal, those between are not checked. Next to a normal red arm this looks like the Lyman-alpha break of a QSO at z = 3.86, and stars
+become QSOs, most of them without a mark because the fit is really better. The per-arm solver hides the step, not the fault.
+
+With the option the whole file is tested: the median over the fibres of flux(5900-5922 A) / flux(5600-5750 A). Below 0.7 (by three
+times its error, at least 5 fibres) 5765 A to the end of the blue arm is masked in all fibres, a warning is printed and `RREDGE` is
+`masked`. A real break in one spectrum does not move the median. The loss differs from fibre to fibre (16-84 %: 0.2 to 0.5 in one
+file), so it is masked and not divided out. Files that pass are not changed. IFU cubes and the other APS modules are not covered.
+
+Development targets of the affected files, profile `measured`:
+
+| Targets | n | right, off | right, on | silent, off | silent, on |
+|---|---|---|---|---|---|
+| Stars of the four fields near the plane, used before | 66 | 51 | 65 | 10 | 0 |
+| More stars of three of these fields, drawn after the option was fixed | 180 | 167 | 180 | 6 | 0 |
+| QSOs, stars and a galaxy, faint field away from the plane | 60 | 28 | 30 | 9 | 8 |
+
+The same 180 stars with the profile `legacy`: 150 right, 28 silent.
 
 **Galactic dust (`--rr_dust star|all`, MOS, tied solver).** Redrock's templates are free of dust. With one set of
 coefficients for all arms a reddened star has no matching STAR template and is taken for a QSO at z 3 to 6.6, whose

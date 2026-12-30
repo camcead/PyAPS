@@ -126,6 +126,31 @@ def test_sky_components():
     assert abs(np.median(b[520:, 0]) / np.median(b[:480, 0]) - 5) < 1
 
 
+def lost_edge(la):
+    """Flux ratio of a file that lost light at the red end of the blue arm, as measured."""
+    return np.interp(la, [5750, 5765, 5785, 5820, 5850, 5885, 5900, 5922], [1.0, 1.06, 1.14, 1.0, 0.86, 0.78, 0.7, 0.25])
+
+
+def test_arm_edge_loss():
+    rng = np.random.default_rng(7)
+    la = np.arange(3650.0, 5922.0, 0.5)
+    level = rng.uniform(1, 30, 60)
+    colour = 1 + rng.uniform(-0.3, 0.3, (60, 1)) * (la - 5000) / 1000
+    iv = np.ones((60, len(la)))
+    good = level[:, None] * colour + rng.normal(0, 1, iv.shape)
+    ratio, n, lost = aps_utils.arm_edge_loss(la, good, iv)
+    assert n > 50 and abs(ratio - 1) < 0.1 and not lost
+    ratio, n, lost = aps_utils.arm_edge_loss(la, level[:, None] * colour * lost_edge(la) + rng.normal(0, 1, iv.shape), iv)
+    assert lost and 0.3 < ratio < 0.6
+    qso = good.copy()
+    qso[:20, la > 5880] *= 0.3                             # real breaks in a third of the objects
+    assert not aps_utils.arm_edge_loss(la, qso, iv)[2]
+    assert not aps_utils.arm_edge_loss(la, (good * lost_edge(la))[:4], iv[:4])[2]                 # too few fibres
+    assert aps_utils.arm_edge_loss(la, rng.normal(0, 1, iv.shape), iv)[1:] == (0, False)          # empty fibres
+    iv[:, la > 5880] = 0
+    assert not aps_utils.arm_edge_loss(la, good, iv)[2]
+
+
 def test_conflict_mark():
     from astropy.table import Table
     z, chi = np.linspace(0, 1, 101), np.full(101, 50.0)

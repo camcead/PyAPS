@@ -167,5 +167,12 @@ bad_overlap_epsilon = 0.2
 bad_overlap_fault_epsilon = 0.5
 ## fewer common pixels than this: no judgement, the arms are averaged
 bad_overlap_min_pixels = 20
+## Loss of flux at the red end of the blue LR arm in MOS files (aps_utils.arm_edge_loss; opt-in, APSOB mask_edge_loss).
+## Median over the fibres of flux(edge) / flux(reference): 0.91 to 1.18 in 72 normal files (57 observations, 2025 and 2026), 0.29 to
+## 0.52 in the four of March 2026 with the loss. The masked range starts where these leave the range of the normal ones. Angstrom, vacuum.
+edge_loss_reference = [5600.0,5750.0]
+edge_loss_edge = [5900.0,5922.0]
+edge_loss_cut = 0.7
+edge_loss_mask = [5765.0,6000.0]
 ## Define the default bad overlap mask region in wavelenght
 bad_overlap_mask = [5800.0,6800.0]

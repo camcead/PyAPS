@@ -1277,7 +1277,7 @@ Supertargets: <PREFIX>WVE_<CNAME>_<ID>_<ARMS>_<RESBIN>[_<PATCH>]_APS.fits
 | 28 | APS_CLASS_HINT_USED | Class chosen with a hint (information) | None |
 
 Bits 16-26 are the history of the APS archetype fallback (see `aps_rr.md`). The settings of the Redrock run, which also fix the
-scale of CHI2 and DELTACHI2, are in the header keys `RRPROF`, `RRSOLVER`, `RRARMBAL`, `RRSKYVAR`, `RRSKYN`, `RRDUST`, `RRRANGE`,
+scale of CHI2 and DELTACHI2, are in the header keys `RRPROF`, `RRSOLVER`, `RRARMBAL`, `RRSKYVAR`, `RREDGE`, `RRSKYN`, `RRDUST`, `RRRANGE`,
 `RRSWAP`, `RRCONFL`, `RRGAPCUT`, `RRTCHINT` and `RRASHINT` of the classification products.
 
 ### Observation Types (OBSTYPE)

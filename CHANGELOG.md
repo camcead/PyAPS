@@ -5,6 +5,7 @@ All notable changes to PyAPS are documented here. The format follows
 [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR`, patch releases as `MAJOR.MINOR.PATCH`).
 
 ## Unreleased (rr step 1)
+- `aps_rr.py --rr_edge_loss True` / `APS_RR_EDGE_LOSS=1` (MOS LR, off by default): L1 files of 9 to 16 March 2026 have lost up to 80 % of the flux at the red end of the blue arm, and stars then become QSOs at z = 3.86. The option tests the whole file and masks that end if the flux is lost; other files do not change. Header key `RREDGE`. See `doc/aps_rr.md`.
 - Redrock: options rr_swap_rule (off/flag/keep) and rr_gap_cut; mark is ZWARN bits 2 and 27 (`choose` sets bit 28); rr_arm_balance (default on); rr_class_hint and rr_astrom_hint (off/warn/choose); DELTACHI2 recomputed after a swap. Off by default.
 - Redrock: `rr_astrom_hint` never acted: it looked for the files without their folder. Fixed.
 - Redrock: `rr_solver tied` (shared template coefficients plus level terms per arm and CCD), `rr_sky_var` (variance and shapes of the sky residuals from the sky fibres, MOS), `rr_swap_rule none`, `rr_conflict_cut`, and `rr_profile measured`, which sets them per observing mode. All off by default.

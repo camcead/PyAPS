@@ -310,6 +310,12 @@ _RR_ARM_BALANCE = _os.environ.get('APS_RR_ARM_BALANCE', '1').lower() not in ('0'
 _RR_SKY_VAR = _os.environ.get('APS_RR_SKY_VAR', '0').lower() not in ('0', 'false', 'no', 'off')
 
 
+# Mask the red end of the blue LR arm in MOS files that have lost flux there (APSOB mask_edge_loss). Set by
+# rrweave_worker(rr_edge_loss=), --rr_edge_loss or APS_RR_EDGE_LOSS.
+_RR_EDGE_LOSS = _os.environ.get('APS_RR_EDGE_LOSS', '0').lower() not in ('0', 'false', 'no', 'off')
+_EDGE_LOSS_SEEN = {}     # of the present run: arm index: (median flux ratio, fibres used, masked)
+
+
 # Galactic dust in the templates ('tied' solver, MOS). 'star': STAR templates are reddened by the E(B-V) that fits best, 'all':
 # also GALAXY and QSO templates. The SFD map value of the line of sight is a prior (_dust_penalty): a star can be anywhere in
 # front of that dust, a galaxy or QSO is behind all of it, but the map can be wrong. The data are not changed. Set by rrweave_worker(rr_dust=), --rr_dust or APS_RR_DUST.
@@ -354,7 +360,7 @@ _PROFILES = {'measured': {
 
 # Module switches that one run may change; rrweave_worker puts them back when it ends.
 _SWITCHES = ('_RR_SOLVER', '_RR_SWAP_RULE', '_RR_GAP_CUT', '_RR_ARM_BALANCE', '_RR_CLASS_HINT', '_RR_ASTROM_HINT',
-             '_RR_SKY_VAR', '_RR_CONFLICT_CUT', '_RR_DUST', '_RR_RANGE_PRIOR', '_RR_PROFILE')
+             '_RR_SKY_VAR', '_RR_CONFLICT_CUT', '_RR_DUST', '_RR_RANGE_PRIOR', '_RR_EDGE_LOSS', '_RR_PROFILE')
 
 
 def _keeps_switches(func):
@@ -392,6 +398,8 @@ def _switch_cards():
             'RRSOLVER': (_RR_SOLVER, 'multi-arm solver (perarm, joint, tied)'),
             'RRARMBAL': (bool(_RR_ARM_BALANCE), 'arms rescaled to equal weight'),
             'RRSKYVAR': (bool(_RR_SKY_VAR), 'sky fibre residual terms used'),
+            'RREDGE': ('masked' if any(v[2] for v in _EDGE_LOSS_SEEN.values()) else 'ok' if _EDGE_LOSS_SEEN else 'off',
+                       'flux loss at red end of blue arm (off: no test)'),
             'RRSKYN': (int(sky), 'number of sky residual shapes in the fit'),
             'RRDUST': (_RR_DUST, 'Galactic dust in templates (off, star, all)'),
             'RRRANGE': (bool(_RR_RANGE_PRIOR), 'classes compared with the search range prior'),
@@ -1431,7 +1439,9 @@ def read_spectra(infiles, aps_ids=None, targsrvy= None, targclass = None, mask_a
         skysub_mask_residuals=skysub_mask_residuals,
         spaxel_weighted_lsf=spaxel_weighted_lsf, extinction_corr=extinction_corr,
         extinction_ebv_scale=extinction_ebv_scale, extinction_mapdir=extinction_mapdir,
-        normalize_ivar=_RR_ARM_BALANCE, sky_residual_var=_RR_SKY_VAR)
+        normalize_ivar=_RR_ARM_BALANCE, sky_residual_var=_RR_SKY_VAR, mask_edge_loss=_RR_EDGE_LOSS)
+    _EDGE_LOSS_SEEN.clear()
+    _EDGE_LOSS_SEEN.update(getattr(_APSOB, '_edge_loss', {}))
 
 
     # spec = _APSOB.data()[_APSOB.apstoid(778)].spectra[1]
@@ -3183,16 +3193,16 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
     star_z_prior_sigma=None, rr_solver=None, raise_errors=False,
     rr_swap_rule=None, rr_gap_cut=None, rr_arm_balance=None,
     rr_class_hint=None, rr_astrom_hint=None, rr_sky_var=None,
-    rr_conflict_cut=None, rr_profile=None, rr_dust=None, rr_range_prior=None):
+    rr_conflict_cut=None, rr_profile=None, rr_dust=None, rr_range_prior=None, rr_edge_loss=None):
 
     """
     Function description:
 
     """
 
-    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT, _RR_ARM_BALANCE, _RR_CLASS_HINT, _RR_ASTROM_HINT, _RR_SKY_VAR, _RR_CONFLICT_CUT, _RR_DUST, _RR_RANGE_PRIOR, _RR_PROFILE
+    global _RR_SOLVER, _RR_SWAP_RULE, _RR_GAP_CUT, _RR_ARM_BALANCE, _RR_CLASS_HINT, _RR_ASTROM_HINT, _RR_SKY_VAR, _RR_CONFLICT_CUT, _RR_DUST, _RR_RANGE_PRIOR, _RR_EDGE_LOSS, _RR_PROFILE
     given = {name for name, value in (('_RR_SOLVER', rr_solver), ('_RR_SWAP_RULE', rr_swap_rule), ('_RR_SKY_VAR', rr_sky_var),
-                                      ('_RR_ARM_BALANCE', rr_arm_balance), ('_RR_CONFLICT_CUT', rr_conflict_cut), ('_RR_DUST', rr_dust), ('_RR_RANGE_PRIOR', rr_range_prior)) if value is not None}
+                                      ('_RR_ARM_BALANCE', rr_arm_balance), ('_RR_CONFLICT_CUT', rr_conflict_cut), ('_RR_DUST', rr_dust), ('_RR_RANGE_PRIOR', rr_range_prior), ('_RR_EDGE_LOSS', rr_edge_loss)) if value is not None}
     if rr_profile is not None:
         _RR_PROFILE = str(rr_profile).lower()
     _use_profile(_RR_PROFILE, infiles, given)
@@ -3227,6 +3237,8 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
         _RR_SOLVER = str(rr_solver).lower()
     if _RR_SOLVER not in _SOLVERS:
         raise ValueError("rr_solver must be one of %s, not %r" % (_SOLVERS, _RR_SOLVER))
+    if rr_edge_loss is not None:
+        _RR_EDGE_LOSS = bool(rr_edge_loss)
     if rr_sky_var is not None:
         _RR_SKY_VAR = bool(rr_sky_var)
     print("  [APS] multi-arm Redrock chi2 solver: %s" % _RR_SOLVER)
@@ -4042,6 +4054,8 @@ def rrweave(options=None, comm=None):
             (("--rr_range_prior",), dict(type=str2bool, default=None, required=False,
                                      help="compare the classes by chi2 + 2 ln(redshift range searched) instead of chi2 alone. "
                                           "Default: $APS_RR_RANGE_PRIOR or off.")),
+            (("--rr_edge_loss",), dict(type=str2bool, default=None, required=False,
+                                     help="MOS LR: mask the red end of the blue arm if the whole file has lost flux there. Default: $APS_RR_EDGE_LOSS or off.")),
             (("--rr_sky_var",), dict(type=str2bool, default=None, required=False,
                                      help="add the excess variance of the sky fibres of the same file (sky line "
                                           "residuals) to all spectra. Default: $APS_RR_SKY_VAR or off.")),
@@ -4196,7 +4210,7 @@ def rrweave(options=None, comm=None):
         extinction_corr=args.extinction_corr, extinction_ebv_scale=args.extinction_ebv_scale, extinction_mapdir=args.extinction_mapdir,
         star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_swap_rule=args.rr_swap_rule, rr_gap_cut=args.rr_gap_cut,
         rr_arm_balance=args.rr_arm_balance, rr_class_hint=args.rr_class_hint,
-        rr_astrom_hint=args.rr_astrom_hint, rr_sky_var=args.rr_sky_var,
+        rr_astrom_hint=args.rr_astrom_hint, rr_sky_var=args.rr_sky_var, rr_edge_loss=args.rr_edge_loss,
         rr_conflict_cut=args.rr_conflict_cut, rr_profile=args.rr_profile, rr_dust=args.rr_dust,
         rr_range_prior=args.rr_range_prior)
 

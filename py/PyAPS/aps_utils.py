@@ -3342,6 +3342,32 @@ def sky_fibre_excess_variance(fl, iv, sky_rows, min_fibres=10):
     return np.maximum(excess, 0.0)
 
 
+def arm_edge_loss(la, fl, iv, min_snr=20.0, min_fibres=5):
+    """Has the red end of a blue LR arm lost flux in the whole file? Returns (median ratio, fibres used, lost).
+
+    The ratio is flux(edge_loss_edge) / flux(edge_loss_reference) of each fibre whose reference flux has a S/N of at
+    least `min_snr`. A real break in one object changes one fibre, not the median of all of them. No judgement
+    (lost False) with fewer than `min_fibres` fibres, or if the median is not below the cut by three times its error."""
+    level, noise = [], []
+    for lo, hi in (aps_constants.edge_loss_reference, aps_constants.edge_loss_edge):
+        k = (la > lo) & (la < hi)
+        good = np.isfinite(fl[:, k]) & (iv[:, k] > 0)
+        n = good.sum(axis=1)
+        enough = n > max(5, k.sum() // 2)
+        with np.errstate(all="ignore"):
+            level.append(np.where(enough, np.sum(np.where(good, fl[:, k], 0.0), axis=1) / np.maximum(n, 1), np.nan))
+            noise.append(np.sqrt(np.sum(np.where(good, 1.0 / np.where(good, iv[:, k], 1.0), 0.0), axis=1)) / np.maximum(n, 1))
+    use = np.isfinite(level[0]) & np.isfinite(level[1])
+    use[use] = level[0][use] > min_snr * noise[0][use]
+    n = int(use.sum())
+    if n < min_fibres:
+        return np.nan, n, False
+    ratio = level[1][use] / level[0][use]
+    median = float(np.median(ratio))
+    error = 1.25 * 1.4826 * float(np.median(np.abs(ratio - median))) / np.sqrt(n)
+    return median, n, median + 3.0 * error < aps_constants.edge_loss_cut
+
+
 def sky_fibre_components(arms, max_components=6):
     """Continuum residuals of the sky subtraction, measured on the sky fibres.
 
@@ -3897,6 +3923,7 @@ class APSOB:
             # default per-target SFD map query. Ignored unless
             # extinction_corr=True.
         sky_residual_var=False,  # opt-in (MOS): add the variance the sky fibres show beyond their errors
+        mask_edge_loss=False,  # opt-in (MOS LR blue arm): mask the red end if the whole file has lost flux there
     ):
 
         if funit is None:
@@ -3987,6 +4014,8 @@ class APSOB:
         self._rereplace_binned_cal = rereplace_binned_cal
         self._normalize_ivar = normalize_ivar
         self._sky_residual_var = sky_residual_var
+        self._mask_edge_loss = mask_edge_loss
+        self._edge_loss = {}            # arm index: (median flux ratio, fibres used, masked)
         self._ivar_normalization_mode = ivar_normalization_mode
         self._skysub_mask_sky_residuals = skysub_mask_residuals  # NEW PARAMETER
         self._spaxel_weighted_lsf = bool(spaxel_weighted_lsf)
@@ -5303,6 +5332,19 @@ class APSOB:
 
         # 7. Sensitivity correction
         fl, iv, sens_applied = vectorized_sensitivity_correction(fl, iv, sens, sens_corr)
+
+        # 7a. Flux lost at the red end of the blue arm in the whole file (optional): mask it. The drop looks like the
+        # Lyman-alpha break of a QSO at z = 3.86. It differs from fibre to fibre, so it cannot be divided out.
+        if self._mask_edge_loss and mode in ("MOS", "MOSLIFU", "MOSMIFU") and (self._res_mode[infc], self._camera[infc]) == ("LR", "BLUE"):
+            use = np.char.strip(np.asarray(getdata(infname, extname="FIBTABLE")["TARGUSE"]).astype(str)) != "S"
+            rows = use if len(use) == n_spaxels else np.ones(n_spaxels, bool)
+            ratio, n_used, lost = arm_edge_loss(la, fl[rows], iv[rows])
+            self._edge_loss[infc] = (ratio, n_used, lost)
+            print(f"[ARM {infc}] Red end of the blue arm: flux ratio {ratio:.2f} from {n_used} fibres")
+            if lost:
+                iv[:, vectorized_wavelength_mask(la, [aps_constants.edge_loss_mask])] = 0.0
+                print(f"[ARM {infc}] WARNING: this file has lost flux at the red end of the blue arm: "
+                      f"{aps_constants.edge_loss_mask} A masked")
 
         # 7b. Galactic (Milky Way foreground) dust extinction correction --
         # opt-in (self._extinction_corr, default False), for REDROCK/
