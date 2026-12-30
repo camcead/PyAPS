@@ -408,7 +408,7 @@ SERVER_BYTES = float(os.environ.get("PYAPS_EXPLORER_MAX_GB_SERVER") or 0) * 1e9 
 _PROGRAM_BYTES = 0.5e9  # the program without data
 _OVERHEAD = 1.1  # memory of a dataset for each byte of its arrays
 _GONE_SECONDS = 120  # a page that asked for nothing for so long is closed; in a background tab it still asks once a minute
-_IN_USE_SECONDS = 120  # a page in sight that somebody used so recently is never closed for others
+_IN_USE_SECONDS = 120  # a page that somebody used so recently, in sight or not, is never closed for others
 _WAIT_SECONDS = 90  # for other loads to end
 
 _loads = {}  # a key for every running load: the bytes it may need
@@ -417,14 +417,19 @@ _closing = weakref.WeakSet()  # datasets taken from their pages, but still in us
 
 
 def _used():
-    """Memory in use, and promised to running loads. What the system says is the lower limit: it also knows what nobody counted."""
-    return max(_PROGRAM_BYTES + _OVERHEAD * _data.held_bytes() + sum(_loads.values()), _data.used_memory())
+    """Memory in use, and promised to running loads: what is certain, and what it may come to. In use is what the datasets need or, if
+    that is more, what the system says: it also knows what nobody counted. But the system does not say how much of it is of running
+    loads, so the second number may have them twice: good for deciding whether one more load may start, too much for closing a page."""
+    counted, promised = _PROGRAM_BYTES + _OVERHEAD * _data.held_bytes(), sum(_loads.values())
+    measured = _data.used_memory()
+    return max(counted + promised, measured), max(counted, measured) + promised
 
 
 def _victims(bundle, need, short):
-    """The pages to close so that `short` bytes come free for a load of `need` bytes by `bundle`, or None if that is not possible.
+    """The pages to close so that `short` bytes come free for a load of `need` bytes by `bundle`, and the bytes; none if not possible.
     First those of the same person that this load would close anyway (see hold), then datasets nobody has in sight, then those in
-    sight; each time the one that was not used for the longest time. Never one that is in use."""
+    sight; each time the one that was not used for the longest time. Never one of another person that was in use a moment ago, also
+    not in a background tab: somebody who compares two datasets, or gets the next link, comes back to it."""
     now, sid = time.time(), bundle.key.partition("/")[0]
     shown, mine = {}, []
     for key, b in _sessions.items():
@@ -444,50 +449,50 @@ def _victims(bundle, need, short):
     for k, (dataset, pages) in shown.items():
         in_sight = any(not b.hidden and now - b.last_accessed < _GONE_SECONDS for b in pages)
         used = max(b.last_used for b in pages)
-        if k in own or not (in_sight and now - used < _IN_USE_SECONDS):
+        if k in own or now - used >= _IN_USE_SECONDS:
             order.append((k not in own, in_sight, used, k))
-    out = []
+    out, size = [], 0
     for *_, k in sorted(order):
-        if short <= 0:
+        if size >= short:
             break
         out += shown[k][1]
-        short -= shown[k][0].size
-    return out if short <= 0 else None
+        size += shown[k][0].size
+    return (out, size) if size >= short else ([], 0)
 
 
 def _take_room(bundle, ticket, need):
     until = time.time() + _WAIT_SECONDS
-    said = False
-    if _used() + need > SERVER_BYTES:
-        sweep(force=True)
+    said, closed, before = False, 0, 0  # `closed`: bytes of the pages closed last; `before`: memory in use before that
     if need > SERVER_BYTES - _PROGRAM_BYTES:
         raise ServerFull(f"This dataset needs about {need / 1e9:.0f} GB of memory to open, which is more than this server has.")
     with _room:
+        if _used()[1] + need > SERVER_BYTES:
+            sweep(force=True)
         while True:
-            if _used() + need > SERVER_BYTES:
+            if _used()[1] + need > SERVER_BYTES:
                 release_memory()  # of datasets closed a moment ago
-            short = _used() + need - SERVER_BYTES
-            if short <= 0:
+            short, at_most = (used + need - SERVER_BYTES for used in _used())
+            if at_most <= 0:
                 _loads[ticket] = need
                 return
+            if closed and before - _data.used_memory() < closed / 2:
+                # Closing did not help, so something else has the memory. Go on only as far as the datasets themselves are too much.
+                short = min(short, _PROGRAM_BYTES + _OVERHEAD * _data.held_bytes() + sum(_loads.values()) + need - SERVER_BYTES)
             with _sessions_lock:
                 shown = {id(b.slots.get("_held", (0, None))[1]) for b in _sessions.values()}
-                short -= sum(d.size for d in _closing if id(d) not in shown)
-                pages = None
-                if short > 0:
-                    pages = _victims(bundle, need, short)
-                    for page in pages or ():
-                        _close_locked(page, "This dataset was closed because the server needed its memory for other people and this page "
-                                            "was not in use. Open it again with its link.")
+                coming = sum(d.size for d in _closing if id(d) not in shown)
+                pages, size = _victims(bundle, need, short - coming) if short > coming else ([], 0)
+                if pages:
+                    closed, before = size, _data.used_memory()
+                for page in pages:
+                    _close_locked(page, "This dataset was closed because the server needed its memory for other people and this page "
+                                        "was not in use. Open it again with its link.")
             if pages:
                 del page, pages
                 continue
-            if short > 0:
-                if not _loads or time.time() > until:
-                    raise ServerFull("The memory of the server is taken by datasets that other people are working with. "
-                                     "Please open this dataset again in a few minutes.")
-            elif time.time() > until:
-                raise ServerFull("The server is busy. Please open this dataset again in a few minutes.")
+            if time.time() > until or not (_loads or coming):
+                raise ServerFull("The memory of the server is taken by datasets that other people are working with. "
+                                 "Please open this dataset again in a few minutes.")
             if not said:
                 said = True
                 print(">>> The memory of the server is in use. Waiting for other datasets to finish loading.")

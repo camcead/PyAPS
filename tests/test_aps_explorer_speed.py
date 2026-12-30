@@ -303,12 +303,13 @@ def _is_open(bundle):
 def _unused(bundle, seconds, hidden=False, silent=0):
     bundle.note_use(seconds, hidden)
     bundle.last_accessed -= silent
+    bundle.last_used -= silent
 
 
 def test_a_full_server_takes_datasets_out_of_sight_first_and_then_the_least_recently_used(server):
     pages = [server.open(f"p{i}", 0, f"d{i}", 4) for i in range(5)]  # 22.5 GB; the next one needs 8
     _unused(pages[0], 3000)  # in sight, not used for long
-    _unused(pages[1], 200, hidden=True)
+    _unused(pages[1], 500, hidden=True)
     _unused(pages[2], 600)
     _unused(pages[3], 100, silent=300)  # closed without a word
     _unused(pages[4], 5)
@@ -330,6 +331,90 @@ def test_a_dataset_somebody_works_with_is_never_closed_for_another_person(server
     assert not loaded and all(_is_open(b) for b in pages)
     _unused(pages[2], 200)
     assert _is_open(server.open("late", 0, "one more", 4)) and [_is_open(b) for b in pages] == [True, True, False, True, True]
+
+
+def test_a_page_in_a_background_tab_has_the_two_minutes_too(server):
+    """Going back for the next link, or comparing two datasets in two tabs, hides a page somebody is working with."""
+    from PyAPS.aps_explorer_data import ServerFull
+
+    pages = [server.open(f"p{i}", 0, f"d{i}", 4) for i in range(5)]
+    _unused(pages[1], 5, hidden=True)
+    with pytest.raises(ServerFull):
+        server.open("late", 0, "one more", 4)
+    assert all(_is_open(b) for b in pages)
+    _unused(pages[1], 130, hidden=True)
+    server.open("late", 0, "one more", 4)
+    assert [_is_open(b) for b in pages] == [True, False, True, True, True]
+
+
+@pytest.fixture
+def measured(server, monkeypatch):
+    """What the system says: `extra` that nobody counted, the datasets, and what the running loads have taken by now."""
+    from PyAPS import aps_explorer_data as data
+
+    now = {"extra": 0, "loads": 0}
+    monkeypatch.setattr(data, "used_memory", lambda: now["extra"] + now["loads"] + data.held_bytes())
+    return now
+
+
+def test_a_load_that_just_started_is_added_to_the_measured_memory(server, measured):
+    """15 GB that nobody counted, and a load that will take 10: another one of 8 does not fit, although neither is seen yet."""
+    from PyAPS.aps_explorer_data import ServerFull
+
+    measured["extra"] = 15e9
+    refused = []
+
+    def during():
+        with pytest.raises(ServerFull):
+            server.open("b", 0, "second", 4)
+        refused.append(1)
+
+    server.open("a", 0, "first", 5, during)
+    assert refused and _is_open(server.open("b", 0, "second", 4))
+
+
+def test_no_page_is_closed_because_a_load_is_counted_twice(server, measured):
+    """Half through a load its memory is in the measured number and still promised. The next load waits for that, and closes nothing."""
+    from PyAPS.aps_explorer_data import ServerFull
+
+    idle = server.open("idle", 0, "d", 3)
+    _unused(idle, 1000)
+
+    def during():
+        measured["loads"] = 10e9
+        with pytest.raises(ServerFull):
+            server.open("b", 0, "second", 4)
+        measured["loads"] = 0
+
+    server.open("a", 0, "first", 5, during)
+    assert _is_open(idle) and _is_open(server.open("b", 0, "second", 4)) and _is_open(idle)
+
+
+def test_closing_stops_when_it_does_not_help(server, monkeypatch):
+    """The memory does not fall after a dataset was closed: the others are left alone."""
+    from PyAPS import aps_explorer_data as data
+
+    pages = [server.open(f"p{i}", 0, f"d{i}", 2) for i in range(5)]
+    for i, b in enumerate(pages):
+        _unused(b, 1000 - i)
+    monkeypatch.setattr(data, "used_memory", lambda: 27e9)
+    with pytest.raises(data.ServerFull):
+        server.open("late", 0, "one more", 2)
+    assert [_is_open(b) for b in pages] == [False, True, True, True, True]
+
+
+def test_closing_goes_on_when_it_helps_a_little_less_than_expected(server, measured, monkeypatch):
+    from PyAPS import aps_explorer_data as data
+
+    pages = [server.open(f"p{i}", 0, f"d{i}", 2) for i in range(5)]
+    for i, b in enumerate(pages):
+        _unused(b, 1000 - i)
+    monkeypatch.setattr(data, "used_memory", lambda: 18.5e9 + 0.9 * data.held_bytes())  # 27.5; 4 GB are needed
+    assert _is_open(server.open("late", 0, "one more", 2))
+    assert [_is_open(b) for b in pages] == [False, True, True, True, True]
+    monkeypatch.setattr(data, "used_memory", lambda: 20.9e9 + 0.9 * data.held_bytes())  # 1.9 too much, one gives 1.8
+    server.open("later", 0, "another", 1)
+    assert [_is_open(b) for b in pages] == [False, False, False, True, True]
 
 
 def test_nothing_is_closed_when_that_would_not_be_enough(server):
