@@ -217,6 +217,7 @@ seg3d_merge_group_min_lines: '3'
 seg3d_merge_group_min_snr: '15.0'
 seg3d_merge_group_min_n_trust: '3'
 seg3d_group_radius_px: '0.0'
+seg3d_residual: 'False'        # sources with two emission lines on the sky no seg2d patch covers
 # seg3d_merge_extreme_safety_margin: THIRD independent seg3d_merge path,
 # for an extreme-S/N singleton neither the single-line ratio path nor the
 # multi-line grouping path can certify (e.g. a very high S/N candidate with

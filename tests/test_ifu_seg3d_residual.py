@@ -1,0 +1,136 @@
+"""seg3d on what seg2d leaves (aps_ifu_seg3d_residual): made-up fields, no real data."""
+import numpy as np
+import pytest
+
+from PyAPS import aps_ifu_seg3d_residual as X
+from PyAPS import aps_ifu_sources as src
+
+WAVE = 4500.0 + 0.5 * np.arange(1800)
+
+
+def made_up(sources=(), seed=1, only_exposure=None, only_fibre=False):
+    """three dithered exposures of a hexagonal array, noise one, and point sources (x, y, [(wave, S/N)])"""
+    rng = np.random.default_rng(seed)
+    F = src.Field()
+    pitch, F.pixscale, F.diameter, F.seeing = 6.2, 0.5, 2.6, 1.2
+    F.fwhm = float(np.hypot(F.diameter, F.seeing)) / F.pixscale
+    F.shape = (90, 90)
+    x, y = [v.ravel().astype(float) for v in np.meshgrid(np.arange(14), np.arange(16))]
+    x, y = (x + 0.5 * (y % 2)) * pitch + 3, y * pitch * np.sqrt(0.75) + 3
+    order = rng.permutation(len(x))
+    F.x, F.y = (np.concatenate([v + d for d in shift]) for v, shift in ((x, (0, 3.1, 0)), (y, (0, 1.8, 3.6))))
+    F.e, F.fid = np.repeat(np.arange(3), len(x)), np.tile(order, 3)
+    F.use, F.star = np.ones(len(F.x), bool), np.zeros(len(F.x), bool)
+    flux = rng.standard_normal((len(F.x), len(WAVE))).astype("f4")
+    profile, sigma = src.point_source(F), 2.0 / 2.3548 / 0.5
+    for sx, sy, lines in sources:
+        share = src.fibre_response(F, profile, F.x - sx, F.y - sy)
+        if only_exposure is not None:
+            share = share * (F.e == only_exposure)
+        if only_fibre:
+            share = share * (F.fid == F.fid[np.argmin(np.hypot(F.x - sx, F.y - sy))])
+        for wave, sn in lines:
+            line = np.exp(-0.5 * ((WAVE - wave) / (sigma * 0.5)) ** 2)
+            flux += (sn * np.outer(share, line) / np.sqrt((share ** 2).sum() * (line ** 2).sum())).astype("f4")
+    F.arms = [(WAVE, flux, np.ones(flux.shape, bool))]
+    F.v = np.ones(len(F.x))
+    return F
+
+
+def run(F, monkeypatch, patches=None):
+    monkeypatch.setattr(src, "on_pixels", lambda F, v, use=None: np.full(F.shape, float(np.median(v))))
+    patches = np.zeros(F.shape, bool) if patches is None else patches
+    return X.search_field(F, "LOWRES", patches, nslide=4)
+
+
+def test_two_lines_are_found_once_at_their_place_and_wavelengths(monkeypatch):
+    R, area, r = run(made_up([(40, 42, [(4712.0, 14), (5120.0, 12)])]), monkeypatch)
+    found, limit = X.accepted(r)
+    assert len(found) == 1 and limit >= X.PAIR_SNR
+    assert np.hypot(found[0]["x"] - 40, found[0]["y"] - 42) < 2
+    assert sorted(l["wave"] for l in found[0]["lines"][:2]) == pytest.approx([4712.0, 5120.0], abs=1.1)
+    region = X.region_of(R, found[0], area)
+    assert region[42, 40] and np.pi / 4 * R.F.fwhm ** 2 * 0.8 < region.sum() < 400
+
+
+@pytest.mark.parametrize("sources, more", [
+    ((), {}),
+    ([(40, 42, [(4712.0, 20)])], {}),                                           # one line
+    ([(40, 42, [(4712.0, 14)]), (60, 42, [(5120.0, 14)])], {}),                 # two places
+    ([(40, 42, [(4712.0, 20), (5120.0, 20)])], dict(only_exposure=1)),          # one exposure
+    ([(40, 42, [(4712.0, 20), (5120.0, 20)])], dict(only_fibre=True)),          # one physical fibre
+    ([(40, 42, [(4712.0, -14), (5120.0, -14)])], {})])                          # not emission
+def test_nothing_is_accepted_without_two_lines_in_several_exposures_and_fibres(monkeypatch, sources, more):
+    _R, _area, r = run(made_up(sources, **more), monkeypatch)
+    assert X.accepted(r)[0] == []
+
+
+def test_a_place_inside_a_patch_is_not_searched(monkeypatch):
+    patches = np.zeros((90, 90), bool)
+    patches[32:52, 30:50] = True
+    _R, area, r = run(made_up([(40, 42, [(4712.0, 14), (5120.0, 12)])]), monkeypatch, patches)
+    assert not (area & patches).any() and X.accepted(r)[0] == []
+
+
+def test_lines_that_the_turned_copy_also_has_are_not_accepted(monkeypatch):
+    F = made_up([(40, 42, [(4712.0, 9), (5120.0, 9)]), (58.6, 42, [(4712.0, -16), (5120.0, -16)])])
+    _R, _area, r = run(F, monkeypatch)
+    assert r["flipped"] and X.accepted(r)[0] == []
+
+
+def test_forced_measurement_sees_the_source_in_another_visit_and_not_beside_the_lines(monkeypatch):
+    first = made_up([(40, 42, [(4712.0, 14), (5120.0, 12)])])
+    _R, _area, r = run(first, monkeypatch)
+    q = X.accepted(r)[0][0]
+    other = X.Residual(made_up([(40, 42, [(4712.0, 14), (5120.0, 12)])], seed=9), "LOWRES")
+    shifts = np.r_[0.0, np.arange(12, 60, 6.0)]
+    sn, expected = X.forced(other, q["x"], q["y"], q["lines"][:2], shifts)
+    assert expected[0] == pytest.approx(sn[0], abs=4)
+    assert sn[0].min() > 7 and np.nanmax(sn[1:].min(1)) < 4
+
+
+def test_sky_lines_fixed_wavelengths_arm_ends_and_the_overlap_are_left_out():
+    blue, red = np.arange(3600, 5950, 0.5), np.arange(5825, 9505, 0.5)
+    b, r = X.searched_waves([blue, red], "LOWRES")
+    assert not b[blue < 3700].any() and not b[blue >= 5825].any() and not b[np.abs(blue - 5577.4) < 2].any()
+    assert not r[red < 5950].any() and not r[np.abs(red - 6188) < 3].any() and r[np.abs(red - 6700) < 1].all()
+
+
+def test_forced_does_not_measure_where_a_wavelength_is_left_out(monkeypatch):
+    R = X.Residual(made_up(), "LOWRES")
+    line = dict(arm=0, wave=4520.0, width=4.0)
+    assert np.isnan(X.forced(R, 40, 42, [line])[0]).all()
+
+
+def test_a_whole_object_is_searched_and_its_sources_are_not():
+    galaxy, knot, alone = (np.zeros((60, 60), bool) for _ in range(3))
+    galaxy[5:45, 5:45], knot[10:16, 10:16], alone[50:56, 50:56] = True, True, True
+    sources, objects = X.patch_mask((60, 60), [galaxy, knot, alone], [(30, 55, 3.0, 1)])
+    assert (objects == galaxy).all() and sources[12, 12] and sources[52, 52] and sources[55, 30]
+    assert not sources[30, 30]
+
+
+def test_the_wing_of_a_source_of_seg2d_is_not_a_source_of_its_own(monkeypatch):
+    bright = [(4712.0, 90), (5120.0, 80)]
+    patches = np.zeros((90, 90), bool)
+    patches[38:47, 36:45] = True                    # a patch too small for the light of its source
+    _R, _area, r = run(made_up([(40, 42, bright)]), monkeypatch, patches)
+    assert X.accepted(r)[0] == []
+    _R, _area, r = run(made_up([(40, 42, bright), (40, 60, [(4712.0, 25), (5120.0, 25)])]), monkeypatch, patches)
+    found = X.accepted(r)[0]
+    assert len(found) == 1 and np.hypot(found[0]["x"] - 40, found[0]["y"] - 60) < 2
+
+
+@pytest.mark.parametrize("sign", (1, -1))
+def test_a_line_beside_a_much_brighter_one_on_the_slit_is_not_believed(monkeypatch, sign):
+    F = made_up([(40, 42, [(4712.0, 14), (5120.0, 14)])])
+    R, _area, r = run(F, monkeypatch)
+    assert len(X.accepted(r)[0]) == 1
+    line = dict(r["sources"][0]["lines"][0])
+    fibre = np.argmin(np.hypot(F.x - line["x"], F.y - line["y"]))
+    beside = np.flatnonzero((F.e == F.e[fibre]) & (np.abs(F.fid - F.fid[fibre]) == 1)
+                            & (np.hypot(F.x - line["x"], F.y - line["y"]) > R.reach))
+    g = R.filtered(line["arm"], line["width"])[0]
+    g[beside[0], line["channel"]] = sign * 20 * g[:, line["channel"]].max()
+    line.pop("stands")
+    assert not X.stands(R, line)

@@ -83,7 +83,7 @@ from PyAPS import aps_ifu_coldhot
 from PyAPS import aps_ifu_touch
 from PyAPS import aps_ifu_starlight
 from PyAPS import aps_ifu_lines
-from PyAPS import aps_ifu_seg3d
+from PyAPS import aps_ifu_seg3d, aps_ifu_seg3d_residual
 
 # for photutils <=1.5
 # from photutils import CircularAperture, aperture_photometry
@@ -2778,6 +2778,8 @@ def ifu_worker_prepare(
     # off: every seg3d patch is the circle of seg3d_merge_aperture_arcsec; on: its outline is measured on the
     # candidate's own narrow-band image (aps_ifu_seg3d.add_outlines)
     seg3d_merge_outline=False,
+    # sources with two or more emission lines on the sky that no seg2d patch covers (aps_ifu_seg3d_residual)
+    seg3d_residual=False,
     # off: the ExGal and Gal stages take the ellipses of the patch table; on: the spaxels of every patch are also
     # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
     patch_map=False,
@@ -3177,6 +3179,18 @@ def ifu_worker_prepare(
             traceback.print_exc()
             _record_seg3d_failure(Path(outpath) / f"{headname}_seg3d_candidates.fits", seg3d_error)
 
+    if seg3d_residual and seg2d:            # beside the patch table, which it does not change
+        try:
+            aps_ifu_seg3d_residual.run(
+                infiles, headname, outpath, [a["region"] for a in area_regions if a.get("region") is not None],
+                getattr(ifu_seg2d_out, "star_discs", ()), holes, sens_corr=sens_corr, mask_gaps=mask_gaps,
+                safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio)
+        except Exception as exc:
+            print("WARNING: seg3d_residual failed: %s: %s" % (type(exc).__name__, exc))
+            traceback.print_exc()
+    elif seg3d_residual:
+        print("WARNING: seg3d_residual needs seg2d in the same run: not searched")
+
     # ------------------------------------------------------------------
     # 4. Classification (preparation mode only)
     # ------------------------------------------------------------------
@@ -3498,6 +3512,10 @@ def ifu_runner(options=None):
             (("--seg3d_group_radius_px",), dict(type=float, default=0.0)),
             (("--seg3d_merge_extreme_safety_margin",), dict(type=none_or_str, default=1.1)),
             (("--seg3d_merge_outline",), dict(type=str2bool, default=False)),
+            (("--seg3d_residual",), dict(
+                type=str2bool, default=False,
+                help="search the sky that no seg2d patch covers for sources with two or more emission lines "
+                     "(needs seg2d_region = contrast; writes a list of its own, changes no patch)")),
             (("--patch_map",), dict(type=str2bool, default=False)),
             (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment", "parents", "coldhot", "contrast"))),
             (("--seg2d_margin",), dict(type=str2bool, default=False)),
@@ -3643,6 +3661,7 @@ def ifu_runner(options=None):
         seg3d_group_radius_px=args.seg3d_group_radius_px,
         seg3d_merge_extreme_safety_margin=seg3d_merge_extreme_safety_margin_val,
         seg3d_merge_outline=args.seg3d_merge_outline,
+        seg3d_residual=args.seg3d_residual,
         patch_map=args.patch_map,
         seg2d_region=args.seg2d_region,
         seg2d_margin=args.seg2d_margin,

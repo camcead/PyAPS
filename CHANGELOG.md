@@ -23,6 +23,11 @@ All notable changes to PyAPS are documented here. The format follows
 - `configs/ExGal_configs/LIFU*.json`: `seg3d` "True" -> "False". Its detections could not be confirmed
   reliably. It stays available by setting.
 
+### Added (IFU: seg3d on what seg2d leaves, 2026-12-30)
+
+- `seg3d_residual` (off by default): sources with two or more emission lines on the sky that no seg2d patch covers, from the fibres of
+  the single exposures. Writes its own list `<head>_seg3d_residual.fits`; no patch is changed. `doc/aps_ifu_seg3d_residual.md`.
+
 ### Fixed (FERRE: runs of ferre.x that do not finish, 2026-12-30)
 
 - **An older fault, in every version so far:** when a `ferre.x` died before its end (killed for memory, for example), the results

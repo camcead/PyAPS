@@ -1552,6 +1552,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         conf_json, conf, 'seg3d_merge_extreme_safety_margin', '1.1')
     # off: seg3d patches are fixed circles; on: outlines measured on the candidate's narrow-band image
     seg3d_merge_outline = get_ifu_param(conf_json, conf, 'seg3d_merge_outline', 'False')
+    seg3d_residual = get_ifu_param(conf_json, conf, 'seg3d_residual', 'False')
     # off: ExGal and Gal take the ellipses of the patch table; on: the spaxels of each patch from a patch map
     patch_map = get_ifu_param(conf_json, conf, 'patch_map', 'False')
     # ellipse: patches are enlarged ellipses; segment: the detected areas, carried by the patch map
@@ -1649,6 +1650,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg3d_group_radius_px '       + seg3d_group_radius_px
         + ' --seg3d_merge_extreme_safety_margin ' + seg3d_merge_extreme_safety_margin
         + ' --seg3d_merge_outline ' + seg3d_merge_outline
+        + ' --seg3d_residual ' + seg3d_residual
         + ' --patch_map '          + patch_map
         + ' --seg2d_region '       + seg2d_region
         + ' --seg2d_margin '       + seg2d_margin
