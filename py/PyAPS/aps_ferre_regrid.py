@@ -11,8 +11,10 @@ neighbours is. Error: that of the neighbours times sqrt(observed step / grid ste
 content (sum of 1/sigma^2) when the two samplings differ.
 
 Continuum: ferre.x divides model and spectrum by their running mean over NCONT grid pixels, one number for both arms, so its
-width in Angstrom differs a little between arms and grids. The spectrum that goes to the products and into chi^2 is
-therefore divided by the same continuum, the one of its values on the grid, and not by one over NCONT observed pixels.
+width in Angstrom differs a little between arms and grids, and chi^2 grows with it. For the products and chi^2 the model is
+therefore put back to what it was before that division (undo_continuum), and then both are divided by their own running mean over
+the NCONT observed pixels of the present method: the same window for every grid.
+Pixels without data (gaps between detectors) are filled with a straight line first, because the continuum is taken over them too.
 """
 import os
 import re
@@ -34,6 +36,26 @@ def used_range(wave, grid, edge):
     return low, high
 
 
+def fill_gaps(flux, good, n=25):
+    """Flux with a straight line over the masked pixels that have no data (0 or not finite), between the medians of the
+    nearest ``n`` pixels with data on both sides. ferre.x takes the continuum over masked pixels too: with zeros in a gap
+    between detectors it falls to half next to it, by an amount that depends on the width of the window and so on the grid."""
+    empty = ~np.isfinite(flux) | (~good & (flux == 0))
+    if not empty.any():
+        return flux
+    have = np.flatnonzero(~empty)
+    if not len(have):
+        return np.ones_like(flux)
+    out = flux.copy()
+    change = np.flatnonzero(np.diff(np.r_[0, empty.astype(int), 0]))
+    for a, b in zip(change[::2], change[1::2]):
+        k = np.searchsorted(have, a)
+        left, right = have[max(k - n, 0):k], have[k:k + n]
+        ends = [np.median(flux[j]) for j in (left, right) if len(j)]
+        out[a:b] = np.interp(np.arange(a, b), [a - 1, b], [ends[0], ends[-1]])
+    return out
+
+
 def regrid(wave, flux, err, grid, large, edge=0):
     """One arm of one spectrum on the wavelengths ``grid``. Pixels with err >= 0.01 ``large`` are masked; so are grid
     pixels outside the data, and the first and last ``edge`` pixels inside it where the grid goes on beyond the data: the
@@ -41,7 +63,7 @@ def regrid(wave, flux, err, grid, large, edge=0):
     wave, flux, err, grid = (np.asarray(a, dtype=float) for a in (wave, flux, err, grid))
     n = len(wave)
     good = np.isfinite(flux) & np.isfinite(err) & (err > 0) & (err < 0.01 * large)
-    filled = np.where(np.isfinite(flux), flux, 1.0)
+    filled = fill_gaps(flux, good)
     i = np.clip(np.searchsorted(wave, grid, side='right') - 1, 0, n - 2)
     t = (grid - wave[i]) / (wave[i + 1] - wave[i])
     inside = (t >= -1e-6) & (t <= 1 + 1e-6)
@@ -93,6 +115,15 @@ def running_mean(x, n):
     return (c[n + 1:] - c[:-n - 1]) / (n + 1)
 
 
+def undo_continuum(model, cont, n, steps=20):
+    """Model before ferre.x divided it by its own running mean, from a first guess ``cont`` of that mean (the one of the
+    spectrum): model = normalised model x running mean of model, solved by repeating it. What is left of the difference is
+    much wider than the window, and the next running mean takes it out."""
+    for _ in range(steps):
+        cont = running_mean(model * cont, n)
+    return model * cont
+
+
 def ncont_on_grid(ncont, wave, sizes, grids):
     """NCONT that spans the same number of Angstrom on the grid as ``ncont`` observed pixels (mean over the arms)."""
     edges = np.r_[0, np.cumsum(sizes)]
@@ -142,6 +173,7 @@ def prepare(nml, root, k, ids, wave, flux, err, sizes, grids, large):
     per spectrum as in the .wav/.frd/.err files. Returns what ``finish`` needs."""
     job = dict(root=root, k=str(k), ids=[str(i) for i in ids], wave=np.atleast_2d(wave), flux=np.atleast_2d(flux), err=np.atleast_2d(err),
                sizes=list(sizes), grids=grids, nov=int(nml['NOV']), large=large)
+    job['ncont_observed'] = int(nml['NCONT'])
     ncont = job['ncont'] = ncont_on_grid(int(nml['NCONT']), job['wave'][0], sizes, grids)
     edge = job['edge'] = (ncont + 1) // 2
     rows = [regrid_arms(w, f, e, sizes, grids, large, edge=edge) for w, f, e in zip(job['wave'], job['flux'], job['err'])]
@@ -172,12 +204,16 @@ def finish(job):
             edges = np.r_[0, np.cumsum(job['sizes'])]
             arms = list(zip(edges[:-1], edges[1:], job['grids']))
             given = regrid_arms(wave, flux, err, job['sizes'], job['grids'], job['large'])[0]        # what ferre.x was given
-            cont = back(wave, np.concatenate([running_mean(given[a:b], job['ncont']) for a, b in zip(grid_edges[:-1], grid_edges[1:])]),
-                        job['sizes'], job['grids'])
-            cont = np.where(cont != 0, cont, 1.0)
+            model = np.array(model.split(), dtype=float)
+            model = np.concatenate([undo_continuum(model[a:b], running_mean(given[a:b], job['ncont']), job['ncont'])
+                                    for a, b in zip(grid_edges[:-1], grid_edges[1:])])
             limits = [used_range(wave[a:b], g, job['edge']) for a, b, g in arms]
             used = np.concatenate([(wave[a:b] >= low) & (wave[a:b] <= high) for (a, b, _), (low, high) in zip(arms, limits)])
-            model = back(wave, np.array(model.split(), dtype=float), job['sizes'], job['grids'], cubic=True)
+            model = back(wave, model, job['sizes'], job['grids'], cubic=True)
+            filled = np.concatenate([fill_gaps(flux[a:b], err[a:b] < 0.01 * job['large']) for a, b, _ in arms])
+            cont, model_cont = (np.concatenate([running_mean(x[a:b], job['ncont_observed']) for a, b, _ in arms]) for x in (filled, model))
+            cont, model_cont = (np.where(c != 0, c, 1.0) for c in (cont, model_cont))
+            model = model / model_cont
             models.append(model)
             spectra.append(flux / cont)
             # columns after the id: ndim parameters, ndim errors, cphot, median S/N, log chi^2, covariance

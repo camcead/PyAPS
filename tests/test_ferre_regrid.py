@@ -113,10 +113,11 @@ def test_switch(monkeypatch):
     R.enable('True')
     assert R.enabled()
 
+@pytest.mark.parametrize('gap', [False, True])
 @pytest.mark.parametrize('ncont,step,steps', [(50, 0.5, (0.45, 0.62)), (600, 0.05, (0.0386, 0.063))])
-def test_model_and_spectrum_have_the_same_continuum(tmp_path, ncont, step, steps):
+def test_model_and_spectrum_have_the_same_continuum(tmp_path, ncont, step, steps, gap):
     """One NCONT for two arms with different steps, as for the HR grids 2-4 (windows of 776 and 489 observed pixels for 600): a
-    noiseless star must still have chi^2 near 0, also in a broad line, and for every grid alike."""
+    noiseless star must still have chi^2 near 0, also in a broad line, and for every grid alike. ``gap``: no data (flux 0) between two detectors."""
     root, n = str(tmp_path / 'c'), 5000
     arms = [4100 + step * np.arange(n), 6200 + step * np.arange(n)]
     star = lambda w, c: 100 * (1 + 1e-4 * (w - 5000)) * (1 - 0.7 / (1 + ((w - c) / (12 * step)) ** 2) - 0.4 * np.exp(-0.5 * ((w - c - 200 * step) / (3 * step)) ** 2))
@@ -124,7 +125,10 @@ def test_model_and_spectrum_have_the_same_continuum(tmp_path, ncont, step, steps
     grids = [np.arange(a[0] - 40 * step, a[-1] + 40 * step, s) for a, s in zip(arms, steps)]
     wave, flux = np.concatenate(arms), np.concatenate([star(a, c) for a, c in zip(arms, centres)])
     nml = dict(NOV=3, NCONT=ncont, WINTER=2)
-    job = R.prepare(nml, root, '1', [1], [wave], [flux], [np.full(2 * n, 1.0)], [n, n], grids, LARGE)          # S/N 100
+    err, hole = np.full(2 * n, 1.0), slice(n + 3000, n + 3000 + 2 * ncont)
+    if gap:
+        flux[hole], err[hole] = 0.0, LARGE
+    job = R.prepare(nml, root, '1', [1], [wave], [flux], [err], [n, n], grids, LARGE)          # S/N 100
     R._write_rows(root + '.mdlg1', [np.concatenate([star(g, c) / R.running_mean(star(g, c), nml['NCONT']) for g, c in zip(grids, centres)])])
     with open(root + '.opf1', 'w') as f:
         f.write('1 0. 5000. 4. 0.1 50. 0.1 0. 100. 9.9 ' + ' '.join(['1.'] * 9) + '\n')
@@ -132,7 +136,37 @@ def test_model_and_spectrum_have_the_same_continuum(tmp_path, ncont, step, steps
     assert 10 ** float(open(root + '.opf1').read().split()[9]) < 0.01                                           # was 0.14 and 0.33
     mdl, nrd = np.loadtxt(root + '.mdl1'), np.loadtxt(root + '.nrd1')
     middle = np.r_[ncont:n - ncont, n + ncont:2 * n - ncont]
-    assert np.abs(mdl - nrd)[middle].max() < 0.001
+    if gap:
+        middle = middle[err[middle] < LARGE]
+    assert np.abs(mdl - nrd)[middle].max() < (0.01 if gap else 0.001)
+
+
+def test_fill_gaps():
+    flux = np.r_[np.full(50, 10.0), np.zeros(9), np.full(50, 20.0), [np.nan]]
+    out = R.fill_gaps(flux, np.r_[np.full(50, True), np.full(9, False), np.full(51, True)])
+    np.testing.assert_allclose(out[50:59], 10 + np.arange(1, 10))
+    assert out[-1] == 20 and (out[:50] == 10).all() and flux[50] == 0
+    flux[60] = 0                                                                # a valid pixel may be 0
+    assert R.fill_gaps(flux, np.full(110, True))[60] == 0
+    assert (R.fill_gaps(np.full(5, np.nan), np.zeros(5, bool)) == 1).all()
+
+
+def test_same_chi2_for_a_wrong_model_on_every_grid(tmp_path):
+    """The same model on grids with other steps, so with other continuum windows, must get the same chi^2: the best grid is chosen by it."""
+    n, rng = 4000, np.random.default_rng(8)
+    wave, x = 4100 + 0.5 * np.arange(n), rng.uniform(4080, 6120, 150)
+    star = lambda w, depth: 100 * (1 - depth * np.exp(-0.5 * ((w[:, None] - x) / 2.5) ** 2).sum(1).clip(0, 1.5))
+    chi2 = []
+    for k, step in enumerate((0.42, 0.5, 0.58)):
+        root, grid = str(tmp_path / f'g{k}'), np.arange(4080, 6120, step)
+        nml = dict(NOV=3, NCONT=50, WINTER=2)
+        job = R.prepare(nml, root, '1', [1], [wave], [star(wave, 0.5)], [np.full(n, 1.0)], [n], [grid], LARGE)
+        nml['NCONT'] = job['ncont'] = 50                                        # one number for two arms: here it does not fit
+        R._write_rows(root + '.mdlg1', [star(grid, 0.4) / R.running_mean(star(grid, 0.4), 50)])
+        open(root + '.opf1', 'w').write('1 0. 5000. 4. 0.1 50. 0.1 0. 100. 9.9 ' + ' '.join(['1.'] * 9) + '\n')
+        R.finish(job)
+        chi2.append(10 ** float(open(root + '.opf1').read().split()[9]))
+    assert chi2[1] > 2 and np.ptp(chi2) / chi2[1] < 0.02, chi2
 
 
 def test_masked_edges_do_not_lower_chi2():

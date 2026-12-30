@@ -280,6 +280,7 @@ def write_ferre_input(bin_id, arm_spectra, work_dir, configs_gal=None):
     """
     
     import PyAPS.aps_constants as aps_constants
+    from PyAPS import aps_ferre_regrid
     large_error = aps_constants.large_error
     
     pixel = f'bin{bin_id:04d}'
@@ -307,6 +308,8 @@ def write_ferre_input(bin_id, arm_spectra, work_dir, configs_gal=None):
             if np.any(~badmask):
                 good_median = np.nanmedian(flux[~badmask])
                 flux_clean[badmask] = good_median
+                if aps_ferre_regrid.enabled():          # a local line, so that the continuum next to a gap is right for every grid
+                    flux_clean = aps_ferre_regrid.fill_gaps(np.where(badmask, np.nan, flux), ~badmask)
             
             wave_arrays.append(wave)
             flux_arrays.append(flux_clean)

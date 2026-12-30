@@ -188,9 +188,13 @@ the model is put back on the observed pixels, so the later steps find the usual 
   error, and tests with synthetic spectra that favour neither method show a smaller bias with this option.
 - **Edges.** Where the grid goes on beyond the data, the running mean (`NCONT`) of the model uses pixels that the data do
   not have. The outer `NCONT / 2` pixels of each arm are therefore masked (about 13 Angstrom in LR, 30 Angstrom in HR).
-- **Continuum.** `NCONT` is scaled so that it spans the same number of Angstrom on the grid. It is one number for both arms, so
-  the true window differs from the usual one (by up to 30% in the HR grids 2-4). The spectrum in `FLUX_FR` and in chi^2 is
-  divided by the same continuum as the model: the running mean of its values on the grid.
+- **Continuum.** `ferre.x` divides model and spectrum by their running mean over `NCONT` grid pixels, one number for both arms, so
+  the width in Angstrom differs a little between arms and grids. For the products and chi^2 the model is therefore put back to
+  what it was before that division, and then model and spectrum are both divided by their own running mean over the `NCONT`
+  observed pixels of the present method. The window is the same for every grid, so the chi^2 values can be compared.
+- **Gaps.** Pixels without data (flux 0, between two detectors) are filled with a straight line before `ferre.x` takes the
+  continuum. With zeros it falls to half next to a gap, which gives those pixels a large chi^2. So chi^2 is a few per cent
+  lower than with the present method.
 - **chi^2.** `LOG(chi^2)` in `.opf` is computed again on the observed pixels, without the masked edges and scaled to the number of
   valid pixels, so that a grid with wider edges has no advantage. The model is put back with a cubic spline.
 
