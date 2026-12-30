@@ -28,7 +28,7 @@ Sections 1 to 4 were written before the first run on data. A later change is add
    - fluxes that agree between the exposures (p > 0.01);
    - S/N >= 3 also without taking off the level round it (a gap in extended light is no source when the sign is turned);
    - a profile not narrower than the instrument (cosmic rays are);
-   - no dip beside it, no line 10 times brighter within 3 places on the slit.
+   - no dip beside it, no light 5 times stronger, of either sign, within 3 places on the slit.
 6. **A source:** two such lines of S/N >= 5.5 each, measured at the same place, more than 30 A apart. Together >= 8 and above
    everything the controls of the field give. The image of the two lines has a peak of its own there: the wing of a seg2d source is
    no new source (section 6).
@@ -90,3 +90,10 @@ a bright knot that seg2d already has, 3 arcsec away. Its lines are real, the pat
 only remove: with all fibres used, the image of the two lines must have a peak of its own within half a beam of the place, outside every
 seg2d source, 3 sigma above the saddle to anything brighter, and at least 15 % of the brightest light within 2.5 beams (the ripple of the
 fibre pattern). It was written after one picture and before any other was opened. All other values are unchanged. Both runs are reported.
+
+## 7. Third version (30 December 2026)
+
+The two turned "sources" above S/N 8 (one in the set-up fields, one in the evaluation fields) came back in the other visits. Both lie
+beside a much brighter line on the slit, 9 to 220 times stronger and of the other sign: the correction of the cross-talk
+takes off too much there. The rule against leaks looked only at light of the same sign and 10 times stronger. It now takes either sign and 5 times.
+Found on the controls alone, not on the sources. This again can only remove. Nothing else is changed.

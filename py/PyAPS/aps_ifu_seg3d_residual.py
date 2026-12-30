@@ -54,7 +54,8 @@ MAX_HOLES = 0.10            # share of the field never observed
 COVER = 0.02                # an exposure can see it: its weight at least this part of the best one (a fibre
                             # centred on the source weighs ten times one at its side)
 SLIT_BESIDE = 3             # places on the slit whose light can leak into a fibre
-SLIT_TIMES = 10.0           # and how much brighter their line must be to be suspected
+SLIT_TIMES = 5.0            # and how much stronger their light must be, of either sign (the correction of the cross-talk
+                            # leaves a negative line beside a bright one), to be suspected
 VELOCITIES_KMS = (0.0, 100.0, 250.0)     # FWHM of the lines looked for, on top of the instrument profile
 PROFILE_A = {"LOWRES": 2.4, "HIGHRES": 0.65}      # FWHM of the instrument (LIFU), middle of the calibration LSF
 GAP_A = {"LOWRES": 12.0, "HIGHRES": 5.0}
@@ -295,7 +296,7 @@ def without_a_fibre(R, arm, width, place, channel, sign, slide=None):
     for i in strong[:6]:
         beside |= (F.e == F.e[i]) & (np.abs(F.fid - F.fid[i]) <= SLIT_BESIDE)
     beside &= np.hypot(*(R.xy - place).T) > R.reach
-    return low, bool((light[beside] > SLIT_TIMES * own).any())
+    return low, bool((np.abs(light[beside]) > SLIT_TIMES * own).any())
 
 
 def above_sky(R, arm, width, place, channel, sign, slide):

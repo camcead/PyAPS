@@ -119,3 +119,18 @@ def test_the_wing_of_a_source_of_seg2d_is_not_a_source_of_its_own(monkeypatch):
     _R, _area, r = run(made_up([(40, 42, bright), (40, 60, [(4712.0, 25), (5120.0, 25)])]), monkeypatch, patches)
     found = X.accepted(r)[0]
     assert len(found) == 1 and np.hypot(found[0]["x"] - 40, found[0]["y"] - 60) < 2
+
+
+@pytest.mark.parametrize("sign", (1, -1))
+def test_a_line_beside_a_much_brighter_one_on_the_slit_is_not_believed(monkeypatch, sign):
+    F = made_up([(40, 42, [(4712.0, 14), (5120.0, 14)])])
+    R, _area, r = run(F, monkeypatch)
+    assert len(X.accepted(r)[0]) == 1
+    line = dict(r["sources"][0]["lines"][0])
+    fibre = np.argmin(np.hypot(F.x - line["x"], F.y - line["y"]))
+    beside = np.flatnonzero((F.e == F.e[fibre]) & (np.abs(F.fid - F.fid[fibre]) == 1)
+                            & (np.hypot(F.x - line["x"], F.y - line["y"]) > R.reach))
+    g = R.filtered(line["arm"], line["width"])[0]
+    g[beside[0], line["channel"]] = sign * 20 * g[:, line["channel"]].max()
+    line.pop("stands")
+    assert not X.stands(R, line)
