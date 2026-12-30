@@ -22,6 +22,7 @@ from astropy.io import fits
 from astropy.table import Table
 from collections import OrderedDict
 import re
+import signal
 import subprocess
 import shutil
 import tempfile
@@ -279,6 +280,7 @@ def write_ferre_input(bin_id, arm_spectra, work_dir, configs_gal=None):
     """
     
     import PyAPS.aps_constants as aps_constants
+    from PyAPS import aps_ferre_regrid
     large_error = aps_constants.large_error
     
     pixel = f'bin{bin_id:04d}'
@@ -306,6 +308,8 @@ def write_ferre_input(bin_id, arm_spectra, work_dir, configs_gal=None):
             if np.any(~badmask):
                 good_median = np.nanmedian(flux[~badmask])
                 flux_clean[badmask] = good_median
+                if aps_ferre_regrid.enabled():          # a local line, so that the continuum next to a gap is right for every grid
+                    flux_clean = aps_ferre_regrid.fill_gaps(np.where(badmask, np.nan, flux), ~badmask)
             
             wave_arrays.append(wave)
             flux_arrays.append(flux_clean)
@@ -405,6 +409,7 @@ def mknml_ifu(synthfiles, path, pixel, grid_id, order, nthreads=1, lsf=False):
         FERRE control parameters
     """
     from PyAPS.aps_ferre import head_synth
+    from PyAPS.aps_ferre_pca import synthfiles_for_run
     
     root = os.path.join(path, pixel)
     header = head_synth(synthfiles[0])
@@ -416,6 +421,7 @@ def mknml_ifu(synthfiles, path, pixel, grid_id, order, nthreads=1, lsf=False):
     nml['INDV'] = ' '.join(map(str, np.arange(ndim) + 1))
     
     # Add all synthfiles - these should be full paths to template files, not joined with path
+    synthfiles = synthfiles_for_run(synthfiles)          # unchanged unless --pca_grids
     for i in range(len(synthfiles)):
         nml['SYNTHFILE(' + str(i + 1) + ')'] = "'" + synthfiles[i] + "'"
     
@@ -472,18 +478,21 @@ def write_lsf_file(synthfiles, lsf, filename, name):
 
 
 class FerreTimeout(RuntimeError):
-    """ferre.x did not finish within its time limit"""
+    """ferre.x did not finish: stopped at its time limit, or killed from outside (memory, the queue)"""
 
 
 def _grid_file(ferre_templates, grid_prefix, grid_id, targs_mode, setup):
     """the grid header of one grid and setup, as run_ferre_on_bin chooses it (None when there is none)"""
+    from PyAPS.aps_ferre import mos_grid_for_mifu
     names = [f'{grid_prefix}_rweave{grid_id}.hdr']
     if setup:
         names = [f'{grid_prefix}_rweave{grid_id}-{targs_mode.replace(" ", "")}_{setup}.hdr',
                  f'{grid_prefix}_rweave{grid_id}-{setup}.hdr'] + names
-    for name in names:
+    for i, name in enumerate(names):
         if os.path.exists(os.path.join(ferre_templates, name)):
             return os.path.join(ferre_templates, name)
+        if setup and i == 0 and mos_grid_for_mifu(os.path.join(ferre_templates, name)):
+            return mos_grid_for_mifu(os.path.join(ferre_templates, name))       # mIFU without its own grid
     return None
 
 
@@ -524,6 +533,53 @@ def clip_to_grids(arm_spectra, ferre_templates, grid_ids, grid_prefix, targs_mod
         print(f"    {arm['setup']}: {(~keep).sum()} pixels outside the grid ({low:.1f}-{high:.1f} A) left out")
         out.append(dict(arm, **{k: np.asarray(arm[k])[keep] for k in ('wave', 'flux', 'error')}))
     return out
+
+
+CLIGHT = 299792.458            # km/s
+VRAD_LIMIT = 995.0             # km/s: RVSpecFit searches +-1000; a value at the edge is not a measurement
+VRAD_ERR_LIMIT = 30.0          # km/s: about one LR pixel; a shift known no better than this does not help
+Z_LIMIT = 0.005                # patch redshift of a star (1500 km/s)
+
+
+VRAD_APART = 100.0        # km/s: RVS and patch redshift further apart than this are named in the log
+VREST_NAMES = {'RVS': 'RVS', 'patch redshift': 'PATCH', 'none': 'NONE', 'off': 'OFF'}
+
+
+def rest_velocities(bin_ids, rvs_file=None, z_patch=None):
+    """
+    Velocity (km/s) that takes every bin to the rest frame, and where it comes from. For each bin: VRAD of RVSpecFit for
+    this bin (`rvs_file`, written just before by aps_ifu_rvs); without a usable one the redshift of the patch
+    (`z_patch`, Redrock), as MOS uses the class redshift without RVS; without that 0. Everything but the first is logged.
+    """
+    table = {}
+    if rvs_file is not None and os.path.exists(rvs_file):
+        try:
+            with fits.open(rvs_file) as hdul:
+                data = next(h.data for h in hdul if getattr(h, 'columns', None) is not None and 'VRAD' in h.columns.names)
+                table = {int(b): (float(v), float(e)) for b, v, e in zip(data['BIN_ID'], data['VRAD'], data['VRAD_ERR'])}
+        except Exception as exc:
+            print(f"WARNING: FERRE: the RVS table {os.path.basename(rvs_file)} cannot be read ({exc})")
+    good_z = z_patch is not None and np.isfinite(z_patch) and abs(z_patch) < Z_LIMIT
+    out = {}
+    for bin_id in (int(b) for b in bin_ids):
+        velocity, error = table.get(bin_id, (np.nan, np.nan))
+        if abs(velocity) < VRAD_LIMIT and 0 < error < VRAD_ERR_LIMIT:
+            out[bin_id] = (velocity, 'RVS')
+            if good_z and abs(velocity - CLIGHT * z_patch) > VRAD_APART:
+                print(f"    FERRE bin {bin_id}: WARNING: RVS velocity {velocity:.0f} km/s, redshift of the patch "
+                      f"{CLIGHT * z_patch:.0f} km/s; the RVS one is used")
+            continue
+        why = 'no RVS result' if bin_id not in table else f'RVS velocity {velocity:.0f} +- {error:.0f} km/s not usable'
+        out[bin_id] = (CLIGHT * z_patch, 'patch redshift') if good_z else (0.0, 'none')
+        print(f"    FERRE bin {bin_id}: {why}; " + (f"shifted with the redshift of the patch, {out[bin_id][0]:.0f} km/s" if good_z
+                                                   else "WARNING: no redshift of the patch either, not shifted to rest"))
+    return out
+
+
+def shift_to_rest(arm_spectra, velocity):
+    """The arm spectra on rest wavelengths. Flux and error per pixel stay as they are: nothing is interpolated."""
+    factor = 1.0 + velocity / CLIGHT
+    return [dict(arm, wave=np.asarray(arm['wave'], dtype=float) / factor) for arm in arm_spectra]
 
 
 def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates, 
@@ -569,7 +625,9 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
         return None
     
     # Import required functions from original aps_ferre
-    from PyAPS.aps_ferre import FERRE_TIMEOUT_CODE, ferre_exe_worker, opfmerge
+    from PyAPS import aps_ferre_regrid
+    from PyAPS.aps_constants import large_error
+    from PyAPS.aps_ferre import FERRE_TIMEOUT_CODE, ferre_exe_worker, lambda_synth, mos_grid_for_mifu, opfmerge
     
     # Extract info from configs_gal
     orig_setups = configs_gal.get('orig_setups', [''])
@@ -591,7 +649,8 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
             return None
     
     # Prepare FERRE control files for each grid
-    cmdstr_list = []
+    cmdstr_list, cmd_grids = [], []
+    regrid_jobs = {}
     
     for grid_id in grid_ids:
         # Build synthfile list for this grid
@@ -609,7 +668,9 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
                 gridfile = os.path.join(ferre_templates,
                                        f'{grid_prefix}_rweave{grid_id}-{targs_mode.replace(" ","")}_{setup}.hdr')
             
-            # Check if this specific template exists
+            # Check if this specific template exists (mIFU without its own grid: the MOS one)
+            if not os.path.exists(gridfile):
+                gridfile = mos_grid_for_mifu(gridfile) or gridfile
             if not os.path.exists(gridfile):
                 # Try without the mode prefix (e.g., n_rweave1-BLUEL11.hdr)
                 gridfile_alt = os.path.join(ferre_templates,
@@ -638,11 +699,21 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
         nml = mknml_ifu(synthfiles, work_dir, pixel, grid_id, 
                        maxorder[grid_id], nthreads=1, lsf=with_lsf)
         
+        # --regrid: the spectrum on the pixels of this grid, so that ferre.x does not interpolate every model
+        nmlfile = f'{pixel}.nml{grid_id}'
+        if aps_ferre_regrid.enabled():
+            root = os.path.join(work_dir, pixel)
+            regrid_jobs[os.path.join(work_dir, nmlfile)] = aps_ferre_regrid.prepare(
+                nml, root, grid_id, [bin_id], *[np.loadtxt(f'{root}.{ext}') for ext in ('wav', 'frd', 'err')],
+                [np.loadtxt(f'{root}-{setup}.wav').size for setup in orig_setups], [lambda_synth(s) for s in synthfiles],
+                large_error)
+
         # Write control file
         nmlfile = f'{pixel}.nml{grid_id}'       # one control file per bin AND grid: bins run side by side in one directory (a shared input.nml_<grid> would be overwritten by the next bin)
         writenml(nml, nmlfile=nmlfile, path=work_dir)
         
         # Add to command list
+        cmd_grids.append(grid_id)               # a grid without template files is not in the list: never by position in grid_ids
         cmdstr_list.append([os.path.join(work_dir, nmlfile), ferre_exe, False])
     
     if len(cmdstr_list) == 0:
@@ -655,18 +726,18 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
     successful_grids = []
     failed_grids = []
     
-    for i, cmdstr in enumerate(cmdstr_list):
-        grid_id = grid_ids[i] if i < len(grid_ids) else str(i)
-        
+    for grid_id, cmdstr in zip(cmd_grids, cmdstr_list):
         try:
             success, return_code, error_msg = ferre_exe_worker(cmdstr)
-            if return_code == FERRE_TIMEOUT_CODE:
-                # the same input goes to every grid: do not wait for each of them
+            if return_code in (FERRE_TIMEOUT_CODE, -signal.SIGKILL, -signal.SIGTERM):
+                # nothing to do with this bin: the patch fails, and the other grids and bins are not waited for
                 raise FerreTimeout(f"bin {bin_id}: {error_msg}")
 
             # Check if output files exist even if FERRE returned exit code 1
             # (IEEE underflow warnings cause exit code 1 but results are valid)
             opf_file = os.path.join(work_dir, f'{pixel}.opf{grid_id}')
+            if cmdstr[0] in regrid_jobs and success:
+                aps_ferre_regrid.finish(regrid_jobs[cmdstr[0]])     # model and chi^2 back on the observed pixels
             
             if success or os.path.exists(opf_file):
                 # Either clean success or output file exists despite warnings
@@ -683,8 +754,9 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
             failed_grids.append(grid_id)
             print(f"    Grid {grid_id} exception: {e}")
     
-    if len(successful_grids) == 0:
-        print(f"    Bin {bin_id}: All FERRE runs failed")
+    if failed_grids:
+        # the best of the grids that are left could be a wrong one: no result rather than that
+        print(f"    ERROR: bin {bin_id}: no result, FERRE failed for grid {', '.join(failed_grids)}")
         return None
     
     # Merge results from multiple grids using opfmerge
@@ -872,7 +944,7 @@ def run_bins(func, n_bins, nthreads=1):
 
 def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids,
                    ferre_grid_prefix='n', configs_gal=None, nthreads=1, overwrite=False,
-                   outspec=True, lsf=None, bin_to_bucket=None, lsf_by_bucket=None):
+                   outspec=True, lsf=None, bin_to_bucket=None, lsf_by_bucket=None, rvs_file=None, z_patch=None):
     """
     Main function to process IFU binned spectra through FERRE.
 
@@ -883,6 +955,9 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     is what indexes `bin_to_bucket` -- matches every other runModule_*/
     process_* function's own "loop position = bucket lookup key"
     convention in this codebase).
+
+    `rvs_file`, `z_patch`: where the velocity of each bin comes from (rest_velocities). FERRE_RESTVEL (default 1) shifts
+    every spectrum to rest before the fit, as aps_ferre does for MOS; 0: fitted as observed, as before.
     
     Parameters:
     -----------
@@ -963,6 +1038,13 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     
     n_bins = bin_data['n_bins']
     results = []
+
+    to_rest = aps_line_flux.switch_on(configs_gal, 'FERRE_RESTVEL')
+    velocities = rest_velocities(bin_data['bin_ids'], rvs_file, z_patch) if to_rest else {}
+    if to_rest:
+        sources = [source for _, source in velocities.values()]
+        print(f"FERRE: spectra shifted to rest: {sources.count('RVS')} bins with their RVS velocity, "
+              f"{sources.count('patch redshift')} with the redshift of the patch, {sources.count('none')} not shifted")
     
     # Track merge metadata for all bins
     all_merge_metadata = []
@@ -986,6 +1068,9 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
         try:
             # Split spectrum by setup/arm if needed
             arm_spectra = split_spectrum_by_setup(wave, flux, error, configs_gal)
+            velocity = velocities.get(int(bin_id), (0.0, 'none'))[0]
+            if velocity != 0:
+                arm_spectra = shift_to_rest(arm_spectra, velocity)
             arm_spectra = clip_to_grids(arm_spectra, ferre_templates, ferre_grid_ids, ferre_grid_prefix,
                                         configs_gal.get('targs_mode', 'IFU'))
             
@@ -1002,13 +1087,18 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
                              else lsf)
             # FERRE_LSF (default 1): the models are broadened to the resolution of the bin. 0: compared as they are, as before
             if lsf_this_bin is not None:
-                lsf_this_bin = (wave, lsf_this_bin) if aps_line_flux.switch_on(configs_gal, 'FERRE_LSF') else None
+                # wavelength and width of the curve in the frame of the spectrum
+                factor = 1.0 + velocity / CLIGHT
+                lsf_this_bin = ((np.asarray(wave, dtype=float) / factor, np.asarray(lsf_this_bin, dtype=float) / factor)
+                                if aps_line_flux.switch_on(configs_gal, 'FERRE_LSF') else None)
+            source = velocities.get(int(bin_id), (0.0, 'off'))[1]
             ferre_result = run_ferre_on_bin(
                 bin_id, pixel, ferre_workpath, ferre_exe, ferre_templates,
                 ferre_grid_ids, ferre_grid_prefix, configs_gal, nthreads, lsf_this_bin
             )
             
             if ferre_result is not None:
+                ferre_result['VREST_FERRE'], ferre_result['VREST_SRC_FERRE'] = float(velocity), VREST_NAMES[source]
                 # Add metadata to results
                 for key, value in metadata.items():
                     if key not in ferre_result:
@@ -1096,7 +1186,8 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
         'ALPHA_FERRE': 'dex',
         'ALPHA_ERR_FERRE': 'dex',
         'MICRO_FERRE': 'dex',
-        'MICRO_ERR_FERRE': 'dex'
+        'MICRO_ERR_FERRE': 'dex',
+        'VREST_FERRE': 'km/s'
     }
     
     for col, unit in unit_map.items():
@@ -1111,6 +1202,7 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     outtab.meta['APSVERS'] = (PyAPS.__version__, 'APS version')
     aps_line_flux.write_switches(outtab.meta, configs_gal, stars=True)
     outtab.meta['BINSPEC'] = (os.path.basename(binspec_file), 'Input binned spectra file')
+    outtab.meta['FR_REST'] = (to_rest, 'spectra shifted to rest velocity before the fit')
     outtab.meta['NBINS'] = (n_bins, 'Total number of bins in input')
     outtab.meta['NPROC'] = (len(results), 'Number of successfully processed bins')
     outtab.meta['FERRE_EXE'] = (ferre_exe, 'FERRE executable path')
@@ -1124,13 +1216,13 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     # Create parameter-only table
     param_cols = ['BIN_ID', 'TEFF_FERRE', 'TEFF_ERR_FERRE', 'LOGG_FERRE', 'LOGG_ERR_FERRE',
                   'MH_FERRE', 'MH_ERR_FERRE', 'ALPHA_FERRE', 'ALPHA_ERR_FERRE',
-                  'MICRO_FERRE', 'MICRO_ERR_FERRE', 'SNR_FERRE', 'CHISQ_FERRE', 'FLAG_FERRE']
+                  'MICRO_FERRE', 'MICRO_ERR_FERRE', 'SNR_FERRE', 'CHISQ_FERRE', 'FLAG_FERRE', 'VREST_FERRE', 'VREST_SRC_FERRE']
     
     # Add optional columns if they exist
     optional_cols = ['APS_ID', 'TARGID', 'CNAME', 'X', 'Y', 'COVAR_FERRE']
     for col in optional_cols:
         if col in outtab.colnames and col not in param_cols:
-            param_cols.insert(1 if col in ['APS_ID', 'TARGID', 'CNAME'] else -3, col)
+            param_cols.insert(1 if col in ['APS_ID', 'TARGID', 'CNAME'] else -5, col)
     
     param_tab = outtab[[col for col in param_cols if col in outtab.colnames]]
     param_tab.meta = outtab.meta.copy()
@@ -1168,6 +1260,7 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
             spec_tab.meta['EXTNAME'] = 'FERRE_IFU_SPEC'
             spec_tab.meta['APSVERS'] = (PyAPS.__version__, 'APS version')
             spec_tab.meta['BINSPEC'] = (os.path.basename(binspec_file), 'Input binned spectra file')
+            spec_tab.meta['FR_REST'] = (to_rest, 'LAMBDA_FERRE is in the rest frame of the bin')
             spec_tab.meta['NBINS'] = (n_bins, 'Total number of bins in input')
             spec_tab.meta['NPROC'] = (len(results), 'Number of successfully processed bins')
             spec_tab.meta['FERRE_EXE'] = (ferre_exe, 'FERRE executable path')
@@ -1206,7 +1299,7 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
 def run_ferre_for_ifu_gal(headname, outpath, ferre_exe, ferre_templates,
                           ferre_grid_ids, ferre_grid_prefix='n',
                           configs_gal=None, nthreads=1, overwrite=True, outspec=True, lsf=None,
-                          bin_to_bucket=None, lsf_by_bucket=None):
+                          bin_to_bucket=None, lsf_by_bucket=None, rvs_file=None, z_patch=None):
     """
     Wrapper function to run FERRE for IFU Galactic sources.
 
@@ -1218,6 +1311,8 @@ def run_ferre_for_ifu_gal(headname, outpath, ferre_exe, ferre_templates,
         Whether to generate spectral output file (default: True)
     bin_to_bucket, lsf_by_bucket : optional
         Opt-in per-bin resolution, see `proc_ferre_ifu`'s own docstring.
+    rvs_file, z_patch : optional
+        RVS table of this patch and redshift of the patch: the shift to rest velocity, see `rest_velocities`.
     """
 
     success = proc_ferre_ifu(
@@ -1234,6 +1329,8 @@ def run_ferre_for_ifu_gal(headname, outpath, ferre_exe, ferre_templates,
         lsf=lsf,
         bin_to_bucket=bin_to_bucket,
         lsf_by_bucket=lsf_by_bucket,
+        rvs_file=rvs_file,
+        z_patch=z_patch,
     )
     
     if success:

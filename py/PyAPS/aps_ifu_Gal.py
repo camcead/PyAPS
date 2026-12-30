@@ -890,6 +890,9 @@ def _run_gal_patch(task, inner, ctx):
             else:
                 print(f"  WARNING: {key} not set (not in config, not passed as argument)")
 
+        # p, q: the PCA versions of the m and n grids
+        configs_gal["FERRE_GRID_PREFIX"] = aps_ferre_pca.full_prefix(configs_gal["FERRE_GRID_PREFIX"])
+
         # ferre_grid_ids — same logic but needs list handling
         ferre_grid_ids = ctx["ferre_grid_ids"]
         if ferre_grid_ids is not None:
@@ -936,7 +939,9 @@ def _run_gal_patch(task, inner, ctx):
                     ferre_grid_prefix=configs_gal["FERRE_GRID_PREFIX"],
                     configs_gal=configs_gal, nthreads=inner,
                     overwrite=ctx["overwrite"], outspec=True, lsf=lsf_values,
-                    bin_to_bucket=bin_to_bucket, lsf_by_bucket=lsf_by_bucket)
+                    bin_to_bucket=bin_to_bucket, lsf_by_bucket=lsf_by_bucket,
+                    # a table left by an earlier run is not used when RVS failed now
+                    rvs_file=os.path.join(outpath, f"rvs_{patch_headname}.fits") if rvs_ok else None, z_patch=z)
             except FerreTimeout as _exc:
                 print("** GAL: FERRE did not finish for id=%d: %s" % (patch_id, _exc))
                 fe_ok, answer["ferre_timeout"] = False, True
@@ -985,7 +990,7 @@ import sys
 import numpy as np
 
 import PyAPS
-from PyAPS import aps_constants
+from PyAPS import aps_constants, aps_ferre_pca, aps_ferre_regrid
 from PyAPS.aps_utils import l1_fileinfo, none_or_str, print_args, str2bool
 from PyAPS.aps_common_args import build_common_parser, resolve_common_args
 
@@ -1013,6 +1018,10 @@ def gal_runner(options=None):
             (("--IFU_params",), dict(type=none_or_str, default=None)),
             (("--ferre_exe",), dict(type=none_or_str, default=None)),
             (("--ferre_templates",), dict(type=none_or_str, default=None)),
+            (("--pca_grids",), dict(type=none_or_str, default=None,
+                help="True: PCA-compressed versions of the FERRE grids (aps_ferre_pca), or their folder; default: off")),
+            (("--regrid",), dict(type=none_or_str, default=None,
+                help="True: spectra on the pixels of the FERRE grid, no interpolation of every model (aps_ferre_regrid); default: off")),
             (("--ferre_grid_ids",), dict(type=none_or_str, default=None)),
             (("--ferre_grid_prefix",), dict(type=none_or_str, default=None)),
             (("--rvs_config",), dict(type=none_or_str, default=None)),
@@ -1063,6 +1072,9 @@ def gal_runner(options=None):
     wlranges, arms_ratio = resolved.wlranges, resolved.arms_ratio
     aps_ids, targsrvy, targclass, mask_aps_ids = (
         resolved.aps_ids, resolved.targsrvy, resolved.targclass, resolved.mask_aps_ids)
+
+    aps_ferre_regrid.enable(args.regrid)
+    aps_ferre_pca.enable(args.pca_grids)       # the patch and bin workers inherit it
 
     ferre_grid_ids = (
         [x.strip() for x in args.ferre_grid_ids.split(",")]

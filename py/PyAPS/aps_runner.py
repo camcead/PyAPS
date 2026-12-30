@@ -279,6 +279,13 @@ _RES_CLI = {}
 _ENV_CACHE = {}
 
 
+def pca_grids_arg(conf):
+    """Options --regrid and --pca_grids of the FR and IFU_Gal jobs; '' (nothing changes) unless ``regrid_FR`` / ``pca_grids_FR`` are set."""
+    regrid = ' --regrid True' if str(conf.get('regrid_FR', 'False')).strip().lower() == 'true' else ''
+    pca = str(conf.get('pca_grids_FR') or 'False').strip()
+    return regrid + ('' if pca.lower() in ('false', 'none') else ' --pca_grids ' + pca)
+
+
 def plot_export_lines(conf):
     """Shell lines for the top of every job script: export the mode of the static images and print it at the top of the job's log."""
     mode, source = plot_export.resolve_mode(_PLOT_EXPORT_CLI, conf)
@@ -1022,7 +1029,7 @@ def mos_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     command_dict['MOS_FR']=str(python_interp)+' '+str(Path(conf['PyAPS_DIR']).joinpath('aps_ferre.py'))+' --infiles '+infiles_str+' --outpath '+f"{outpath}{os.sep}"+' --headname '+str(headname)+' --wlranges '+ str(wlranges_str)+' --aps_ids '+str(aps_ids_str)+' --targsrvy '+str(targsrvy_str)+' --targclass '+str(targclass_str)+' --mask_aps_ids '+str(mask_aps_ids_str)+' --area '+str(area_str) +' --mask_areas '+str(mask_areas_str)+ \
     ' --classfile '+str(classfile)+' --rvsfile '+str(rvsfile)+' --templates '+f"{Path(conf['templates_FR'])}{os.sep}"+' --grid_prefix '+conf['MOS_Gal_grid_prefix_FR'] +' --ferre_exe '+str(Path(conf['FERRE_EXE']))+' --join_arms '+conf['join_arms_FR']+' --mp '+str(mp[2])+' --outspec '+conf['outspec_FR']+' --grid_ids '+conf['grid_ids_FR']+ \
     ' --fig '+conf['fig_FR']+' --sens_corr '+conf['sens_corr_FR']+' --mask_gaps '+conf['mask_gaps_FR']+' --safe_mask_gaps '+conf['safe_mask_gaps_FR']+' --tellurics '+conf['tellurics_FR']+' --vacuum '+conf['vacuum_FR']+' --fill_gap '+conf['fill_gap_FR']+' --arms_ratio '+str(arms_ratio_str)+' --catdir '+conf['PyAPS_CAT']+' --caldir '+conf['PyAPS_CAL']+' --configdir '+conf['PyAPS_EXGALCONFIG']+' --linemask '+conf['linemask_FR']+ \
-    ' --maskbalmer '+conf['mask_balmer_FR']+' --uselinemasks '+conf['use_linemasks_FR']+' --wd_nomask '+conf.get('wd_nomask_FR', 'False')
+    ' --maskbalmer '+conf['mask_balmer_FR']+' --uselinemasks '+conf['use_linemasks_FR']+' --wd_nomask '+conf.get('wd_nomask_FR', 'False')+pca_grids_arg(conf)
 
     ## Generate PPXF COMMAND
     command_dict['MOS_PPXF']=str(python_interp)+' '+str(Path(conf['PyAPS_DIR']).joinpath('aps_mosExGal.py'))+' --infiles '+infiles_str+' --outpath '+f"{outpath}{os.sep}"+' --headname '+str(headname)+' --wlranges '+ str(wlranges_str)+' --aps_ids '+str(aps_ids_str)+' --targsrvy '+str(targsrvy_str)+' --targclass '+str(targclass_str)+' --mask_aps_ids '+str(mask_aps_ids_str)+' --area '+str(area_str) + ' --mask_areas '+str(mask_areas_str)+ \
@@ -1683,6 +1690,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --ferre_exe '        + str(Path(conf['FERRE_EXE']))
         + ' --ferre_templates '  + f"{Path(conf['templates_FR'])}{os.sep}"
         + ' --rvs_config '       + str(Path(conf['config_RVS']))
+        + pca_grids_arg(conf)
     )
 
     # ExGal and Gal run whatever happens to the preparation (afterany), so the patch files of an earlier run go first:

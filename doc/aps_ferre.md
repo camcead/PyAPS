@@ -132,6 +132,8 @@ giant and main-sequence stars at low resolution.
 **PCA-compressed grids** store synthetic spectra in principal component form to
 reduce disk space and memory footprint. FERRE handles the decompression internally.
 
+See 4.4 for the switch and the limits.
+
 ### 4.3 Grid file naming
 
 Grid files follow the convention:
@@ -146,6 +148,60 @@ Example: `GKgiant_LR-MOS_BLUEL11.hdr` for blue-arm LR MOS data.
 For single-arm runs the arm suffix is omitted; for multi-arm runs each arm gets its
 own matching grid file. FERRE reads all arm grids simultaneously and fits the
 concatenated spectrum.
+
+### 4.4 PCA-compressed grids (`pca_grids_FR`, `--pca_grids`)
+
+Off by default. With `pca_grids_FR: 'True'` the MOS FR and the IFU_Gal stages give FERRE the compressed version of a grid if
+there is one, otherwise the full grid. The compressed grid lies beside the full one and has its name with another first letter:
+
+| Full grid | PCA version | Content |
+|---|---|---|
+| `m_...` | `p_...` | 5D grids (and the white dwarfs of that family) |
+| `n_...` | `q_...` | 3D grids (and the white dwarfs of that family) |
+
+The grid prefixes `p` and `q` are a short form for `m` and `n` with the switch on. Wavelengths, limits, FWHM and LSF files
+still come from the headers of the full grids, which must stay in `templates_FR`. (The `p_` files of the years before 2026 were
+an earlier attempt and are not these.)
+
+- **LSF.** FERRE interpolates the coefficients, expands them to the pixels of the full grid and then convolves with the
+  LSF of the target (`LSF=14`). The grids are compressed at their own resolution, without any extra convolution.
+- **File.** `NPCA` holds the number of pixels of each section; `NPIX` is the number of coefficients. All sections have the
+  same number of components (a condition of FERRE). FERRE cannot read two PCA files in one run, so the two arms are in one
+  file, `p_<grid>-<MODE>_<ARM1>+<ARM2>`, with one namelist block (`MULTI`) per arm.
+- **Basis.** No mean is subtracted and the coefficients scale with the flux, so interpolating coefficients is the same as
+  interpolating fluxes, up to the truncation.
+- **Accuracy.** Section widths and components are chosen so that the truncation moves the parameters by less than 0.3 of
+  the noise error (rms over the grid) at S/N 100 per pixel in LR and 50 in HR.
+- **Build.** `tools/ferre_pca/build_all.sh <templates_FR> <folder> m "1 2 3 4 5 6 7 8 9" "LIFU MOS"`, then
+  `build_pca.py publish <folder> <templates_FR>` copies the finished files under their final names. The full grids are only
+  read, and no file is overwritten. `<name>.json` beside each file records the choice and the comparison of every spectrum with the full grid.
+
+### 4.5 Spectra on the grid pixels (`regrid_FR`, `--regrid`)
+
+Off by default; works with full and PCA grids. `ferre.x` interpolates every trial model to the observed wavelengths
+(`WINTER=2`) and searches the grid pixels from the first one each time: about 90% of its CPU time. With this option each
+spectrum is put once on the pixels of the grid (`aps_ferre_regrid`), `ferre.x` compares pixel by pixel (`WINTER=0`), and
+the model is put back on the observed pixels, so the later steps find the usual files. `ferre.x` itself is unchanged.
+
+- **Accuracy.** `WINTER=2` interpolates linearly, which smooths each model a little. The regridded spectrum is interpolated
+  with a cubic, so the result is not identical to that of `WINTER=2`: at S/N 100 the difference can exceed the quoted
+  error, and tests with synthetic spectra that favour neither method show a smaller bias with this option.
+- **Edges.** Where the grid goes on beyond the data, the running mean (`NCONT`) of the model uses pixels that the data do
+  not have. The outer `NCONT / 2` pixels of each arm are therefore masked (about 13 Angstrom in LR, 30 Angstrom in HR).
+- **Continuum.** `ferre.x` divides model and spectrum by their running mean over `NCONT` grid pixels, one number for both arms, so
+  the width in Angstrom differs a little between arms and grids. For the products and chi^2 the model is therefore put back to
+  what it was before that division, and then model and spectrum are both divided by their own running mean over the `NCONT`
+  observed pixels of the present method. The window is the same for every grid, so the chi^2 values can be compared.
+- **Gaps.** Pixels without data (flux 0, between two detectors) are filled with a straight line before `ferre.x` takes the
+  continuum. With zeros it falls to half next to a gap, which gives those pixels a large chi^2. So chi^2 is a few per cent
+  lower than with the present method.
+- **chi^2.** `LOG(chi^2)` in `.opf` is computed again on the observed pixels, without the masked edges and scaled to the number of
+  valid pixels, so that a grid with wider edges has no advantage. The model is put back with a cubic spline.
+
+### 4.6 mIFU
+
+mIFU has the resolution of MOS and no grids of its own. If the grid `<prefix>_rweave<id>-MIFU_<setup>` does not exist, the MOS
+grid is used (full and PCA), with one line per grid in the log. An mIFU grid is preferred if there is one.
 
 ---
 
@@ -222,7 +278,23 @@ IFU Galactic mode processes spatially binned spectra produced by `aps_ifu_Gal`
 | Arm handling | Arms concatenated in APSOB | Explicit split at overlap centre |
 | Parallelisation | ThreadPool over grids | ThreadPool over grids per bin |
 
-### 6.2 IFU processing flow
+### 6.2 Rest velocity (`FERRE_RESTVEL`)
+
+FERRE has no velocity parameter, so a spectrum must be at rest before the fit. MOS has always done that; the IFU stage does it
+since 2026-12-29. For every bin the wavelengths (and the LSF curve, wavelength and width) are divided by 1 + v/c after the arms
+are split; no pixel is interpolated for it. The velocity is, in this order:
+
+1. `VRAD` of RVSpecFit for this bin, from the table that the RVS step of the same patch has just written (used if it is inside
+   the search range and its error is below 30 km/s);
+2. the redshift of the patch (Redrock), as MOS uses the class redshift without RVS;
+3. none: the bin is fitted as observed, with a warning.
+
+The log says for every bin without an RVS velocity what was used, and how many bins had which source. `LAMBDA_FERRE` is then in
+the rest frame of the bin, as in MOS (header keyword `FR_REST`). `VREST_FERRE` (km/s) and `VREST_SRC_FERRE` (`RVS`, `PATCH`, `NONE`, `OFF`)
+give velocity and source of each bin; the log warns if RVS and patch redshift are more than 100 km/s apart (the RVS one is used). `FERRE_RESTVEL: 0` in the IFU configuration restores the old
+behaviour.
+
+### 6.3 IFU processing flow
 
 ```
 proc_ferre_ifu()
@@ -244,7 +316,7 @@ proc_ferre_ifu()
       └── Assemble all bins → write FITS output
 ```
 
-### 6.3 Overlap handling
+### 6.4 Overlap handling
 
 When the blue and red arms overlap in wavelength (common for WEAVE LR mode where the
 overlap region is ~5900–5950 Å), `split_spectrum_by_setup()` finds the centre of the
@@ -318,9 +390,14 @@ excluded from the merge.
 
 **Minimum grid requirement**
 
-If fewer than `min_grids_required` grids produce valid output, `opfmerge` raises an
-error and the target/bin is marked as failed. This prevents a degenerate merge from
-a small number of grids biasing the results.
+A grid is used only if its three files have one complete row for every target of the input; the rows are matched by identifier.
+With fewer than `min_grids_required` such grids `opfmerge` raises an error. The stages ask for all the grids they started: the
+best of the grids that are left could be the wrong one for a star. A MOS run then ends with an error and without a product. In
+IFU mode the bin has no result, or the whole patch fails if `ferre.x` was stopped or killed from outside.
+
+A `ferre.x` run is accepted if it was not ended by a signal and its results are complete, whatever its exit code (it is 1 after
+harmless floating-point notes). It is stopped after 600 s + 120 s per GB of its grid file + 120 s per spectrum (more for spectra
+of over 10000 pixels, in proportion, and 2.5 times for 5D grids); `PYAPS_FERRE_TIMEOUT` sets the seconds by hand.
 
 **Grid selection per target**
 
@@ -545,7 +622,6 @@ FERRE parameters are set in the module config JSON file (for IFU) or in
 | `CONT_ORDER_FR` | 6 | Order of the running mean normalisation applied to both observed and synthetic spectra |
 | `NDIM_FR` | 3 | Number of fitted parameters (3=T_eff, log g, [M/H]; 5=adds α/Fe and micro) |
 | `GRID_FR` | see configs | List of grid names to use |
-| `MIN_GRIDS_FR` | 5 | Minimum grids required for opfmerge to succeed |
 | `MIN_SNR_FR` | 3.0 | Minimum SNR to attempt FERRE fit |
 | `NTHREADS_FR` | 4 | FERRE internal thread count |
 | `WAIT_FR` | 10 | Seconds between opfmerge file polls |

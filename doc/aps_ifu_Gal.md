@@ -186,6 +186,7 @@ Both codes broaden their models by `sqrt(data² − template²)` (FWHM), the mod
 |---|---|---|
 | `RVS_LSF` | `1` | a resolution matrix for each arm. The RVS templates have FWHM 1.5 Å (LIFU LR), 0.3 Å (LIFU HR), 1.0 and 0.2 Å (mIFU). Without mIFU templates in the library the MOS ones are used (logged). `0`: templates as they are |
 | `FERRE_LSF` | `1` | `LSF = 14` of ferre.x with a file `<bin>.lsf<grid>`. The FWHM of a grid is read from its header (`FWHM:1.8`); a grid that does not say it is used as it is. `0`: grids as they are |
+| `FERRE_RESTVEL` | `1` | every bin is shifted to rest before FERRE, with its RVS velocity, else the redshift of the patch (doc/aps_ferre.md, 6.2); the LSF curve is shifted with it. `0`: fitted as observed |
 
 Where the data are sharper than the templates the model cannot be matched; the log says for how much of the spectrum.
 

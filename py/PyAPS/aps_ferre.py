@@ -23,6 +23,8 @@ import PyAPS
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class,l1_fileinfo, gen_targlist, overlap_finder, add_extra_columns, index_in_class, check_and_fix_overlap, vectorized_snr_calculation
 from PyAPS.aps_common_args import build_common_parser, resolve_common_args
 from PyAPS import aps_constants
+from PyAPS import aps_ferre_pca
+from PyAPS import aps_ferre_regrid
 from PyAPS import aps_stellar_err_cal
 from PyAPS.apsPlot.ferre import make_fr_plot
 import shutil
@@ -134,6 +136,31 @@ def _flag_fr(names, params, errors, snr, lchi, limits=None, merge_failed=False):
 
 #################################################
 
+_mifu_reported = set()
+
+
+def mos_grid_for_mifu(synthfile):
+    """
+    The MOS grid that stands for a missing MIFU grid (`<grid>-MIFU_<setup>.hdr`), or None.
+
+    mIFU fibres are MOS fibres and have the MOS resolution, so they share the grids. A MIFU grid, if one is ever made, is
+    found before this is asked. The binned setups (L21, L41, H21, H41) use the unbinned grid, as in find_template_file.
+    The substitution is printed once per grid.
+    """
+    folder, name = os.path.split(synthfile)
+    if '-MIFU_' not in name:
+        return None
+    mos = name.replace('-MIFU_', '-MOS_')
+    for candidate in (mos, re.sub(r'([LH])(21|41)', r'\g<1>11', mos)):
+        path = os.path.join(folder, candidate)
+        if os.path.exists(path):
+            if synthfile not in _mifu_reported:
+                _mifu_reported.add(synthfile)
+                print(f'FERRE: no mIFU grid {name}, the MOS grid {candidate} is used (same fibres and resolution)', flush=True)
+            return path
+    return None
+
+
 def find_template_file(synthfile: str) -> str:
     """
     Find template file with fallback to alternative resolution versions.
@@ -168,6 +195,11 @@ def find_template_file(synthfile: str) -> str:
     # Check if fallback is different from original and if it exists
     if fallback_file != synthfile and os.path.exists(fallback_file):
         return fallback_file
+
+    # mIFU: same fibres and resolution as MOS, so the MOS grid serves when there is no MIFU grid
+    mos_file = mos_grid_for_mifu(synthfile)
+    if mos_file:
+        return mos_file
 
     # Neither file exists - raise original error
     raise FileNotFoundError(
@@ -552,6 +584,7 @@ def mknml(synthfiles, path, pixel, k, order, nthreads=1, setups=None):
     nml['NDIM']=ndim
     nml['NOV']=ndim
     nml['INDV']=' '.join(map(str,np.arange(ndim)+1))
+    synthfiles = aps_ferre_pca.synthfiles_for_run([os.path.join(path, s) for s in synthfiles])   # unchanged unless --pca_grids
     for i in range(len(synthfiles)): nml['SYNTHFILE('+str(i+1)+')'] = "'"+os.path.join(path,synthfiles[i])+"'"
     nml['PFILE'] = "'"+root+".vrd"+"'"
     nml['FFILE'] = "'"+root+".frd"+"'"
@@ -591,6 +624,48 @@ def mknml(synthfiles, path, pixel, k, order, nthreads=1, setups=None):
     return nml
 
 #################################################################################################
+
+class _Rows:
+    """The rows of a text file, one at a time (the files of a large field do not fit in memory), in the order ``order``."""
+
+    def __init__(self, filename, order):
+        self.file, self.starts, position = open(filename, 'rb'), [], 0
+        for line in self.file:
+            if line.strip():
+                self.starts.append(position)
+            position += len(line)
+        self.order = iter(order)
+
+    def readline(self):
+        row = next(self.order, None)
+        if row is None:
+            return ''
+        self.file.seek(self.starts[row])
+        return self.file.readline().decode()
+
+    def __iter__(self):
+        return iter(self.readline, '')
+
+    def close(self):
+        self.file.close()
+
+
+def _row_order(opf, others, asked):
+    """Row of every identifier of ``asked`` in the result files of one grid, and what is wrong with them ('' = complete)."""
+    found = _first_words(opf)
+    asked = asked or found
+    if len(found) != len(asked):
+        return None, f'{len(found)} results for {len(asked)} objects'
+    for filename in others:
+        if _complete_rows(filename) != len(asked):
+            return None, f'{os.path.basename(filename)} is incomplete'
+    if found == asked:
+        return list(range(len(asked))), ''
+    row = {name: i for i, name in enumerate(found)}
+    if len(row) != len(found) or set(row) != set(asked):
+        return None, 'results of other objects'
+    return [row[name] for name in asked], ''
+
 
 def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
              min_grids_required=5, wait_time=10, max_wait=300, cooldown=2, keep_failed=False):
@@ -726,6 +801,10 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
     print("FERRE OUTPUT FILE STATUS CHECK")
     print("="*80)
 
+    # the objects, in their order: those of the FERRE input, else those of the first usable grid
+    asked = _first_words(f"{root}.vrd") if os.path.exists(f"{root}.vrd") else None
+    orders = {}
+
     for item in grid_ids:
         o_file = Path(path) / f"{pixel}.opf{item}"
         m_file = Path(path) / f"{pixel}.mdl{item}"
@@ -738,6 +817,13 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
             missing.append(f".mdl{item}")
         if not n_file.is_file():
             missing.append(f".nrd{item}")
+        if not missing:                    # all there: complete, and which row is which object?
+            order, problem = _row_order(o_file, (m_file, n_file), asked)
+            if problem:
+                missing.append(f"nothing, but not usable: {problem}")
+            else:
+                orders[item] = order
+                asked = asked or _first_words(o_file)
 
         if len(missing) == 0:
             available_grids.append(item)
@@ -850,10 +936,10 @@ def opfmerge(pixel, grid_ids, grid_prefix='n', wait_on_sorted=False, path=None,
 
     try:
         for item in available_grids:
-            of[item] = open(o[item], 'r')
-            mf[item] = open(m[item], 'r')
+            of[item] = _Rows(o[item], orders[item])       # row i of every file is object i
+            mf[item] = _Rows(m[item], orders[item])
             if len(n) > 0:
-                nf[item] = open(n[item], 'r')
+                nf[item] = _Rows(n[item], orders[item])
     except IOError as e:
         # Clean up any opened files
         for f in list(of.values()) + list(mf.values()) + list(nf.values()):
@@ -1048,24 +1134,85 @@ def ferrerun(path=None, ferre=None):
 
 FERRE_TIMEOUT_CODE = -9999        # return code of a ferre.x that was stopped at its time limit
 FERRE_TIME_BASE = 600.0           # seconds for one ferre.x run ...
-FERRE_TIME_PER_SPECTRUM = 60.0    # ... and for each spectrum in it (a normal one takes 10-30 s)
+FERRE_TIME_PER_GB = 120.0         # ... for each GB of the grid file it reads, always completely (minutes on a busy disk)
+FERRE_TIME_PER_SPECTRUM = 120.0   # ... and for each spectrum with up to FERRE_TIME_PIXELS pixels, in proportion for longer ones (HR)
+FERRE_TIME_PIXELS = 10000.0
+FERRE_TIME_5D = 2.5               # times this with more than 3 free parameters. The time of a fit does not depend on the file size: a
+#                                   PCA grid without --regrid takes as long as the full one. Measured: up to 120 s of CPU per HR spectrum
+
+
+def ferre_control_files(nmlfile, keys):
+    """values of the file entries ``keys`` (a regular expression) of a control file, as full paths"""
+    with open(nmlfile) as control:
+        names = re.findall(rf"^\s*(?:{keys})\s*=\s*'([^']+)'", control.read(), re.M)
+    return [os.path.join(os.path.dirname(nmlfile), name) for name in names]
 
 
 def ferre_time_limit(nmlfile):
-    """seconds one ferre.x run may take: PYAPS_FERRE_TIMEOUT, or from the number of spectra in its input"""
+    """seconds one ferre.x run may take: PYAPS_FERRE_TIMEOUT, or from the spectra, their pixels, the free parameters and the size of the grid"""
     fixed = os.environ.get('PYAPS_FERRE_TIMEOUT')
     if fixed:
         return float(fixed)
-    spectra = 1
+    spectra, size, pixels, ndim = 1, 0.0, 0, 3
     try:
-        with open(nmlfile) as control:
-            found = re.search(r"^\s*PFILE\s*=\s*'([^']+)'", control.read(), re.M)
-        path = found.group(1)
-        with open(os.path.join(os.path.dirname(nmlfile), path)) as inputs:
+        with open(ferre_control_files(nmlfile, 'PFILE')[0]) as inputs:
             spectra = max(1, sum(1 for line in inputs if line.strip()))
-    except (OSError, AttributeError):
+        for header in ferre_control_files(nmlfile, r'SYNTHFILE\(\d+\)'):
+            size += os.path.getsize(os.path.splitext(header)[0] + '.unf') / 1e9
+        with open(nmlfile) as control:
+            ndim = int(re.search(r'^\s*NDIM\s*=\s*(\d+)', control.read(), re.M).group(1))
+        with open(ferre_control_files(nmlfile, 'FFILE')[0]) as fluxes:
+            pixels = len(fluxes.readline().split())
+    except (OSError, IndexError, AttributeError):
         pass
-    return FERRE_TIME_BASE + FERRE_TIME_PER_SPECTRUM * spectra
+    per_spectrum = FERRE_TIME_PER_SPECTRUM * max(1.0, pixels / FERRE_TIME_PIXELS) * (FERRE_TIME_5D if ndim > 3 else 1.0)
+    return FERRE_TIME_BASE + FERRE_TIME_PER_GB * size + per_spectrum * spectra
+
+
+def _first_words(filename):
+    with open(filename) as f:
+        return [line.split()[0] for line in f if line.strip()]
+
+
+def _complete_rows(filename):
+    """number of rows of a file with one spectrum per row; -1 if the last row is cut"""
+    n, width, line = 0, None, b'\n'
+    with open(filename, 'rb') as f:
+        for line in f:
+            n += 1
+            width = len(line.split()) if width is None else width
+    return n if line.endswith(b'\n') and (n == 0 or len(line.split()) == width) else -1
+
+
+def ferre_incomplete(nmlfile):
+    """
+    What is wrong with the result files of a finished ferre.x: '' if .opf has one row for every spectrum of the input, with
+    the same identifiers in the same order, and the two files with models and spectra have as many complete rows. With
+    several threads ferre.x writes rows as they are ready and sorts them at its end, so rows in another order mean that it
+    did not get there, and models cannot be given to their stars. None if the control file names no input (nothing to compare).
+    """
+    inputs, results = ferre_control_files(nmlfile, 'PFILE'), ferre_control_files(nmlfile, 'OPFILE')
+    if not inputs or not results or not os.path.exists(inputs[0]):
+        return None
+    asked = _first_words(inputs[0])
+    if not os.path.exists(results[0]):
+        return 'no results'
+    found = _first_words(results[0])
+    if len(found) != len(asked):
+        return f'{len(found)} results for {len(asked)} spectra'
+    if found != asked:
+        return 'results of other spectra, or not in the order of the input'
+    for filename in ferre_control_files(nmlfile, 'OFFILE|SFFILE'):
+        rows = _complete_rows(filename) if os.path.exists(filename) else 0
+        if rows != len(asked):
+            return f'{os.path.basename(filename)} is incomplete'
+    return ''
+
+
+def _remove_ferre_results(nmlfile):
+    for path in ferre_control_files(nmlfile, 'OPFILE|OFFILE|SFFILE'):
+        if os.path.exists(path):
+            os.remove(path)
 
 
 def ferre_exe_worker(cmdstr):
@@ -1118,7 +1265,8 @@ def ferre_exe_worker(cmdstr):
     stderr_lines = []
 
     try:
-        # Run FERRE in its working directory
+        # Run FERRE in its working directory; files of an earlier run must not pass for its results
+        _remove_ferre_results(nmlfile)
         popen = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -1145,13 +1293,7 @@ def ferre_exe_worker(cmdstr):
 
         if stopped:
             # its output files are empty or incomplete: they must not pass for a result
-            m = re.match(r'^(?P<pixel>.+)\.nml(?P<grid>\d+)$', nml_filename) or \
-                re.match(r'^(?P<pixel>.+)\.nml_(?P<grid>.+)$', nml_filename)
-            if m:
-                for kind in ('opf', 'mdl', 'nrd'):
-                    for name in (f"{m.group('pixel')}.{kind}{m.group('grid')}", f"{m.group('pixel')}.{kind}_{m.group('grid')}"):
-                        if os.path.exists(os.path.join(work_dir, name)):
-                            os.remove(os.path.join(work_dir, name))
+            _remove_ferre_results(nmlfile)
             error_msg = f"FERRE stopped after {limit:.0f} s for {nml_filename}"
             print(f"\nERROR: {error_msg}")
             return (False, FERRE_TIMEOUT_CODE, error_msg)
@@ -1163,6 +1305,17 @@ def ferre_exe_worker(cmdstr):
             for line in stderr_lines:
                 if line.strip():
                     print(f"STDERR: {line}")
+
+        # A ferre.x that was killed or died leaves some of its results: all of them count, or none
+        problem = ferre_incomplete(nmlfile)
+        if return_code < 0 or problem:
+            _remove_ferre_results(nmlfile)
+            error_msg = f"FERRE did not finish {nml_filename}: " + ', '.join(
+                x for x in (f"ended by signal {-return_code}" if return_code < 0 else f"exit code {return_code}", problem) if x)
+            print(f"\nERROR: {error_msg}")
+            return (False, return_code, error_msg)
+        if problem == '':                         # complete, whatever the exit code (1 after harmless floating-point notes)
+            return (True, return_code, None)
 
         # Extract grid ID from filename for output file checking
         grid_id = None
@@ -1872,6 +2025,111 @@ def check_rvs_input(rvsfile):
                  f"rerun RVS before FERRE.")
 
 
+def fit_and_merge(cmdstr_list, grid_ids, mpprocs, pixel, grid_prefix, path, regrid_jobs, min_grids_required=None, wait_time=10):
+    """Run ferre.x for every grid in the pool ``mpprocs`` and keep the best grid of each star (opfmerge). RuntimeError, so no
+    product, if a grid gave no complete result, unless ``min_grids_required`` asks for fewer grids than ``grid_ids``."""
+    # A star is given the best of the grids: without one of them it would silently get the parameters of another one
+    if min_grids_required is None:
+        min_grids_required = len(grid_ids)
+
+    # Track FERRE execution results
+    ferre_results = {}
+    successful_grids = []
+    failed_grids = []
+
+    print("\n" + "="*80)
+    print("STARTING FERRE EXECUTION")
+    print("="*80)
+
+    for i, cmdstr in enumerate(cmdstr_list):
+        grid_id = grid_ids[i]
+        print(f"Submitting FERRE job for grid {grid_id}")
+        result = mpprocs.apply_async(ferre_exe_worker, (cmdstr,))
+        ferre_results[grid_id] = result
+
+    print('--- Waiting for all jobs to be finished. Please be patient ;)')
+    mpprocs.close()
+    mpprocs.join()
+
+    for grid_id, job in regrid_jobs.items():      # models and chi^2 back on the observed pixels
+        if not (ferre_results[grid_id].successful() and ferre_results[grid_id].get()[0]):
+            continue
+        try:
+            aps_ferre_regrid.finish(job)
+        except Exception as e:                    # the grid then has no model file and is left out below
+            print(f"WARNING: grid {grid_id}: results could not be put back on the observed pixels: {e}")
+
+    # Check results
+    print("\n" + "="*80)
+    print("FERRE EXECUTION RESULTS")
+    print("="*80)
+
+    for grid_id, result in ferre_results.items():
+        try:
+            result_value = result.get()
+            # Handle both old format (no return) and new format (tuple)
+            if result_value is None:
+                # Old format, assume success if no exception
+                successful_grids.append(grid_id)
+                print(f"✓ Grid {grid_id}: Completed")
+            elif isinstance(result_value, tuple):
+                success, return_code, error_msg = result_value
+                if success:
+                    successful_grids.append(grid_id)
+                    print(f"✓ Grid {grid_id}: Success")
+                else:
+                    failed_grids.append(grid_id)
+                    print(f"✗ Grid {grid_id}: Failed - {error_msg}")
+            else:
+                # Unexpected format, assume success
+                successful_grids.append(grid_id)
+                print(f"✓ Grid {grid_id}: Completed")
+        except Exception as e:
+            failed_grids.append(grid_id)
+            print(f"✗ Grid {grid_id}: Exception - {e}")
+
+    print(f"\nSummary: {len(successful_grids)}/{len(grid_ids)} grids completed")
+
+    ## Extract the best set of parameters from all results
+    print('\n--- Running OPFMERGE with file waiting and monitoring')
+
+    merge_result = None
+    try:
+        # Call enhanced opfmerge
+        merge_result = opfmerge(
+            pixel=pixel,
+            grid_ids=grid_ids,
+            grid_prefix=grid_prefix,
+            path=path,
+            min_grids_required=min_grids_required,
+            wait_time=wait_time,
+            max_wait=300,      # Wait up to 5 minutes
+            cooldown=2,        # 2 second cooldown
+            keep_failed=True   # every star keeps its row; failed fits get FLAG_FR bit 1
+        )
+
+        if merge_result['success']:
+            print(f"✓ OPFMERGE successful using {merge_result['num_grids_used']} grids")
+            print(f"  Grids used: {', '.join(merge_result['grids_used'])}")
+
+    except RuntimeError as e:
+        print(f"OPFMERGE failed with error:\n{e}")
+
+        # Save failure report
+        failure_log = os.path.join(path, f"{pixel}_FAILED.log")
+        with open(failure_log, 'w') as f:
+            f.write(f"FERRE Processing Failed\n")
+            f.write(f"="*50 + "\n")
+            f.write(f"Timestamp: {datetime.now().isoformat()}\n")
+            f.write(f"Error: {e}\n")
+            f.write(f"Successful grids: {successful_grids}\n")
+            f.write(f"Failed grids: {failed_grids}\n")
+
+        raise  # Re-raise to stop processing
+
+    return merge_result
+
+
 def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targclass=None,
                mask_aps_ids=None, area=None, mask_areas=None, figdir=None, wlranges=None,
                use_rvs=True, rvsfile=None, path=None, outpath=None, spec_fits=None,
@@ -1879,7 +2137,7 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
                sens_corr=None, mask_gaps=None, safe_mask_gaps=None, tellurics=None,
                vacuum=None, fill_gap=None, arms_ratio=None, join_arms=None, split_arms=None,
                nthreads=None, ferre=None, match_table=None, catdir=None, caldir=None,
-               configdir=None, min_grids_required=2, maskbalmer=None, linemask=None,
+               configdir=None, min_grids_required=None, maskbalmer=None, linemask=None,
                uselinemasks=None, wd_nomask=False, err_cal=None):
     """
     Main FERRE processing function with enhanced error handling and grid tracking.
@@ -1891,7 +2149,7 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
         If True, white dwarfs (see _wd_exemption) are fitted without the Balmer mask and the
         linemask; every other target is processed exactly as with wd_nomask=False.
     min_grids_required : int
-        Minimum number of successful grids required to continue (default: 1)
+        Grids that must have finished; None (default) = all of grid_ids. With fewer the run fails (RuntimeError)
     """
 
     ## For MOS mode, we need the APSID of the interested sources, coming from the classfile
@@ -2264,6 +2522,7 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
     print('--> Preparing FERRE control files (input.nml_[seq]) and grids...')
 
     cmdstr_list = []
+    regrid_jobs = {}
     for grid_k, grid in enumerate(grids):
         grid_id_k = grid_ids[grid_k]
 
@@ -2345,6 +2604,12 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
         # Prepare ferre control file
         nml = mknml(synthfiles, path, pixel, grid_id_k, maxorder[grid_id_k], nthreads=ferre_threads_per_process(nthreads, len(grid_ids)), setups=setups_original)
 
+        # --regrid: the spectra on the pixels of this grid, so that ferre.x does not interpolate every model
+        if aps_ferre_regrid.enabled():
+            regrid_jobs[grid_id_k] = aps_ferre_regrid.prepare(
+                nml, os.path.join(path, pixel), grid_id_k, ids, xx, yy, eyy, [len(np.array(w)) for w in targs_wavelist],
+                [grid_wave_map[grid_id_k][s] for s in targs_setups], aps_constants.large_error)
+
         nmlfile = 'input.nml_' + str(grid_id_k)
         writenml(nml, nmlfile=nmlfile, path=path)
         writenml(nml, path=path)
@@ -2369,92 +2634,7 @@ def proc_ferre(infiles, classfile, param_fits, aps_ids=None, targsrvy=None, targ
         print("WARNING: environment variable is not set- your system may be oversubscribed.")
         sys.stdout.flush()
 
-    # Track FERRE execution results
-    ferre_results = {}
-    successful_grids = []
-    failed_grids = []
-
-    print("\n" + "="*80)
-    print("STARTING FERRE EXECUTION")
-    print("="*80)
-
-    for i, cmdstr in enumerate(cmdstr_list):
-        grid_id = grid_ids[i]
-        print(f"Submitting FERRE job for grid {grid_id}")
-        result = mpprocs.apply_async(ferre_exe_worker, (cmdstr,))
-        ferre_results[grid_id] = result
-
-    print('--- Waiting for all jobs to be finished. Please be patient ;)')
-    mpprocs.close()
-    mpprocs.join()
-
-    # Check results
-    print("\n" + "="*80)
-    print("FERRE EXECUTION RESULTS")
-    print("="*80)
-
-    for grid_id, result in ferre_results.items():
-        try:
-            result_value = result.get()
-            # Handle both old format (no return) and new format (tuple)
-            if result_value is None:
-                # Old format, assume success if no exception
-                successful_grids.append(grid_id)
-                print(f"✓ Grid {grid_id}: Completed")
-            elif isinstance(result_value, tuple):
-                success, return_code, error_msg = result_value
-                if success:
-                    successful_grids.append(grid_id)
-                    print(f"✓ Grid {grid_id}: Success")
-                else:
-                    failed_grids.append(grid_id)
-                    print(f"✗ Grid {grid_id}: Failed - {error_msg}")
-            else:
-                # Unexpected format, assume success
-                successful_grids.append(grid_id)
-                print(f"✓ Grid {grid_id}: Completed")
-        except Exception as e:
-            failed_grids.append(grid_id)
-            print(f"✗ Grid {grid_id}: Exception - {e}")
-
-    print(f"\nSummary: {len(successful_grids)}/{len(grid_ids)} grids completed")
-
-    ## Extract the best set of parameters from all results
-    print('\n--- Running OPFMERGE with file waiting and monitoring')
-
-    merge_result = None
-    try:
-        # Call enhanced opfmerge
-        merge_result = opfmerge(
-            pixel=pixel,
-            grid_ids=grid_ids,
-            grid_prefix=grid_prefix,
-            path=path,
-            min_grids_required=min_grids_required,
-            wait_time=10,      # Check every 10 seconds
-            max_wait=300,      # Wait up to 5 minutes
-            cooldown=2,        # 2 second cooldown
-            keep_failed=True   # every star keeps its row; failed fits get FLAG_FR bit 1
-        )
-
-        if merge_result['success']:
-            print(f"✓ OPFMERGE successful using {merge_result['num_grids_used']} grids")
-            print(f"  Grids used: {', '.join(merge_result['grids_used'])}")
-
-    except RuntimeError as e:
-        print(f"OPFMERGE failed with error:\n{e}")
-
-        # Save failure report
-        failure_log = os.path.join(path, f"{pixel}_FAILED.log")
-        with open(failure_log, 'w') as f:
-            f.write(f"FERRE Processing Failed\n")
-            f.write(f"="*50 + "\n")
-            f.write(f"Timestamp: {datetime.now().isoformat()}\n")
-            f.write(f"Error: {e}\n")
-            f.write(f"Successful grids: {successful_grids}\n")
-            f.write(f"Failed grids: {failed_grids}\n")
-
-        raise  # Re-raise to stop processing
+    merge_result = fit_and_merge(cmdstr_list, grid_ids, mpprocs, pixel, grid_prefix, path, regrid_jobs, min_grids_required)
 
     ## Put the best params into a dictionary
     outdict = ferre_outdict(
@@ -2509,11 +2689,16 @@ def ferre_weave(options=None):
             (("--classfile",), dict(type=none_or_str, default=None, required=True,
                                      help="The input fits file, contains the classification table")),
             (("--grid_prefix",), dict(type=none_or_str, default='n', required=False,
-                                       help="Gird prefix, n:3D grids, m: 5D grids, p: PCA compressed 5D grids")),
+                                       help="Gird prefix, n:3D grids, m: 5D grids, p, q: PCA versions of m, n")),
             (("--rvsfile",), dict(type=none_or_str, default=None, required=False,
                                    help="The input fits file, contains the Radial velocities table")),
             (("--templates",), dict(type=none_or_str, default=None, required=True,
                                      help="The full path of templates for PyFERRE")),
+            (("--pca_grids",), dict(type=none_or_str, default=None, required=False,
+                                         help="True: PCA-compressed versions of the grids (p_ for m_, q_ for n_; aps_ferre_pca), or their folder; default: off")),
+            (("--regrid",), dict(type=none_or_str, default=None, required=False,
+                                  help="True: each spectrum is put once on the pixels of the grid and ferre.x does not "
+                                       "interpolate every model (aps_ferre_regrid); default: off")),
             (("--grid_ids",), dict(type=none_or_str, default=None, required=False,
                                     help="comma-separated list of grid IDs")),
             (("--outspec",), dict(type=str2bool, default=False, required=False,
@@ -2589,7 +2774,8 @@ def ferre_weave(options=None):
         use_rvs=False
 
 
-    if args.grid_prefix not in ['m','n', 'p']:
+    args.grid_prefix = aps_ferre_pca.full_prefix(args.grid_prefix)      # p, q: PCA versions of m, n
+    if args.grid_prefix not in ['m','n']:
         grid_prefix = 'n'
         print('No valid grid_prefix keyword found. We automatically set it to n: 3D grids')
     else:
@@ -2629,6 +2815,10 @@ def ferre_weave(options=None):
     if not os.path.isfile(args.ferre_exe):
         sys.exit('No FERRE executable file found')
 
+
+    aps_ferre_regrid.enable(args.regrid)
+    if aps_ferre_pca.enable(args.pca_grids) or os.environ.get(aps_ferre_pca.ENV):
+        print('FERRE: PCA-compressed grids where they exist (%s)' % os.environ[aps_ferre_pca.ENV])
 
     if not os.path.exists(args.templates):
         sys.exit('TEMPLATES directory: %s does not exist'%(args.templates))
