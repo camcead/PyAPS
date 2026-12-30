@@ -64,6 +64,7 @@ from PyAPS import IFUExGalEMIPPXF, IFUExGalLS, IFUExGalPPXF
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
 from PyAPS import ExGalPrepare as ExGalPrepare
 from PyAPS import ExGalutil
+from PyAPS import aps_line_flux
 from PyAPS.apsPlot.exgal_prepare import plot_all
 
 # re-export so callers can do: from PyAPS.aps_ifu_exgal import test_patch_table
@@ -1053,7 +1054,7 @@ def ifu_ExGal_prepare(
     # The spectra and templates are fitted in the rest frame, the calibration curves are FWHM against observed
     # wavelength: every curve handed on is F(lambda_rest (1 + z)) / (1 + z). LSF_REST_FRAME = 0 gives the former
     # behaviour (curves per bin not divided by 1 + z; all curves read at the rest wavelength).
-    rest_frame = bool(configs.get("LSF_REST_FRAME", 1))
+    rest_frame = aps_line_flux.switch_on(configs, "LSF_REST_FRAME")
     LSF_Data = apply_redshift_to_fwhm_corrected(targs_lsf, z_input[0], rest_wavelengths=rest_frame)
     if rest_frame:
         aps_id_to_fwhm_func = {

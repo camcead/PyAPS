@@ -8,6 +8,7 @@ from astropy.table import Table
 import multiprocessing as mp
 from rvspecfit import fitter_ccf, vel_fit, spec_fit, utils
 import matplotlib.pyplot as plt
+from PyAPS import aps_line_flux
 
 
 def read_config_APS_RVS(fname=None):
@@ -105,7 +106,7 @@ def process_single_bin(
     if bin_to_bucket is not None and lsf_by_bucket is not None:
         lsf = lsf_by_bucket[bin_to_bucket[bin_idx]]
     # RVS_LSF (default 1): the templates are broadened to the resolution of the bin. 0: compared as they are, as before
-    if not int((configs_gal or {}).get("RVS_LSF", 1)):
+    if not aps_line_flux.switch_on(configs_gal, "RVS_LSF"):
         lsf = None
     from rvspecfit import spec_fit, fitter_ccf, vel_fit
     import PyAPS.aps_constants as aps_constants
@@ -421,6 +422,7 @@ def proc_rvs_ifu(
 
     outtab.meta["EXTNAME"] = "RVS_IFU_TABLE"
     outtab.meta["APSVERS"] = (PyAPS.__version__, "APS version")
+    aps_line_flux.write_switches(outtab.meta, configs_gal, stars=True)
     outtab.meta["BINSPEC"] = (
         os.path.basename(binspec_file),
         "Input binned spectra file",

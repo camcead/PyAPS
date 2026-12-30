@@ -4,6 +4,15 @@ All notable changes to PyAPS are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR`, patch releases as `MAJOR.MINOR.PATCH`).
 
+## Unreleased (rr step 1)
+- Redrock: options rr_swap_rule (off/flag/keep) and rr_gap_cut; mark is ZWARN bits 2 and 27 (`choose` sets bit 28); rr_arm_balance (default on); rr_class_hint and rr_astrom_hint (off/warn/choose); DELTACHI2 recomputed after a swap. Off by default.
+- Redrock: `rr_astrom_hint` never acted: it looked for the files without their folder. Fixed.
+- Redrock: `rr_solver tied` (shared template coefficients plus level terms per arm and CCD), `rr_sky_var` (variance and shapes of the sky residuals from the sky fibres, MOS), `rr_swap_rule none`, `rr_conflict_cut`, and `rr_profile measured`, which sets them per observing mode. All off by default.
+- Redrock: `rr_dust star|all`: Galactic dust in the templates (stars by a fitted part of the SFD column, galaxies and QSOs by all of it). Without it the tied solver took reddened stars for QSOs at high redshift. Part of `rr_profile measured`.
+- Redrock: `rr_range_prior`: classes compared by chi2 + 2 ln(redshift range searched), so that a faint star does not lose to the many more trials of the other classes. Part of `rr_profile measured`.
+- Redrock: header keys that say how a product was made (`RRPROF`, `RRSOLVER`, ...); the options of one call no longer act on later calls; the tied solver also runs for one arm; the CCD step is never put on a telluric band; fallback conflicts are marked whatever the chi2 gap; `rr_swap_rule none` keeps bit 20.
+- `rr_profile` reaches the IFU preparation and SQUEzE steps, and is an optional key of the script parameters file.
+
 ## Unreleased
 
 ### Fixed (FERRE: time limit with the 5D grids, 2026-12-30)
@@ -24,6 +33,46 @@ All notable changes to PyAPS are documented here. The format follows
   with a radial velocity was fitted with its lines in the wrong place. The velocity is that of RVSpecFit for the bin, else the
   redshift of the patch. `LAMBDA_FERRE` is then at rest. `FERRE_RESTVEL: 0` gives the former behaviour.
 - FERRE on mIFU data uses the MOS grids when there is no mIFU grid, and says so in the log (4.6).
+
+### Changed (explorer: speed, memory and plots, 2026-12-29; doc/aps_explorer.md)
+
+- The explorer reads from an `_APS.fits` product only the spectra of the selected target, not the whole file, and keeps one copy
+  of a dataset for all sessions that show it (`aps_explorer_data.py`).
+- Figures are sent as compact binary data and drawn once; scripts and styles are kept by the browser.
+- The 3D cube and the FWHM overview are built from the distinct spectra only. Spaxels of a large field are averaged in blocks in
+  the cube; before, most of them were left out.
+- The map appears at once on an empty sky; the DSS image follows when a sky server answers.
+- Additional IFU maps are images with every spaxel at its true size and place, and start with a different quantity each.
+- Spectra: gaps between arms and masked ranges are left open, the panels of a tab share the wavelength axis, and the flux range
+  follows the spectrum instead of its outliers.
+- `tools/bench_explorer.py` measures times, bytes and memory with the real server and a browser.
+
+### Added (explorer, 2026-12-29)
+
+- Smoothing (display only), full flux range and keep zoom for the spectra. The browser remembers them.
+- Every browser tab has a session of its own: two datasets can be open side by side.
+- The sky image can come from the explorer's own server (`tools/mirror_sky.py`, `PYAPS_EXPLORER_SKY_DIR`). Opened from weaveOR, a
+  page loads nothing from other servers.
+
+### Fixed (explorer, 2026-12-29)
+
+- The "continuum-subtracted" spectrum of the IFU emission tab still contained the continuum, without the emission lines. It is now
+  the observed spectrum minus the fitted continuum.
+- The masked ranges of the IFU emission tab came from a list of pixel numbers read as flags, so they were at the wrong
+  wavelengths. Models are no longer drawn as zero in masked ranges.
+- Session handling and access checks of the shared server are stricter.
+- With weaveOR's sign-in the surveys of L2 MOS products are checked as well, and a file without a survey name is refused. An
+  exposure shared by two surveys opens for the members of either; before, L1 files needed both.
+- The sky map no longer reports its use to the makers of Aladin Lite.
+- A failed link or load says why.
+- A product that is written over while somebody looks at it gives a message to open it again, not new spectra under old names; the
+  surveys are checked again at every reload.
+- On a shared server one person can have 10 GB of datasets open (`PYAPS_EXPLORER_MAX_GB_PER_USER`); the ones opened first are closed.
+- All datasets and loads of a shared server together stay below 85 % of the memory of its container (`PYAPS_EXPLORER_MAX_GB_SERVER`).
+  When it is full, datasets nobody looks at are closed first, then the least recently used; a new load is refused rather than the
+  server killed.
+- Cube blocks at the edge of a field keep their brightness; the cube axes count from the field centre, so that spaxels are drawn
+  with equal width.
 
 ### Security (lock file: certifi 2026.11.20, pillow 13.0.0, 2026-12-29)
 
@@ -54,11 +103,20 @@ results of the IFU. Products made before must not be mixed with new ones.
   (PPXF, EMIPPXF, LS), and the lines were fitted without width and with the same lower limit. Same keys. The stellar
   continuum under the lines was made for all targets with one general curve and the redshift of the first target; each
   target now has its own (also `LSF_REST_FRAME`).
-- `FLUX_<line>` is the observed flux of the line, the integral over observed wavelength (IFU and MOS). Before it was the
+- `FLUX_<line>` is the flux of the line, the integral over observed wavelength (IFU and MOS), corrected for Galactic dust
+  like the spectrum it is measured on (that correction is on by default). Before it was the
   weight of the template divided by its scale: wrong by the square of the scale (differs from target to target) and
   without the width of a pixel. `AMPL_<line>` is the height of the line in the spectrum; before it was wrong by the
   scale and left out the broadening by the gas. `AON_<line>` is `AMPL` over the error at the line. Ratios of lines of one
   target or bin were nearly right. `EMI_FLUX_ABSOLUTE: 0` gives the former values.
+- MOS, several processes: line values stood under the names of other lines when targets with different lines finished out of
+  order (since version 2.0). Names now move with their target. A failed target no longer stops the run.
+- Lines that were not observed (chip gaps, between the arms, masked pixels) got any flux and `AON` up to 1e10. All their
+  values are now NaN (`EMI_UNOBSERVED_NAN: 0`: as before).
+- The headers say what was done: `LINEREV` 2 (absent in older products) and the state of each switch (`SW...` keywords, see
+  `doc/weave_datamodel_v8.md`). `AMPL_` columns of `emippxf_BIN` have their unit. The version numbers are unchanged.
+- The switches of this section can be 1/0, true/false or the same as text; the text "0" or "False" was read differently by
+  IFU and MOS.
 - Monte Carlo errors of the lines: the simulated spectra held the stars too, but were fitted with lines only, and had
   half the noise. They now hold the lines and the noise of the error spectrum, scaled to the scatter about the fit.
   `EMI_MC_LINES: 0` gives the former ones. Formal errors of flux and amplitude come from the fit (before: one constant).
@@ -70,7 +128,8 @@ results of the IFU. Products made before must not be mixed with new ones.
 - `EBMV` of the emission-line tables is the Galactic E(B-V) the spectrum was corrected for (before: NaN), `ERR_EBMV` 16 per
   cent of it. At |b| < 5 deg the SFD map is not reliable: `ERR_EBMV` is NaN, the headers have `EBMVFLAG` 1 and the number of
   such values in `EBMVNLOW`, and the log warns. The correction is still applied.
-- `EW_<line>` took the continuum at `rest wavelength x (1 + z)` on the rest-frame axis, that is at the wrong place.
+- `EW_<line>` took the continuum at `rest wavelength x (1 + z)` on the rest-frame axis, that is at the wrong place. This and
+  the `EBMV` columns have no switch.
 - IFU RVSpecFit and FERRE use the resolution curve of the bin, which they were given but did not use. The models are
   broadened from the width of the templates to that of the data; where the data are sharper than the templates nothing
   is done, and the log says for how much of the spectrum. `RVS_LSF: 0` and `FERRE_LSF: 0` give the former behaviour.

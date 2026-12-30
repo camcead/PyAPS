@@ -872,17 +872,27 @@ For each emission line (EL) at wavelength W:
 
 | Column Pattern | Unit | Description |
 |----------------|------|-------------|
-| **FLUX_*EL*_*W*** | erg/s/cm^2 | Emission line flux, integrated over observed wavelength (since 2026-12-29; before, not on an absolute scale) |
-| **AMPL_*EL*_*W*** | erg/s/cm^2/Angstrom | Line amplitude: height of the line in the spectrum |
+| **FLUX_*EL*_*W*** | erg/s/cm^2 | Emission line flux, integrated over observed wavelength and corrected for Galactic dust where the spectrum was (`EBMVAPPL` in the header; on by default). Files with `LINEREV` in the header only; in older ones not on an absolute scale |
+| **AMPL_*EL*_*W*** | erg/s/cm^2/Angstrom | Height of the line in the spectrum, instrument and gas broadening included (`LINEREV` files; before, wrong by a factor that differs from target to target) |
 | **Z_*EL*_*W*** | - | Line redshift |
-| **SIGMA_*EL*_*W*** | km/s | Dispersion of the gas, instrument removed (since 2026-12-29; before, the instrument was included) |
-| **AON_*EL*_*W*** | - | Amplitude/noise ratio |
+| **SIGMA_*EL*_*W*** | km/s | Dispersion of the gas, instrument removed (`LINEREV` files; before, the instrument was included) |
+| **AON_*EL*_*W*** | - | `AMPL` over the error spectrum at the line (`LINEREV` files; before, of no fixed scale) |
 | **EW_*EL*_*W*** | Angstrom | Equivalent width (added APS v1.9, 1 Sep 2026) |
 | **ERR_FLUX_*EL*_*W*** | erg/s/cm^2 | Error in flux |
 | **ERR_AMPL_*EL*_*W*** | erg/s/cm^2/Angstrom | Error in amplitude |
 | **ERR_Z_*EL*_*W*** | - | Error in redshift |
-| **ERR_SIGMA_*EL*_*W*** | km/s | Error in width |
+| **ERR_SIGMA_*EL*_*W*** | km/s | Error in the dispersion of the gas |
 | **ERR_EW_*EL*_*W*** | Angstrom | Error in equivalent width (flux-error-only propagation) |
+
+All values of a line are NaN where it was not observed: outside the spectrum, between the arms, in a chip gap or in masked
+pixels. Errors hold the noise only, not the 1 to 5 per cent uncertainty of the continuum under the line, which dominates
+at high signal-to-noise. Lines wider than about 800 km/s (active nuclei) are not described by this fit.
+
+**Telling old and new files apart.** The headers of the galaxy tables (PPXF, EMIPPXF, LS and the merged file, MOS and IFU)
+have `LINEREV` = 2 when written by code with the corrections of December 2026; older files have no `LINEREV`. The `SW...`
+keywords beside it give the state (1/0) of each correction: `SWLSFRST`, `SWPPXMSK`, `SWCNTMSK`, `SWFLXABS`, `SWLSFFUL`,
+`SWMCLINE`, `SWSCLGRP`, `SWUNOBSN`; for IFU stars `SWRVSLSF` (RVSpecFit) and `SWFERLSF` (FERRE). In MOS files without
+`LINEREV` a value can also stand under the name of another line.
 
 **EW_*EL*_*W*** sign convention: **positive for genuine emission**
 (integrated line flux divided by the local fitted stellar continuum at
@@ -1259,10 +1269,16 @@ Supertargets: <PREFIX>WVE_<CNAME>_<ID>_<ARMS>_<RESBIN>[_<PATCH>]_APS.fits
 |-----|------|-------------|-----------------|
 | 0 | SKY | Sky fibre | Ignore for science |
 | 1 | LITTLE_COVERAGE | Insufficient wavelength coverage | Review spectrum |
-| 2 | SMALL_DELTA_CHI2 | chi^2 too close to second best | Verify classification |
+| 2 | SMALL_DELTA_CHI2 | chi^2 too close to second best, or an APS check finds the answer doubtful (then bit 27 is set too) | Verify classification |
 | 5 | Z_FITLIMIT | chi^2 minimum at z range edge | Refit with extended range |
 | 7 | UNPLUGGED | No spectrum obtained | Mark as bad |
 | 8 | NULL_FIT | Constant chi^2 surface | Check data quality |
+| 27 | APS_DOUBTFUL | With bit 2: set by APS, not by Redrock | Verify classification |
+| 28 | APS_CLASS_HINT_USED | Class chosen with a hint (information) | None |
+
+Bits 16-26 are the history of the APS archetype fallback (see `aps_rr.md`). The settings of the Redrock run, which also fix the
+scale of CHI2 and DELTACHI2, are in the header keys `RRPROF`, `RRSOLVER`, `RRARMBAL`, `RRSKYVAR`, `RRSKYN`, `RRDUST`, `RRRANGE`,
+`RRSWAP`, `RRCONFL`, `RRGAPCUT`, `RRTCHINT` and `RRASHINT` of the classification products.
 
 ### Observation Types (OBSTYPE)
 

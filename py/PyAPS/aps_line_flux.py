@@ -65,7 +65,7 @@ def continuum_pixels(goodpixels, lam, velocity=0.0, configs=None, half_width=800
     The mask is not used where it would leave less than a third of the pixels.
     """
     goodpixels = np.asarray(goodpixels, int)
-    if not int((configs or {}).get(key, default)) or not len(goodpixels):
+    if not switch_on(configs, key, default) or not len(goodpixels):
         return goodpixels
     speed = C_KMS * np.log(np.asarray(lam, float)[goodpixels, None] / np.array(lines)) - (velocity if np.isfinite(velocity) else 0.0)
     width = np.array([min(half_width, MAX_HALF_WIDTH.get(line, half_width)) for line in lines])
@@ -86,10 +86,87 @@ def line_unit(density_unit):
     return density_unit.replace(' Angstrom)', ')') if ' Angstrom)' in density_unit else density_unit + ' Angstrom'
 
 
+def observed_lines(lines, lam_temp, velocity, sigma, lam, goodpixels, waves):
+    """
+    True for each line that the good pixels really cover. A line whose centre lies in a gap is fitted to a few pixels of its
+    wing, or to none, and its flux can then be anything.
+
+    lines, lam_temp : the line templates, as in `line_scales`; velocity, sigma : fitted, km/s, one per line; waves : rest
+    wavelengths of the lines; lam, goodpixels : of the fitted spectrum.
+    A line counts as observed if (1) a good pixel lies within one width of its centre and (2) the good pixels hold at least
+    15 per cent of the weight of its profile (the squared profile, which is what a fit uses). The width is that of the line
+    in the spectrum, but with at most 150 km/s for the gas: the fitted width of a line in a gap can be anything too.
+    """
+    lines, lam, velocity = np.asarray(lines, float), np.asarray(lam, float), np.asarray(velocity, float)
+    good = np.zeros(len(lam), bool)
+    good[np.asarray(goodpixels, int)] = True
+    speed = C_KMS * np.log(lam)
+    step_temp = C_KMS * np.log(lam_temp[-1] / lam_temp[0]) / (len(lam_temp) - 1)
+    step = (speed[-1] - speed[0]) / (len(lam) - 1)
+    own = np.zeros(lines.shape[1])
+    top = lines.max(axis=0)
+    np.divide(lines.sum(axis=0) * step_temp, np.sqrt(2.0 * np.pi) * top, out=own, where=top > 0)      # km/s
+    out = np.zeros(lines.shape[1], bool)
+    for j, wave in enumerate(waves):
+        if not (np.isfinite(wave) and wave > 0 and np.isfinite(velocity[j]) and np.isfinite(sigma[j]) and good.any()):
+            continue
+        away = np.abs(speed - C_KMS * np.log(wave) - velocity[j])
+        width = max(np.hypot(own[j], sigma[j]), step)
+        reach = max(np.hypot(own[j], min(sigma[j], 150.0)), step)
+        weight = np.exp(-(away / width)**2)
+        whole = np.sqrt(np.pi) * width / step                              # the same sum without gaps and ends
+        out[j] = away[good].min() <= reach and weight[good].sum() >= 0.15 * whole
+    return out
+
+
+def blank_lines(seen, fluxes, *results):
+    """`fluxes` with NaN for the lines not `seen`; the same, in place, in every array per line of the dictionaries `results`"""
+    seen = np.asarray(seen, bool)
+    for result in results:
+        for key in ('fluxes', 'amplitudes', 'amplitude_errors', 'aon', 'line_velocities', 'line_sigmas', 'line_velocity_errors',
+                    'line_sigma_errors'):
+            if key in result:
+                result[key] = np.where(seen, result[key], np.nan)
+    return np.where(seen, fluxes, np.nan)
+
+
+def switch_on(configs, key, default=1):
+    """a switch of the parameter file: 1/0, true/false, or the same as text ("0", "False", "no", "off")"""
+    value = (configs or {}).get(key, default)
+    if isinstance(value, str):
+        return value.strip().lower() not in ('0', 'false', 'no', 'off', 'none', '')
+    return bool(value)
+
+
+# parameter -> header keyword, comment
+SWITCHES = {'LSF_REST_FRAME': ('SWLSFRST', 'LSF read at the observed wavelength'),
+            'PPXF_MASK_EMISSION': ('SWPPXMSK', 'emission lines masked in first stellar fit'),
+            'EMI_MASK_STELLAR_FIT': ('SWCNTMSK', 'emission lines masked in continuum fit'),
+            'EMI_FLUX_ABSOLUTE': ('SWFLXABS', 'line fluxes, peaks, AON on absolute scale'),
+            'EMI_LSF_FULL': ('SWLSFFUL', 'line templates have the full LSF width'),
+            'EMI_MC_LINES': ('SWMCLINE', 'Monte Carlo spectra hold lines only'),
+            'EMI_SCALE_ALL_GROUPS': ('SWSCLGRP', 'IFU: one flux scale for all LSF groups'),
+            'EMI_UNOBSERVED_NAN': ('SWUNOBSN', 'lines on no good pixels are NaN')}
+STAR_SWITCHES = {'RVS_LSF': ('SWRVSLSF', 'RVSpecFit templates broadened to the data'),
+                 'FERRE_LSF': ('SWFERLSF', 'FERRE models broadened to the data')}
+LINE_REVISION = 2
+
+
+def write_switches(header, configs, stars=False):
+    """
+    Write to a FITS header (or the meta of a table) which corrections were on. LINEREV 2: written by the code with these
+    corrections, and MOS line values stand under their own names. Products without LINEREV are older.
+    """
+    header['LINEREV'] = (LINE_REVISION, 'LSF/line corrections of Dec 2026; absent: older')
+    for key, (keyword, comment) in (STAR_SWITCHES if stars else SWITCHES).items():
+        header[keyword] = (int(switch_on(configs, key)), comment)
+
+
 def switches(configs):
     """the parts of `emission_setup` that say how line fluxes, their errors and widths are derived; each has a config key"""
-    out = {'flux_absolute': bool(int(configs.get('EMI_FLUX_ABSOLUTE', 1))),
-           'mc_lines': bool(int(configs.get('EMI_MC_LINES', 1)))}
-    if bool(int(configs.get('EMI_LSF_FULL', 1))):
+    out = {'flux_absolute': switch_on(configs, 'EMI_FLUX_ABSOLUTE'),
+           'mc_lines': switch_on(configs, 'EMI_MC_LINES'),
+           'unobserved_nan': switch_on(configs, 'EMI_UNOBSERVED_NAN')}
+    if switch_on(configs, 'EMI_LSF_FULL'):
         out['sigma_min'] = 1.0
     return out

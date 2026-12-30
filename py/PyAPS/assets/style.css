@@ -112,8 +112,10 @@ body{ background:var(--pyaps-paper); color:var(--pyaps-ink); transition:backgrou
    unlike the banner's always-dark gradient it used to sit on.        */
 /* ---------------------------------------------------------------- */
 .theme-toggle-btn{ transition:background-color .15s ease, color .15s ease; }
-.theme-toggle-btn:not(.active):hover{ color:var(--pyaps-ink); }
-.theme-toggle-btn.active{ background:var(--pyaps-accent); color:var(--pyaps-accent-ink); }
+.theme-toggle-btn:hover{ color:var(--pyaps-ink); }
+/* by the attribute of the page, not by a class on the button, which is lost when Dash draws the bar again */
+:root[data-theme="light"] [data-theme-choice="light"], :root[data-theme="dark"] [data-theme-choice="dark"],
+:root:not([data-theme]) [data-theme-choice="auto"]{ background:var(--pyaps-accent) !important; color:var(--pyaps-accent-ink) !important; }
 
 /* ---------------------------------------------------------------- */
 /* Settings drawer — close button hover + the backdrop's own fade.

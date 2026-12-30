@@ -93,6 +93,22 @@ active), hidden again the moment the new dataset is actually ready. A client-sid
 30-second safety timer clears it even if a load fails outright, so a failed load
 never leaves the page stuck white.
 
+### How data reach the page
+
+- **Only what a plot needs is read** (`aps_explorer_data.py`). Most of an `_APS.fits` product is spectra. `SpectrumTable` opens
+  such a table without reading it, and fetches the cells of one target when it is selected. For L1, flux and error are kept once
+  per distinct spectrum (`FluxRows`): the spaxels of one bin share theirs.
+- **One copy per dataset.** Sessions that show the same files share one read-only copy, freed when the last of them closes. A
+  session asks for it only after its own access check has passed. Selection, colours and ranges stay in the session.
+- **Every browser tab is a session of its own**, so two datasets can be open side by side.
+- **Figures are compact** (`apsPlot/live.py`, `assets/explorer_plots.js`). An array used by several curves is sent once, as binary
+  numbers, and the page puts the curves together. No spectrum is thinned out. The only curves drawn with fewer points are the
+  background curves of the FWHM overview, which stay within 0.2% of the plotted range.
+- **Compression and browser cache** (`aps_explorer_web.py`): answers are sent gzipped, scripts and styles are kept by the browser.
+
+`tools/bench_explorer.py` measures the real server with a real browser: time, bytes, server CPU and memory of every step, and several
+users at once. Its header explains the use.
+
 ## The spatial view (Aladin panel)
 
 All three dataset kinds share one spatial "click-to-select" view: an embedded
@@ -104,22 +120,23 @@ All three dataset kinds share one spatial "click-to-select" view: an embedded
   per-category colours for MOS's Class-type/redshift/S-N choices).
 - A colour legend underneath the panel — a gradient bar with min/max labels for
   continuous quantities, discrete swatches for MOS's categorical "Class type".
-- **DSS background imagery** — real Digitized Sky Survey (`P/DSS2/color`) tiles
-  behind the catalog points, giving real sky context instead of a blank field.
-  **On by default**; its own checkbox toggles it off per session if not wanted.
-  *Where the tiles come from (changed 2026-11-06).* The survey is the CDS HiPS
-  `CDS/P/DSS2/color`. Aladin Lite used to be given only that id, which it resolves and loads from
-  CDS (`alasky.cds.unistra.fr`) alone; when CDS cannot be reached the map stays grey on "DSS
-  colored loading..." and nothing says why (this was the fault on the WEAVE explorers: CDS resets
-  the connection from the IoA servers and from other networks). The browser now asks, in this order,
-  **ESA Sky's mirror** (`https://skies.esac.esa.int/DSSColor`, the same HiPS, CORS open),
-  **CDS** (`https://alasky.cds.unistra.fr/DSS/DSSColor`), and for each reads the HiPS `properties`
-  file (4 s limit); the first that answers is given to Aladin as the survey. If none answers it
-  falls back to the old id (the previous behaviour). The chosen source is logged once per page load
-  (`PyAPS: DSS background source: ...`, visible in the page's Log panel and the browser console). It is
-  decided by the browser, so it follows what the *user's* network can reach, not the server's. To add or
-  reorder sources edit `DSS_SOURCES` in the Aladin clientside callback of `aps_explorer.py`
-  (the sources must send `Access-Control-Allow-Origin`).
+- **DSS background imagery**: the Digitized Sky Survey behind the points, on by default, with a checkbox. The map starts on an
+  empty sky served by the explorer itself, so the points appear at once and the map works without any sky server; the DSS image is
+  laid over it when a server answers. The browser asks, in this order, ESA Sky's mirror (`https://skies.esac.esa.int/DSSColor`) and
+  CDS (`https://alasky.cds.unistra.fr/DSS/DSSColor`), 4 s each. The browser console names the one in use; a note at the map says when none answered.
+  What counts is what the *user's* network can reach, not the server's. To add or reorder sources edit `DSS` in
+  `assets/explorer_sky.js` (a source must send `Access-Control-Allow-Origin`).
+
+  **Own copy of the image.** `python tools/mirror_sky.py <folder>` copies it from CDS and `PYAPS_EXPLORER_SKY_DIR=<folder>` makes the
+  explorer serve it (`<prefix>_sky/`), to the browsers that may see data. It is asked first. The copy takes about 245 GB down to
+  declination -40 (0.8 arcsec per pixel; 74 GB with `--max-order 8`, 1.6 arcsec per pixel); it can be used while it grows. All
+  tiles of the sky are fetched in the order of their number, so the copying says nothing about the observed fields.
+  Terms: the DSS is under CC BY-NC-SA 4.0 (no commercial use; [MAST](https://archive.stsci.edu/publishing/data-use)), the colour tiles of CDS
+  under ODbL 1.0, one generation of copies allowed. The credit line below the map must stay.
+
+  **With weaveOR's sign-in** the page loads nothing from any other server: without an own copy the map has no sky image. The
+  Content-Security-Policy of the page makes the browser refuse other addresses, and the layer menu of Aladin (outside surveys and
+  catalogues) is left out; the name search of its position box finds nothing.
 - **"True fibre/spaxel size"** — off by default (a fixed-pixel marker stays
   comfortably clickable at any zoom); when checked, each catalog point is drawn at
   its real angular footprint instead (WEAVE fibre core diameter for MOS/L1
@@ -146,8 +163,7 @@ at the 2D map or the [3D flux cube](#the-3d-flux-cube).
 A radio toggle at the top of the spatial-view column switches between the 2D
 Aladin coordinate map (default) and a genuine, rotatable/zoomable **3D flux cube**
 — real 3D since Aladin Lite itself has no 3D mode. Switching to 3D for the first
-time on a given dataset builds the cube lazily (a real, if usually sub-second,
-cost nobody should pay for unless they ask for it); switching back to 2D just
+time on a given dataset builds the cube lazily; switching back to 2D just
 hides it, no rebuild needed to switch back again.
 
 ## The 3D flux cube
@@ -190,21 +206,28 @@ the summed flux within each (item, wavelength-bin) cell.
   slow on large datasets, since resolving a click to an item requires hit-testing
   many points client-side). Selecting by clicking a point on the 2D map, or the
   "Go to ID" box, always works regardless of this toggle.
-- A defensive item-count cap (evenly subsampled, not truncated, so the visible
-  subsample still spans the whole field) and a wavelength-bin-count cap both exist
-  to keep very large datasets responsive in-browser.
+- **Large fields**: above 1200 fibres the cube shows an even selection of them. Too many spaxels are averaged in blocks (2x2, 3x3,
+  ...), so the field has no gaps and every spaxel counts; a click on a block selects its brightest spaxel. The number of
+  wavelength bins is limited to 300.
 
 ## Tabs, per dataset kind
+
+Above the spectra are three choices, which the browser remembers:
+
+- **Smoothing**: a running mean of the measured spectrum, for looking only. Models, residuals and errors stay as they are.
+- **Full flux range**: by default the flux axis fits the bulk of the spectrum and its significant lines, so that a cosmic ray or a
+  noisy edge does not flatten everything else. Values outside are there (double click, or this choice, shows them all).
+- **Keep zoom**: the wavelength range you zoomed to stays when you select the next target.
+
+The panels of one tab share the wavelength axis. Gaps between the arms and masked ranges are left open and not drawn as zero.
 
 - **L1**: **Spectra** (flux + inverse-variance panels per arm), **FWHM** (a
   dataset-wide overview plot — every fibre's own FWHM curve faintly overlaid, the
   selected fibre's highlighted, up to a capped number of "cloud" fibres for
   large datasets — plus a per-fibre detail plot of the raw arc-line/twilight
   measurements the interpolator was built from), **Header** (primary FITS header,
-  one section per input file this dataset was loaded from). FWHM figures are
-  built once per target and cached (`_build_fwhm_figures`) — revisiting an
-  already-viewed target's FWHM tab is instant, not a rebuild, since the
-  underlying cloud/curve data is fixed for the life of one loaded dataset.
+  one section per input file this dataset was loaded from). The background curves
+  are prepared once per dataset.
 - **L2 MOS/fibre-level**: **Redrock** (all fitted ranks, always present — every
   target has a classification/redshift attempt), plus whichever of **Stellar
   (RVS)**, **Stellar (FERRE)**, **Galaxy (PPXF)**, **Galaxy (EMI)** actually have
@@ -250,28 +273,13 @@ Each panel has its own, fully independent controls:
   can show the same quantity with deliberately different colour ranges, or
   completely different quantities side by side.
 
-Each panel is a plain Plotly scatter map, not an embedded Aladin instance —
-deliberately no DSS/sky-background imagery here: an Aladin instance is a
-separate WebGL context plus live CDS tile-server traffic, and multiplying that
-by up to 18 simultaneous panels would be a real, avoidable cost these panels
-don't need (they complement the master map's own sky context rather than
-replacing it). There's likewise no transparency-by-signal toggle or BIN-ID info
-panel underneath these — kept deliberately simpler than the master map.
+The first panels start with a different quantity each. IFU maps are images: every spaxel at its true size and place, empty where
+there is no value, and the value and bin number under the cursor. MOS maps show the targets as points. There is no sky image
+behind them.
 
 **Clicking a point in any panel selects it exactly like clicking the master
-map** — every other open panel's own highlight marker, the master Aladin view,
-the tabs, and the value tables all update to match, and selecting a point
-anywhere else in the app (the master map, "Go to ID", another panel) moves
-every open panel's own marker in turn. This sync is entirely client-side (a
-lookup cached per panel plus a `Plotly.restyle()` call, not a server round
-trip or a figure rebuild), so it stays reasonably responsive regardless of how
-many panels are open; at the grid's own maximum size (18 panels) the update is
-spread across a few browser animation frames rather than done all at once, so
-the page keeps responding to input while it ripples through instead of
-freezing. No panel — nor opening more of them, including from several
-concurrent server-mode sessions at once — ever re-reads anything from disk;
-every panel is built purely from the same in-memory dataset the master map
-already loaded.
+map**, and a selection made anywhere is outlined in every open panel. The browser draws the outline; the server is not asked and no
+map is built again. All maps come from the dataset in memory.
 
 **Save layout** / **Load layout** save and restore the whole panel
 configuration — grid size, and each panel's own Map/Scale/Palette/Min/Max — as
@@ -372,26 +380,23 @@ address only, so no other pod can open it; the proxy and your login are the only
 | `PYAPS_EXPLORER_PUBLIC_URL` | unset | Host part (`https://host`) printed in front of the proxy path on a JupyterHub server; falls back to `JUPYTERHUB_HOST`. |
 | `PYAPS_EXPLORER_NO_JUPYTER_PROXY` | off | `1` switches off the automatic `proxy/absolute/<port>/` mode on a JupyterHub server. |
 | `PYAPS_EXPLORER_HOST` | `::` (`127.0.0.1` on a JupyterHub server) | Interface the server listens on. |
-| `PYAPS_EXPLORER_REQUIRE_WEAVEOR_AUTH` | off | Only a signed token from a trusted upstream app (e.g. weaveOR) may load a dataset; the loaded session is then locked to that one dataset for the rest of the visit. Requires `PYAPS_EXPLORER_WEAVEOR_SECRET`. |
+| `PYAPS_EXPLORER_REQUIRE_WEAVEOR_AUTH` | off | Only a signed token from a trusted upstream app (e.g. weaveOR) may load a dataset; the loaded session is then locked to that one dataset for the rest of the visit. Requires `PYAPS_EXPLORER_WEAVEOR_SECRET`. The survey codes in the file are compared with those in the token before loading: at least one must be allowed, and an L1 or L2 MOS file without any is refused; L2 IFU products have none, there the token alone decides. |
 | `PYAPS_EXPLORER_WEAVEOR_SECRET` | — | HMAC secret shared with the token-issuing app (`itsdangerous.URLSafeTimedSerializer`). Server refuses to start under `REQUIRE_WEAVEOR_AUTH` without it. |
 | `PYAPS_EXPLORER_WEAVEOR_TOKEN_MAX_AGE` | `300` (seconds) | How long a minted handoff token stays valid before the explorer rejects it as expired. |
 | `PYAPS_EXPLORER_WEAVEOR_URL` | unset | Where "back to the upstream app" links in a locked session point; unset shows an explanation without a redirect. |
+| `PYAPS_EXPLORER_SKY_DIR` | unset | Folder with an own copy of the sky image (`tools/mirror_sky.py`), served to the browsers that may see data. |
 | `PYAPS_EXPLORER_DEFAULT_CALDIR` / `_DEFAULT_CATDIR` | — | Deployment-wide fallback `caldir`/`catdir` used when a load doesn't specify its own — lets a shared server hide these paths from a locked session's own load form while still resolving LSF/calibration files correctly. |
 | `PYAPS_EXPLORER_IDLE_TIMEOUT_MINUTES` | `10` | Minutes of genuine client-side inactivity (no mouse/keyboard/click/scroll) before a session's server-side memory is freed. |
 | `PYAPS_EXPLORER_SESSION_TTL_SECONDS` | `14400` (4h) | Passive backstop session lifetime for the rarer case that client-side JS never runs at all (disabled JS, a tab killed outright). |
+| `PYAPS_EXPLORER_MAX_GB_PER_USER` | `10` | Memory of all datasets one person may have open (the two arm cubes of a full LIFU field take 4.6 GB, and 8 GB more while they are loaded). Above it, and above 8 tabs with a dataset, the ones opened first are closed; their tabs say so. A single larger dataset still opens. |
+| `PYAPS_EXPLORER_MAX_GB_SERVER` | 85 % of the memory limit of the container (without one: of the machine) | Memory of the whole server: all datasets and all loads that are running. The rest is a reserve. A load that finds no room first closes datasets that nobody has in sight (page closed or in a background tab), then those not used for the longest time; their pages say why. A page that was used in the last two minutes, in sight or in a background tab, is never closed for somebody else. If that is not enough the load waits up to 90 seconds for other loads to end, and is then refused with a message. |
 | `PYAPS_CONFIGDIR` | — | Real, writable, persistent config/cache directory — needed whenever the repo-bundled `configs/ExGal_configs` isn't shipped with a deployment. Also where LSF/FWHM interpolator cache pickles end up. |
 
 ## Known limitations / experimental features
 
 - **3D click-to-select** is opt-in and can be slow on large datasets (see above) —
   prefer the 2D map or "Go to ID" for routine selection.
-- **MOS Redrock loading**, previously reported as unusually slow/unstable, had two
-  real, independent causes found and fixed: a Plotly.py performance trap in the
-  masked-region-shading code (O(N²) in the number of shaded regions, fixed by
-  batching), and a one-time Plotly import/template-resolution cost that always
-  landed on whichever tab renders first in a freshly-started server process
-  (fixed by warming it up at server startup instead of on a real user's first
-  click). Both server-side load and revisit-caching are otherwise expected to be
-  fast; a client-side render taking noticeably longer than ~1s for a very
-  large-population dataset is more likely genuine browser/WebGL rendering cost
-  for a large number of traces than a server-side issue.
+- **The 3D cube is drawn by the browser.** Without a graphics card (remote desktop, virtual machine) turning it is slow; a larger bin
+  width helps.
+- **The first load of an L1 dataset** of a new calibration date takes longer, because the line-spread curves are built and stored in
+  the configuration directory. Later loads read them from there.

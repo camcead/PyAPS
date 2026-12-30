@@ -26,6 +26,7 @@ import subprocess
 import shutil
 import tempfile
 from pathlib import Path
+from PyAPS import aps_line_flux
 
 
 def read_binned_spectra_for_ferre(binspec_file, configs_gal=None):
@@ -1027,7 +1028,7 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     n_bins = bin_data['n_bins']
     results = []
 
-    to_rest = bool(int((configs_gal or {}).get('FERRE_RESTVEL', 1)))
+    to_rest = aps_line_flux.switch_on(configs_gal, 'FERRE_RESTVEL')
     velocities = rest_velocities(bin_data['bin_ids'], rvs_file, z_patch) if to_rest else {}
     if to_rest:
         sources = [source for _, source in velocities.values()]
@@ -1078,7 +1079,7 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
                 # wavelength and width of the curve in the frame of the spectrum
                 factor = 1.0 + velocity / CLIGHT
                 lsf_this_bin = ((np.asarray(wave, dtype=float) / factor, np.asarray(lsf_this_bin, dtype=float) / factor)
-                                if int((configs_gal or {}).get('FERRE_LSF', 1)) else None)
+                                if aps_line_flux.switch_on(configs_gal, 'FERRE_LSF') else None)
             ferre_result = run_ferre_on_bin(
                 bin_id, pixel, ferre_workpath, ferre_exe, ferre_templates,
                 ferre_grid_ids, ferre_grid_prefix, configs_gal, nthreads, lsf_this_bin
@@ -1185,6 +1186,7 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     outtab.meta['EXTNAME'] = 'FERRE_IFU_TABLE'
     outtab.meta['APS_FR_V'] = (aps_constants.__aps_ferre_version__, 'PYAPS FERRE wrapper version (>=2.1: MH_FERRE, MH_ERR_FERRE)')
     outtab.meta['APSVERS'] = (PyAPS.__version__, 'APS version')
+    aps_line_flux.write_switches(outtab.meta, configs_gal, stars=True)
     outtab.meta['BINSPEC'] = (os.path.basename(binspec_file), 'Input binned spectra file')
     outtab.meta['FR_REST'] = (to_rest, 'spectra shifted to rest velocity before the fit')
     outtab.meta['NBINS'] = (n_bins, 'Total number of bins in input')
