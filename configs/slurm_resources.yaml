@@ -264,9 +264,9 @@ profiles:
         IFU_PR:
           cpus: 3
           mem_gb: 24
-          time: "0-06:00:00"
+          time: "0-12:00:00"
           status: measured
-          note: "1.1-2.1 cores; PSS peak 13-17 GB LR, 27 GB HR; longest run 131 min"
+          note: "1.1-2.1 cores; PSS peak 13-17 GB LR, 27 GB HR. Version 2.1: about 10 min for finding the sources, then 1.5 min for each patch (Redrock); 19-46 patches took 31-74 min, 200 patches would take 5 h"
           cases:
             - {when: {res: HR}, mem_gb: 36}
         IFU_ExGal:

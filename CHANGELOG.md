@@ -71,6 +71,7 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 
 - `seg3d` finds are patches of the field, with their pixels in the patch map (`aps_ifu_seg3d_residual.add_patches`).
 - `seg2d_white_src` other than `APS`: one SEP pass with ellipses, with a line in the log.
+- Time limit of the IFU preparation of LIFU fields 12 h (profile `v2`; before 6 h): more patches are found, and each takes 1.5 minutes of Redrock.
 - The Gaia services are asked four times over about seven minutes (before: twice, 20 s apart). A field without a catalogue has
   no star masked, and the light of bright stars can then leave false sources; run it again later (`GAIACAT = failed` in `<head>_gaia_sources.fits`).
 

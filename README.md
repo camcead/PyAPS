@@ -17,6 +17,7 @@ PyAPS is a Python-based platform for processing and analyzing WEAVE survey data,
 
 - **Comprehensive spectral analysis** for stellar and extragalactic targets
 - **Multi-mode support**: MOS, mIFU, and LIFU observing modes
+- **Source finding in LIFU fields**: objects and their parts by local contrast and emission lines ([seg2d](doc/aps_ifu_contrast.md)), emission-line sources on the rest of the field ([seg3d](doc/aps_ifu_seg3d_residual.md)); an mIFU bundle is analysed as one patch
 - **Modular architecture** with core modules and contributed software integration
 - **Distributed processing** with HPC support via SLURM
 - **Interactive visualization tools** for L1 and L2 data products
@@ -595,7 +596,7 @@ Configuration files are located in the `configs/` directory:
   `${PYAPS_PKG_DIR}` (see [Environment variables](#environment-variables)), so it works unchanged
   from any checkout. Make further copies (e.g. `configs/script_params_mysite.yaml`, also ignored) and pass them with
   `--config_file` when you want different output directories, module settings or resources.
-- `ExGal_configs/` — per-instrument-mode IFU/MOS extragalactic configuration and LSF settings.
+- `ExGal_configs/` — per-instrument-mode IFU/MOS extragalactic configuration and LSF settings. All settings of the configuration files: [CONFIGURATION.md](doc/CONFIGURATION.md).
 - `rvs_config.yaml`, `weave_cls.json`, `APS_FLAGS.json`, ... — module-specific configuration.
 
 ---

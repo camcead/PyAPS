@@ -130,7 +130,7 @@ rehearsal on a development site (2026-11-05: the same pairs run with `default` a
 | EMI | 6 / 6 | 28 / 40 GB | 4 h | 2.4-4.1 busy cores; 1-3 min with 6 CPUs as with 20 or 40; PSS peak 11 GB with 20 workers, 3-5 GB with 6 |
 | LS | 2 / 2 | 6 GB | 30 min | 0.5-1.0 core, 1-3 min; PSS 1-2.4 GB (3.5 GB at most in the audit) |
 | L2merge | 1 / 1 | 8 / 12 GB | 15 min | 0.3-0.5 core, under 1 min; **a 41 s peak that the 10 s samples missed**: killed at 4 GB and 6 GB (HR, cgroup enforcement on a private SLURM), passed at 8 GB with 5.6 GB MaxRSS |
-| IFU_PR | 3 / 3 | 24 / 36 GB | 6 h | 1.1-1.2 busy cores in 3 OBs (6 or 12 CPUs gave the same times); PSS peak 13-17 GB, 27 GB for a heavy HR cube |
+| IFU_PR | 3 / 3 | 24 / 36 GB | 12 h (6 h before 2.1) | 1.1-1.2 busy cores in 3 OBs (6 or 12 CPUs gave the same times); PSS peak 13-17 GB, 27 GB for a heavy HR cube |
 | IFU_ExGal | 40 / 40 (24 for a day, 2026-11-13) | 96 / 160 GB (48 / 80 GB until 2026-11-13) | 10 h | `mp` is shared by patches that run side by side and the pool inside each patch, the width of each patch set from its real bin count (section 13.7); one patch lane peaks at 12-13 GB PSS, so 96 GB = 7 lanes; before 2026-11-13 up to 40 busy cores for a patch with very many bins, 2-4 on most OBs |
 | IFU_Gal | 10 / 10 (`v2_openmp`: the same) | 48 / 48 GB (32 / 64 GB from 2026-11-06 to 2026-11-13) | 16 h / 24 h | **one `ferre.x` process per grid: 9 grids + 1 = 10 CPUs**; `mp` is shared by patches that run side by side and the bins inside each patch (section 13). Measured on OB 14699 (HR, -O2 `ferre.x`): 65 s per bin and worker, 30-40 s per patch; PSS 13 GB with 4 patches side by side, 20 GB with 10. The reduction to 2 CPUs of 2026-11-06 was a misreading of the serial code |
 | mini IFU, CS | as `default` | LIFU memory; FESWI 128 GB | | no mini IFU job exists on either site and no CS job has run on SLURM: unmeasured |
@@ -522,3 +522,17 @@ Export `OMP_NUM_THREADS=1` (the generated scripts do). `ferre.x` must be the ups
 
 **Memory and speed of the final code, OB 16940 ExGal** (scratch job 5638, 40 CPUs, node1, 41 patches, 7 lanes with dynamic widths): wall time **14:42** against 19:17 (the first re-queue, 24 CPUs, 6 lanes of 4) and 1:33:30 (old code, 40 CPUs, one patch at a time). PSS peak 86 GB in the first minute (7 lanes of 12.3 GB reading their apertures), 58-67 GB in steady state (the sampler is a loop in the job script, `logs/pss.csv`).
 
+## 14. IFU_PR in version 2.1 (2026-12-30)
+
+LIFU fields are segmented by local contrast, and `seg3d` follows. Measured with 3 CPUs, several jobs per node, on two LR and two HR fields: finding the sources takes
+about 10 minutes, then Redrock takes about 1.5 minutes for each patch, one after the other. The time is set by the number of patches:
+
+| Field | patches | wall time | memory (largest process) | version 2.0 method |
+|---|---|---|---|---|
+| LR, dwarf galaxy | 18 | 31 min | 11 GB | 10 min |
+| LR, galaxy cluster | 47 | 67 min | 11 GB | |
+| HR, galaxy | 26 | 46 min | 16 GB | |
+| HR, galaxy | 46 | 74 min | 16 GB | 7 min |
+
+The 2.0 method found 2 to 6 patches in these fields. Memory requests are unchanged. The time limit of `v2` for IFU_PR is 12 h (before: 6 h), because the local contrast keeps
+every patch it finds and a crowded star field may have more than 200.
