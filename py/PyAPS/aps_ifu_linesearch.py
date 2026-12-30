@@ -222,7 +222,7 @@ def search(F, nnull=2):
         _w, dark, dark_good = F.sky_arms[arm] if len(F.sky_arms) > arm else (None, np.zeros((0, len(wave))), None)
         if len(dark) >= 20:
             dark = np.where(dark_good, dark - continuum(np.where(dark_good, dark, 0), dark_good, step)[0], 0)
-        arms[-1]["dark"] = dark
+        arms[-1]["dark"] = dark[F.sky_rows] if len(dark) == len(F.sky_rows) else dark       # the fibres of F.sky, without dead ones
         for width in WIDTHS:
             stride = max(width // 3, 1)
             ch = np.arange(stride // 2, len(wave), stride)
