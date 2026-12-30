@@ -131,6 +131,37 @@ def test_a_source_of_one_line_is_found_without_a_line_list():
     assert [round(line["wave"]) for line in info["lines"]] == [5321]
 
 
+@pytest.mark.parametrize("waves, patch", [((5321.0,), False), ((5321.0, 5700.0), True)])
+def test_a_source_of_one_line_is_a_candidate_and_of_two_lines_a_patch(monkeypatch, waves, patch):
+    F = field(seed=6)
+    wave, flux = spectra(F)
+    for line in waves:
+        flux += (star(F, 40.0, 60.0, 9.0)[:, None] * np.exp(-0.5 * ((wave - line) / 0.7) ** 2)).astype("f4")
+    _objects, _segmap, areas, info = segment(monkeypatch, F)
+    assert (len(areas), len(info["candidates"])) == ((1, 0) if patch else (0, 1))
+    if not patch:
+        found = info["candidates"][0]
+        assert np.hypot(found["x"] - 40, found["y"] - 60) < 3.5 and round(found["wave"]) == 5321
+        assert found["inside"] == -1 and found["sn"] > 5 and found["a_arcsec"] >= found["b_arcsec"] > 0
+        _objects, _segmap, areas, info = segment(monkeypatch, F, single_line=True)
+        assert len(areas) == 1 and not info["candidates"] and info["patches"][0]["light"] == "line"
+
+
+def test_one_line_seen_in_white_light_as_well_is_a_patch():
+    shape = (100, 100)
+    yy, xx = np.indices(shape)
+    F = field()
+
+    def spot(x, y, **more):
+        return dict(x=x, y=y, sn=8.0, scale=0, mask=np.hypot(xx - x, yy - y) < 4, **more)
+    big = dict(x=50, y=50, sn=9.0, scale=src.NSCALE, mask=np.hypot(xx - 50, yy - 50) < 30)
+    apart = []
+    found = src.assemble(F, ([spot(40, 50)], [big]), ([spot(40, 50, one_line=5321.0), spot(60, 50, one_line=5321.0),
+                                                       spot(50, 65, one_line=None)], []), candidates=apart)
+    assert sorted((q["x"], q["y"]) for q in found if q["kind"] == "source") == [(40, 50), (50, 65)]
+    assert [(q["x"], q["inside"] is found[0]) for q in apart] == [(60, True)]
+
+
 def test_an_emission_knot_under_a_star_is_seen_and_a_bare_star_is_not():
     F = field(seed=3)
     wave, flux = spectra(F)

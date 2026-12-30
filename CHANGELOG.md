@@ -13,6 +13,9 @@ All notable changes to PyAPS are documented here. The format follows
 - Emission lines found in every wavelength slice, without a line list or a redshift, are always part of it.
 - One patch for a whole object, its knots as children (`seg2d_line_children`); a residual along the slit is removed.
 
+- `seg2d_single_line_patches` (off by default): with it off, a source that only one emission line shows, and the white
+  light does not, is listed in `<head>_seg2d_candidates.fits` and is no patch.
+
 ### Fixed (IFU, 2026-12-29)
 
 - `seg2d_star_mask`: a moving star on the core of an extended object (nucleus, central star of a nebula, a knot with

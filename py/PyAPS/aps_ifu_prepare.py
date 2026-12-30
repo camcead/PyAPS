@@ -621,6 +621,7 @@ class ifu_seg2d ():
     region = 'ellipse'
     area_regions = ()
     segment_areas = ()
+    candidates = None   # of seg2d_region = contrast: sources of one emission line, without a patch
     margin = False
     children = False
 
@@ -631,6 +632,7 @@ class ifu_seg2d ():
     keep_star_pixels = whole_field = False
     touching, touch_own, star_radius, lines = 'off', {}, 'catalog', False
     exposure_scale, line_children, line_regions = False, True, ()
+    single_line = False
     whole_field_share, whole_field_sources, holes, map_extra = 0.5, True, 0.0, None
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
@@ -638,7 +640,7 @@ class ifu_seg2d ():
                  margin=False, star_patches=False, children=False, holes=0.0, star_mask=False,
                  keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True,
                  touching='off', star_radius='catalog', lines=False,
-                 line_children=True):
+                 line_children=True, single_line=False):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -796,6 +798,7 @@ class ifu_seg2d ():
         if self.touching not in ('off', 'dip'):
             raise ValueError("seg2d_touching must be 'off' or 'dip'")
         self.lines, self.line_children, self.line_regions = bool(lines), bool(line_children), []
+        self.single_line = bool(single_line)
         self.touch_own = {}
         self.star_radius = str(star_radius or 'catalog').strip().lower()
         if self.star_radius not in ('catalog', 'light'):
@@ -1479,6 +1482,7 @@ class ifu_seg2d ():
                 self.infiles, holes=self.star_holes, children=self.line_children, observed=observed,
                 stars=[(x, y) for x, y, _r, bit in self.star_discs if bit == aps_ifu_starmask.OTHER_STAR],
                 wings=[(x, y, r) for x, y, r, bit in self.star_discs if bit == aps_ifu_starmask.WING],
+                single_line=self.single_line,
                 **self.white_flags)
             if segmap.shape != observed.shape:
                 raise RuntimeError("the white image is not on the grid of the cube")
@@ -1504,7 +1508,34 @@ class ifu_seg2d ():
                   % (info['n_whole'], sum(n.values()), n['white'], n['both'], n['line'], info['n_children'],
                      "" if self.line_children else " (no rows: seg2d_line_children off)", len(info['lines']['waves']),
                      info['threshold'], info['psf_arcsec']))
+            for c in info['candidates']:            # the region of the object stays the same through all later steps
+                c['inside'] = areas[c['inside']]['region'] if c['inside'] >= 0 else None
+            self.candidates = info.pop('candidates')
         return objects, segmap
+
+    def _write_candidates(self, patch_table):
+        """<head>_seg2d_candidates.fits: sources that only one emission line shows (seg2d_single_line_patches off). They
+        have no patch, so no spectrum, class or map is made of them"""
+        names = ('ID', 'RA_icrs', 'DEC_icrs', 'X', 'Y', 'A_arcsec', 'B_arcsec', 'ANGLE', 'NSPAX', 'WAVE', 'SNR',
+                 'EXTENDED', 'PARENT')
+        rows = []
+        for k, c in enumerate(self.candidates):
+            region = c.pop('inside')
+            aperture = None if region is None else next(
+                (a['aperture'] for a in self.area_regions if a.get('region') is region), None)
+            c['parent_id'] = 0 if aperture is None else next(
+                (int(row['id']) for row in patch_table if aps_ifu_patchmap.aperture_of(row) == aperture), 0)
+            ra, dec = [float(v) for v in self.extc_wcs.pixel_to_world_values(c['x'], c['y'])]
+            rows.append((k + 1, ra, dec, c['x'], c['y'], c['a_arcsec'], c['b_arcsec'], c['angle'], c['n_spaxels'],
+                         c['wave'], c['sn'], c['extended'], c['parent_id']))
+        types = ('i4', 'f8', 'f8', 'i4', 'i4', 'f4', 'f4', 'f4', 'i4', 'f8', 'f4', 'bool', 'i4')
+        table = Table(rows=rows or None, names=names, dtype=types)
+        table.meta['EXTNAME'] = 'CANDIDATES'
+        fits.HDUList([fits.PrimaryHDU(), fits.table_to_hdu(table)]).writeto(
+            Path(self.outpath) / (self.headname + '_seg2d_candidates.fits'), overwrite=True, checksum=True)
+        self.segment_info['candidates'], self.segment_info['n_candidates'] = self.candidates, len(rows)
+        print("seg2d contrast: %d source(s) of a single emission line, not seen in white light: candidates without a "
+              "patch, %d of them inside an object" % (len(rows), sum(r[-1] > 0 for r in rows)))
 
     def _extended_sources(self, image, wcs, ext_thresh, minarea, psf_pix):
         """(segmap, labels of the extended sources) of an image with every star disc filled, without splitting"""
@@ -2103,6 +2134,8 @@ class ifu_seg2d ():
         if self.line_regions:
             self._link_lines(patch_table)
         patch_table = self._drop_empty(patch_table)
+        if self.candidates is not None:
+            self._write_candidates(patch_table)
         self._whole_field(patch_table, self.extc_wcs, getattr(self, 'observed', None))
 
         ### Step 5 (method 1): Create empty columns for redshift/classification info
@@ -2557,6 +2590,7 @@ def ifu_worker_prepare(
     seg2d_star_radius="light",
     seg2d_lines=True,
     seg2d_line_children=True,
+    seg2d_single_line_patches=False,
     seg2d_field_target="current",
     seg2d_galaxy_table=None,
     seg2d_star_chi2_margin=9.0,
@@ -2904,6 +2938,7 @@ def ifu_worker_prepare(
             star_radius=seg2d_star_radius,
             lines=seg2d_lines,
             line_children=seg2d_line_children,
+            single_line=seg2d_single_line_patches,
             field_target=seg2d_field_target,
             galaxy_table=seg2d_galaxy_table,
             star_chi2_margin=seg2d_star_chi2_margin,
@@ -3306,6 +3341,9 @@ def ifu_runner(options=None):
                 help="add a patch where the emission lines show a source the white image does not")),
             (("--seg2d_line_children",), dict(type=str2bool, default=True,
                 help="a line knot of a galaxy also gets its own patch row, child of that patch")),
+            (("--seg2d_single_line_patches",), dict(type=str2bool, default=False,
+                help="seg2d_region = contrast: a source that only one emission line shows, and the white light does "
+                     "not, is a patch (True) or an entry of <head>_seg2d_candidates.fits without a patch (False)")),
             (("--seg2d_keep_star_pixels",), dict(type=str2bool, default=False,
                 help="keep the pixels of the masked stars in ExGal and Gal (never in sizing or classification)")),
             (("--seg2d_whole_field",), dict(type=str2bool, default=True,
@@ -3462,6 +3500,7 @@ def ifu_runner(options=None):
         seg2d_star_radius=args.seg2d_star_radius,
         seg2d_lines=args.seg2d_lines,
         seg2d_line_children=args.seg2d_line_children,
+        seg2d_single_line_patches=args.seg2d_single_line_patches,
         seg2d_field_target=args.seg2d_field_target,
         seg2d_galaxy_table=args.seg2d_galaxy_table,
         seg2d_star_chi2_margin=args.seg2d_star_chi2_margin,

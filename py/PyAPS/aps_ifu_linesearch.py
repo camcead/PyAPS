@@ -15,6 +15,7 @@ from scipy.stats import norm
 
 from PyAPS import aps_ifu_sources as src
 
+LINE_APART = 30             # channels: closer than this, two peaks can be one line
 BLOCK_ANGSTROM = 120.0      # of the running median continuum: wide against a line, narrow against the sensitivity
 WIDTHS = (3, 9)             # channels, FWHM of the line filters: the instrument profile and three times it
 FALSE = src.FALSE           # false peaks allowed per field, over all slices
@@ -146,7 +147,7 @@ def supported(peaks, at, reach, alone, lowest, key):
         if q[4] <= alone[q[5]]:
             distance = np.hypot(*(places_ - at[q[3]]).T)
             line = (not q[6]) & (arm == q[0]) & (np.abs(channels - q[1]) <= 4) & (distance > reach)
-            place = ((arm != q[0]) | (np.abs(channels - q[1]) > 30)) & (distance <= 0.25 * reach)
+            place = ((arm != q[0]) | (np.abs(channels - q[1]) > LINE_APART)) & (distance <= 0.25 * reach)
             if not ((line.any() and q[4] > 2 * lowest.get(key(q), 0)) or place.any()):
                 continue
         out.append(q)
@@ -391,7 +392,7 @@ def line_field(F, info):
             start = int(np.clip(l["start"] + shift, 0, arm["rest"].shape[1] - n))
             v = v + w * arm["rest"][:, start:start + n].sum(1)
         wrong.append(v)
-    info.update(lines=lines, weight=weight,
+    info.update(lines=lines, weight=weight, values=values, noise=noise,
                 extra=1.4826 * np.median(np.abs(np.stack(wrong) - np.median(wrong, 0)), 0))
     peaks = [dict(x=float(at[q[3]][0]), y=float(at[q[3]][1]), arm=q[0], channel=q[1], width=q[2], sn=q[4], bright=q[5])
              for q in thin(s["peaks"], at, reach)]
@@ -461,6 +462,30 @@ def line_zero(F, info):
     return float(level.min() + error * (np.sqrt(2 * np.log(n)) - 0.6 if n > 2 else 0)), error
 
 
+def lone_line(F, info, q):
+    """wavelength of the line that a source of the summed lines rests on alone, else None. Alone: without that line (and
+    what is within LINE_APART channels of it) less than LEVEL sigma of the source is left"""
+    lines, weight = info["lines"], info["weight"]
+    arm = np.array([l["arm"] for l in lines])
+    channel = np.array([0.5 * (l["start"] + l["stop"]) for l in lines])
+    k = min(q["scale"], src.NSCALE - 1)
+    parts = info.setdefault("parts", {})
+    if k not in parts:          # every line through the filter the source was found with
+        images = [src.on_pixels(F, info["values"][:, i] * w) for i, w in enumerate(weight)]
+        ok = np.isfinite(images[0])
+        op = src.contrast(k, src.scales(F), ok)
+        parts[k] = np.array([op(np.where(ok, np.nan_to_num(image), 0)) for image in images])
+    light = parts[k][:, q["y"], q["x"]]
+    if light.sum() <= 0:
+        return None
+    share, noise = light / light.sum(), (weight * info["noise"]) ** 2
+    for i in np.argsort(-light):
+        other = (arm != arm[i]) | (np.abs(channel - channel[i]) > LINE_APART)
+        if not other.any() or q["sn"] * share[other].sum() <= src.LEVEL * np.sqrt(noise[other].sum() / noise.sum()):
+            return round(float(lines[i]["wave"]), 1)
+    return None
+
+
 def detect_lines(F, info=None):
     """(compact sources, extended light) of the summed emission lines, as aps_ifu_sources.detect gives them"""
     info = {} if info is None else info
@@ -498,4 +523,10 @@ def detect_lines(F, info=None):
         compact.append(dict(x=x, y=y, sn=p["sn"], scale=0, mask=(mask | disc) & ok,
                             single=round(float(arm["wave"][p["channel"]]), 1)))
         have |= compact[-1]["mask"]
+        if not any(np.hypot(o["x"] - p["x"], o["y"] - p["y"]) <= F.fwhm / 2
+                   and (o["arm"] != p["arm"] or abs(o["channel"] - p["channel"]) > LINE_APART) for o in peaks):
+            compact[-1]["one_line"] = compact[-1]["single"]
+    for q in compact + extended:
+        if "single" not in q:
+            q["one_line"] = lone_line(G, info, q)
     return compact, extended

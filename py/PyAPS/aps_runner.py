@@ -1462,6 +1462,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_star_radius = get_ifu_param(conf_json, conf, 'seg2d_star_radius', 'light')
     seg2d_lines = get_ifu_param(conf_json, conf, 'seg2d_lines', 'True')
     seg2d_line_children = get_ifu_param(conf_json, conf, 'seg2d_line_children', 'True')
+    seg2d_single_line_patches = get_ifu_param(conf_json, conf, 'seg2d_single_line_patches', 'False')
     seg2d_field_target   = get_ifu_param(conf_json, conf, 'seg2d_field_target',   'current')
     seg2d_galaxy_table   = get_ifu_param(conf_json, conf, 'seg2d_galaxy_table',   'None')
     seg2d_star_chi2_margin = get_ifu_param(conf_json, conf, 'seg2d_star_chi2_margin', '9')
@@ -1583,6 +1584,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg2d_star_radius ' + seg2d_star_radius
         + ' --seg2d_lines ' + seg2d_lines
         + ' --seg2d_line_children ' + seg2d_line_children
+        + ' --seg2d_single_line_patches ' + seg2d_single_line_patches
         + ' --seg2d_field_target '     + seg2d_field_target
         + ' --seg2d_galaxy_table '     + shlex.quote(str(seg2d_galaxy_table))
         + ' --seg2d_star_chi2_margin ' + str(seg2d_star_chi2_margin)

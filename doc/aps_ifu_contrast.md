@@ -39,6 +39,11 @@ exposures is several times the formal error, because calibration, sky residuals 
    remove itself.
 8. **One list.** Overlapping extended light of the two images is one object. A source in its light is its child (PARENT
    of the patch map); the object encloses it. A catalogued moving star that is not cut out is never a child.
+   A source that only the line image shows and only one emission line carries is no patch, so no spectrum, class or
+   redshift is made of it: it goes to `<head>_seg2d_candidates.fits` (place, size, wavelength, S/N, id of the object it
+   lies in, 0 for none; also in the summary file). One line: without it, and what is within 30 channels of it, less than
+   2 sigma of the source is left; for a source found in one slice, no other line at the same place. Seen in white light
+   as well, or with a second line, it is a patch. `--seg2d_single_line_patches True`: these are patches too.
    `--seg2d_line_children False`: no rows for children. No region is smaller than one beam. The row of the patch table is
    the smallest ellipse round the region; the region itself is in the patch map.
 
