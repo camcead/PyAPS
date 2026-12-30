@@ -209,6 +209,42 @@ def test_only_detected_lines_are_subtracted(which, tmp_path):
 def test_the_threshold_comes_from_the_line_list():
     assert aps_line_flux.aon_threshold({"measurement_settings": {"aon_threshold": 3}}) == 3.0
     assert aps_line_flux.aon_threshold({}) == aps_line_flux.aon_threshold(None) == 4.0
-    assert not aps_line_flux.detected_emission(np.ones((5, 2)), [1.0, 1.0], [np.nan, 1.0], np.arange(5), 4.0).any()
-    model = aps_line_flux.detected_emission(np.ones((5, 3)), [9.0, 2.0, 3.0], [4.0, 1.0], np.arange(4), 4.0)
+    assert not aps_line_flux.detected_emission(np.ones((5, 2)), [1.0, 1.0], [np.nan, 1.0], np.arange(5), 4.0, ["a", "b"]).any()
+    model = aps_line_flux.detected_emission(np.ones((5, 3)), [9.0, 2.0, 3.0], [4.0, 1.0], np.arange(4), 4.0, ["a", "b"])
     assert model.tolist() == [2.0, 2.0, 2.0, 2.0, 0.0]
+
+
+def test_with_hbeta_the_other_balmer_lines_are_subtracted_too():
+    names = ["H8_3888.90", "HeI_3887.90", "He_3970.07", "Hd_4101.73", "Hg_4340.46", "HeII_4685.74", "Hbeta_4861.32", "[OIII]_5006.77", "Halpha_6562.80"]
+    weak = np.array([1.0, 1.0, 0.0, np.nan, 2.0, 1.0, 5.0, 3.0, 3.9])
+    take = lambda aon, threshold=4.0: [n for n, yes in zip(names, aps_line_flux.lines_to_subtract(aon, names, threshold)) if yes]  # noqa: E731
+    assert take(weak) == ["H8_3888.90", "He_3970.07", "Hg_4340.46", "Hbeta_4861.32", "Halpha_6562.80"]    # H-delta: not observed
+    for hbeta in (3.9, np.nan):                                                                            # without H-beta each line alone
+        aon = np.array([1.0, 1.0, 0.0, 1.0, 2.0, 1.0, hbeta, 6.0, 50.0])
+        assert take(aon) == ["[OIII]_5006.77", "Halpha_6562.80"]
+    model = aps_line_flux.detected_emission(np.eye(9), np.ones(9), weak, np.arange(9), 4.0, names)
+    assert model.tolist() == [1, 0, 1, 0, 1, 0, 1, 0, 1]
+
+
+def test_every_balmer_line_of_the_line_list_is_known():
+    import importlib.util
+    from importlib.machinery import SourceFileLoader
+    from pathlib import Path
+    path = str(Path(__file__).parents[1] / "configs/ExGal_configs/ppxf-emission-lines.yaml")
+    loader = SourceFileLoader("line_list", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("line_list", loader))
+    exec(loader.get_source("line_list"), module.__dict__)
+    balmer = [n for n in module.emission_lines if aps_line_flux._BALMER.match(n)]
+    assert balmer == ["H10_3797.92", "H9_3835.91", "H8_3888.90", "He_3970.07", "Hd_4101.73", "Hg_4340.46", "Hbeta_4861.32", "Halpha_6562.80"]
+
+
+@pytest.mark.parametrize("which", ["IFU", "MOS"])
+def test_a_weak_balmer_line_follows_hbeta_in_the_fit(which, tmp_path, monkeypatch):
+    """The fit gives the names of its lines to the rule: here [O III] plays H-gamma, below the threshold beside a clear H-beta"""
+    emi = pytest.importorskip("PyAPS.IFUExGalEMIPPXF")
+    monkeypatch.setattr(aps_line_flux, "_BALMER", aps_line_flux.re.compile("Hb|O3"))
+    lam = np.exp(_spectrum(emi, (0.0, 1.0))[2])
+    near = np.abs(lam - WAVES["O3"]) < 20
+    fluxes, mc, _ = _fit(which, (0.0, 1.0), {}, tmp_path, {"Hb": 100.0, "O3": 3.0})
+    assert mc["aon"][1] < 4.0 < mc["aon"][0]
+    assert (mc["emission_detected"] * np.gradient(lam))[near].sum() == pytest.approx(fluxes[1], rel=0.01)

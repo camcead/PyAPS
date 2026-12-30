@@ -6,6 +6,8 @@ fitted dispersion. The flux of line j is therefore w_j times the integral of L_j
 template was scaled by. Before 2026-12-29 the columns held w_j / scale, without the width of a pixel: FLUX was wrong by
 scale^2 / pixel, AMPL and AON by scale (and by the broadening).
 """
+import re
+
 import numpy as np
 
 C_KMS = 299792.458
@@ -175,16 +177,32 @@ def aon_threshold(emission_config):
     return float(((emission_config or {}).get('measurement_settings') or {}).get('aon_threshold', 4.0))
 
 
-def detected_emission(matrix, weights, aon, goodpixels, threshold):
+_BALMER = re.compile(r"H(alpha|beta|gamma|delta|epsilon|a|b|g|d|e|[1-9][0-9]*)(_|$)")   # not He I (HeI_...) or He II
+_HBETA = re.compile(r"H(beta|b)(_|$)")
+
+
+def lines_to_subtract(aon, line_names, threshold):
     """
-    Model spectrum of the detected lines only: those with amplitude/noise `aon` of at least `threshold`. A line without a
-    value (NaN: not observed) is not detected.
-    matrix, weights : of the pPXF fit, with the lines as the last columns; aon : one per line. Zero outside `goodpixels`,
-    as the model of all lines.
+    Which fitted lines are taken out of the spectrum before the line strengths are measured (True/False per line): those with
+    amplitude/noise `aon` of at least `threshold`, and, if H-beta is one of them, every other Balmer line that has a value.
+    The weaker lines of the series are then there too; left in, they fill in HdA, HgA and the like. NaN: not observed, never.
     """
     aon = np.asarray(aon, float)
-    n = len(aon)
     found = aon >= threshold                                          # False for NaN
+    names = [str(name) for name in line_names]
+    if any(ok and _HBETA.match(name) for ok, name in zip(found, names)):
+        found = found | (np.isfinite(aon) & np.array([bool(_BALMER.match(name)) for name in names]))
+    return found
+
+
+def detected_emission(matrix, weights, aon, goodpixels, threshold, line_names):
+    """
+    Model spectrum of the lines that `lines_to_subtract` chooses.
+    matrix, weights : of the pPXF fit, with the lines as the last columns; aon, line_names : one per line. Zero outside
+    `goodpixels`, as the model of all lines.
+    """
+    n = len(aon)
+    found = lines_to_subtract(aon, line_names, threshold)
     model = np.zeros(len(matrix))
     if n and found.any():
         good = np.asarray(goodpixels, int)
@@ -194,7 +212,7 @@ def detected_emission(matrix, weights, aon, goodpixels, threshold):
 
 def subtract_detected(spectra, emission, results):
     """
-    `spectra` (one per row) less the detected emission lines, for the line strengths. A fitted line that is not detected is
+    `spectra` (one per row) less the emission lines of `lines_to_subtract`, for the line strengths. Any other fitted line is
     noise or template mismatch; subtracting it moves the indices.
     results : per row the dictionary of the fit with 'emission_detected'. A row without it (no fit) takes `emission`, which
     is NaN there or empty.

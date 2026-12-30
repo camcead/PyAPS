@@ -73,7 +73,7 @@ footprint:
   EMI:       {base_gb: 1.5, per_cpu_gb: 0.5, note: "PSS 3-5 GB with 6 workers, 11 GB with 20"}
   LS:        {base_gb: 3.5, per_cpu_gb: 0, note: "PSS 1-2.4 GB, 3.5 GB at most"}
   L2merge:   {base_gb: 6,  per_cpu_gb: 0, note: "a 41 s peak: MaxRSS 5.6 GB on a HR OB"}
-  IFU_PR:    {base_gb: 17, per_cpu_gb: 0, note: "PSS 13-17 GB, 27 GB for a heavy HR cube"}
+  IFU_PR:    {base_gb: 17, per_cpu_gb: 0, note: "PSS 13-17 GB, 27 GB for a heavy HR cube; patches are classified side by side only while the memory of the job allows"}
   IFU_ExGal: {base_gb: 14, per_cpu_gb: 0.4, note: "ONE patch lane peaks at 12-13 GB PSS (OB 26140, LR: 4 lanes 48.8-51.5 GB, 2026-11-13) + 0.4 GB per pool worker (14-18 GB with 40 workers in one patch, before). More lanes are only started while the memory of the job allows (aps_ifu_patch_pool.lane_cap, 12 GB per lane), so this is the least a run needs, not what the request lets it use"}
   IFU_Gal:   {base_gb: 4,  per_cpu_gb: 2.0, note: "PSS 13 GB with 4 patches side by side (8 CPUs), 20 GB with 10 patches (10 CPUs, OB 14699, HR; 2026-11-13), 36 GB with 20 RVS workers of the old code: about 2 GB for each worker process (a patch worker holds the aperture it bins, an RVS worker its templates); the cube pages are read once and shared"}
 
@@ -264,9 +264,9 @@ profiles:
         IFU_PR:
           cpus: 3
           mem_gb: 24
-          time: "0-12:00:00"
+          time: "0-06:00:00"
           status: measured
-          note: "1.1-2.1 cores; PSS peak 13-17 GB LR, 27 GB HR. Version 2.1: about 10 min for finding the sources, then 1.5 min for each patch (Redrock); 19-46 patches took 31-74 min, 200 patches would take 5 h"
+          note: "1.3-1.8 busy cores, 3 CPUs as fast as 6; PSS peak 13-17 GB LR, 27 GB HR. Version 2.1: 3-6 min for finding the sources, then about 6 s for each patch (Redrock, side by side); 68 patches took 10-16 min"
           cases:
             - {when: {res: HR}, mem_gb: 36}
         IFU_ExGal:

@@ -13,7 +13,7 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 **On by default**
 
 - **LIFU, seg2d:** sources are found by local contrast in white light and by their emission lines, from the fibres of the single exposures, with thresholds
-  from the measured noise. An object is one patch of its own shape; its knots are patches inside it. Moving Gaia stars are masked first
+  from the measured noise. An object is one patch of its own shape, with all its knots; separate galaxies and stars keep theirs. Moving Gaia stars are masked first
   (`seg2d_star_mask`). Before: one SEP pass on the white image, and ellipses. `doc/aps_ifu_contrast.md`, `doc/aps_ifu_gaia.md`
 - **LIFU, seg3d:** a new search for sources with two or more emission lines on the sky that no patch covers. Its finds are patches
   (`flag = 3`) with class, redshift and products like every other. It replaces the search on the binned cube.
@@ -24,7 +24,7 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
   warning 172 -> 24. For MOS, CHI2 and DELTACHI2 are on another scale than before. `doc/aps_rr.md`
 - **Emission lines and stellar kinematics (IFU and MOS):** widths, fluxes and errors corrected; some columns change meaning. H-alpha and [N II] in high-resolution products.
 - **Line strengths (IFU and MOS):** only emission lines with amplitude/noise of at least `aon_threshold` (4, in the emission line list) are subtracted
-  before the indices are measured. Before, every fitted line was subtracted, detected or not. All indices near a line change.
+  before the indices are measured, and with a detected H-beta the other Balmer lines too. Before, every fitted line was subtracted, detected or not. All indices near a line change.
 - **IFU cubes:** arm cubes of different size, places of fibres, noise of summed spaxels, bins.
 - **FERRE:** incomplete runs are never merged; calibrated errors; new meaning of `FLAG_FR`; metallicity columns `MH`.
 - **Stages without any result** are marked: `APSQFLAG` is then not 0 and `APSEMPTY` names them. The job still ends well.
@@ -32,14 +32,14 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 
 **Settings.** Every one is explained in `doc/CONFIGURATION.md`. The settings files of all modes have the same keys.
 
-- *Added:* `seg2d_star_mask`, `seg2d_line_children`, `seg2d_single_line_patches`, `seg2d_own_line_knots`, `cube_pm_fix`, `fibre_placement`, `BIAS_PPXF`,
+- *Added:* `seg2d_star_mask`, `seg2d_single_line_patches`, `cube_pm_fix`, `fibre_placement`, `BIAS_PPXF`,
   `EMI_TIE_MODE`, `TARGET_SNR_SCALE`, `EBmV_MAX` (settings files of the modes); `IFU_patch_workers`, `pca_grids_FR`, `regrid_FR`, `wd_nomask_FR` (script parameters).
 - *New meaning:* `seg3d` now switches the new search. In 2.0 it switched the search on the cube.
 - *Changed value:* LIFU `seg2d_white_src` `weave` -> `APS`, `seg3d` `True` (new meaning); mIFU `seg2d_extract` and `seg2d_exclude_ctarg` `False`;
   high resolution `LMAX_EMI` 6400 -> 8600.
 - *Removed:* every other `seg3d_*` key. What they set is switched in the code only (`aps_ifu_prepare.CUBE_SEG3D`, off).
 - *Named in the record below but in no release, and not settings any more:* `seg2d_region`, `seg2d_mode`, `seg2d_aps_thresh`, `seg2d_deblend_mode`,
-  `seg2d_deblend_params`, `seg2d_gaia_mode` and the other `seg2d_*` options, `patch_map`, `--exclusive_spaxels`, `seg3d_residual` (now `seg3d`), `rr_profile` and `APS_RR_PROFILE`.
+  `seg2d_deblend_params`, `seg2d_gaia_mode`, `seg2d_line_children`, `seg2d_own_line_knots` and the other `seg2d_*` options, `patch_map`, `--exclusive_spaxels`, `seg3d_residual` (now `seg3d`), `rr_profile` and `APS_RR_PROFILE`.
 - A removed key in an existing settings file, script parameters file or command is named in the log and ignored.
 
 **To do when updating:** products of LIFU fields, and all products with emission lines, made before must not be mixed with new ones. Bring the new keys into
@@ -55,6 +55,38 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - Redrock: `rr_range_prior`: classes compared by chi2 + 2 ln(redshift range searched), so that a faint star does not lose to the many more trials of the other classes. On by default.
 - Redrock: header keys that say how a product was made (`RRPROF`, `RRSOLVER`, ...); the options of one call no longer act on later calls; the tied solver also runs for one arm; the CCD step is never put on a telluric band; fallback conflicts are marked whatever the chi2 gap; `rr_swap_rule none` keeps bit 20.
 
+### Changed (IFU: the preparation of a LIFU field is 4 to 8 times faster, 2026-12-30; doc/SLURM_RESOURCES.md, section 14)
+
+- Wall times with the same patches: 22 -> 3.4 min (LR, 14 patches), 27 -> 5.6 min (HR, 11), 75 -> 9 min (LR, 44).
+- The cube was read, corrected and put on the grid again for every patch. It is now read once and shared (`aps_utils.shared_reads`), as are the Redrock templates
+  (`aps_rr`). Whole-cube reads no longer go through a memory map, and the gap mask is made without a loop over shifts.
+- Patches are classified side by side in processes that share the cube, as many as the CPUs and the memory of the job allow (`aps_ifu_prepare.CLASS_LANE_GB`).
+- The smallest ellipse round a region is compiled, the noise maps and the shifted copies of `seg3d` use threads (`aps_ifu_threads`, up to `mp_prep`) and less memory.
+- The products do not change: images, pixels of the patches, classes and redshifts are identical bit by bit, ellipses to 1e-13. No new setting. The CPUs and the memory of the
+  Slurm request are the same, and the time limit stays 6 h. Tests: `tests/test_ifu_prepare_speed.py`.
+
+### Changed (IFU: one patch for each object, 2026-12-30; doc/aps_ifu_contrast.md, step 8)
+
+- **A galaxy, nebula or shell with everything in it or linked to it is one patch.** Before, every knot and the nucleus had a patch of its own
+  inside it. The settings `seg2d_line_children` and `seg2d_own_line_knots` are gone; `aps_ifu_prepare.LINE_CHILDREN` (off) gives the former patches.
+- Knots beside the outline belong to it by their place (half a beam) or because the object shows their lines (in its ellipse or within three beams).
+  What is linked to a knot of the object is linked to the object.
+- Separate patches stay: catalogued stars, a line source of which the object shows no line, and galaxies that share their light, which are now taken
+  apart. In twelve LR and HR fields there are 140 patches instead of 294: a spiral that fills the field 1 (45), an inclined spiral with three catalogued stars
+  4 (26), a nebula with its stars 33 (59), a star field 43 (44). Three close pairs of galaxies are two patches each.
+- `seg3d` knows the knots of an object although they have no patch, and a source it finds in an object is a patch only when the object shows
+  neither of its two lines within 500 km/s; else it is part of the object (column `PART`).
+- Tests: `tests/test_ifu_sources.py`, `tests/test_ifu_seg3d_residual.py`.
+
+### Fixed (IFU: a cosmic ray was a patch, 2026-12-30)
+
+- White light is summed from single exposures, and a cosmic ray of one channel could double the light of a fibre. Such channels are left out of the sum and of the line search
+  when the fibres of the other exposures at the same place see nothing. Emission lines stay: they are on the sky in every exposure.
+- The test that a source stands without any one exposure was passed on the slope beside a bright nucleus by the slope itself. It is now also made above a plane
+  through the light round the source.
+- A line source and a white one closer than one beam are one source (before: half a beam). Six fields compared: the false patch beside a nucleus
+  is gone. The noise is measured without the hits, so sources near the threshold change too: 3 with S/N below 7 go and 7 come.
+
 ### Fixed (line strengths and excluded spaxels, 2026-12-30)
 
 - **Lines that are not detected are no longer subtracted before the line strengths (IFU and MOS).** `FLUX_CLEAN_EMI`, the spectrum of the line-strength step, was the
@@ -62,7 +94,11 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
   indices (medians in three galaxies: HdA -0.64, Mgb -0.34, Fe5270 -0.40 Angstrom). Now it is less the lines whose `AON_<line>` is at least `aon_threshold` of
   `configs/ExGal_configs/ppxf-emission-lines.yaml` (4.0, not changed). That setting was only written to the products before. No new parameter. A line with `AON` NaN (not
   observed) is not subtracted. `EMISSION_EMI` and `MODEL_EMI` still hold all fitted lines; `MODEL_CLEAN_EMI` is the continuum as before. The header has the threshold as
-  `AONMIN`. `aon_threshold` 0 gives the former result. A line that is present but below the threshold stays in the index: see `doc/aps_ifu_ExGal.md`. Tests: `tests/test_line_tables.py`.
+  `AONMIN`. `aon_threshold` 0 gives the former result. Tests: `tests/test_line_tables.py`.
+- **With a detected H-beta the other fitted Balmer lines of that spectrum are subtracted too, also below the threshold (IFU and MOS).** Judged alone, H-gamma and H-delta
+  stayed in the spectrum although H-beta was clearly there. With lines of known flux added to four LIFU galaxies (H-beta equivalent width 1 Angstrom) the median error of HdA
+  goes from -0.39 to -0.08 Angstrom and that of HgA from -0.36 to +0.19; Hbeta and the metal indices do not change, nor does a spectrum without a detected H-beta. No new
+  setting; not with `aon_threshold` 0, where all lines are subtracted. Emission without a detected H-beta stays in the index: see `doc/aps_ifu_ExGal.md`.
 - **IFU: excluded spaxels next to Voronoi bin 0 counted as its members.** Excluded spaxels carry minus the number of the nearest bin, and minus 0 is 0. They now
   take the nearest of the other bins (-1 if there is only one bin), so `BIN_ID` of an excluded spaxel is always negative. The bin spectra never held these spaxels;
   `BIN_ID`, `NSPAX` of bin 0 in patches with spatial pre-binning, and the maps change, where there are such spaxels (none in the 141 patches checked). Tests: `tests/test_ifu_binning.py`.
@@ -85,7 +121,6 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 
 - `seg3d` finds are patches of the field, with their pixels in the patch map (`aps_ifu_seg3d_residual.add_patches`).
 - `seg2d_white_src` other than `APS`: one SEP pass with ellipses, with a line in the log.
-- Time limit of the IFU preparation of LIFU fields 12 h (profile `v2`; before 6 h): more patches are found, and each takes 1.5 minutes of Redrock.
 - The Gaia services are asked four times over about seven minutes (before: twice, 20 s apart). A field without a catalogue has
   no star masked, and the light of bright stars can then leave false sources; run it again later (`GAIACAT = failed` in `<head>_gaia_sources.fits`).
 

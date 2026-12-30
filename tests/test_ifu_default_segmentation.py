@@ -12,8 +12,8 @@ from slurm_script_harness import generate
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "py" / "PyAPS" / "aps_runner.py"
-LIFU = {"seg2d_white_src": "APS", "seg2d_star_mask": "True", "seg2d_line_children": "True", "seg2d_single_line_patches": "False",
-        "seg2d_own_line_knots": "True", "seg3d": "True"}
+LIFU = {"seg2d_white_src": "APS", "seg2d_star_mask": "True", "seg2d_single_line_patches": "False",
+        "seg3d": "True"}
 MIFU = dict(LIFU, seg2d_white_src="weave", seg2d_extract="False", seg2d_star_mask="False", seg3d="False")
 CUBE = {"cube_pm_fix": "False", "fibre_placement": "FIBRE"}
 

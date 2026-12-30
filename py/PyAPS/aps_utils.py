@@ -1,3 +1,4 @@
+import contextlib
 import contextvars
 import math
 import os
@@ -2682,6 +2683,31 @@ def gen_targlist(
 
 
 ###########################################################################################################
+_SHARED = None      # what shared_reads keeps
+
+
+@contextlib.contextmanager
+def shared_reads():
+    """Inside this context what is the same for every patch of a field is made once (`shared`): the corrected pixels of the
+    cubes (APSOB) and the templates at the trial redshifts (aps_rr). The results are the same as without it. Processes
+    forked inside it use what is there without a copy."""
+    global _SHARED
+    before, _SHARED = _SHARED, {}
+    try:
+        yield
+    finally:
+        _SHARED = before
+
+
+def shared(key, make):
+    """make(), or inside `shared_reads` what it gave for this key before. Nobody may change it."""
+    if _SHARED is None:
+        return make()
+    if key not in _SHARED:
+        _SHARED[key] = make()
+    return _SHARED[key]
+
+
 class NoSpectraError(AssertionError):
     """The selection (area, aps_ids, ...) holds no usable spectrum. An AssertionError, as it was before it had a name."""
 
@@ -3063,13 +3089,16 @@ def vectorized_gap_masking(iv, island_offset):
     """Apply gap masking to all spaxels simultaneously."""
     gap_mask = (iv == 0.0)
 
-    if island_offset > 0:
-        structure = np.ones((1, 2*island_offset + 1))
-        gap_mask_dilated = ndimage.binary_dilation(gap_mask, structure=structure)
-    else:
-        gap_mask_dilated = gap_mask
+    # every pixel within `island_offset` of a gap: the mask joined with itself shifted, the step doubling
+    gap_mask_dilated, done = gap_mask, 0
+    while done < island_offset:
+        step = min(done + 1 if done else 1, island_offset - done)
+        wider = gap_mask_dilated.copy(order="K")
+        wider[:, step:] |= gap_mask_dilated[:, :-step]
+        wider[:, :-step] |= gap_mask_dilated[:, step:]
+        gap_mask_dilated, done = wider, done + step
 
-    iv[gap_mask_dilated] = 0.0
+    np.copyto(iv, 0.0, where=gap_mask_dilated)
     gaps_masked = np.any(gap_mask_dilated, axis=1)
 
     return iv, gaps_masked
@@ -4036,6 +4065,9 @@ class APSOB:
                 "[APSOB] ERROR: configdir and caldate are required to set LSF/FWHM pickle directory."
             )
 
+        # Everything set so far, and nothing of the selection below: what the pixels of the cube(s) depend on (shared_reads)
+        self._pixel_key = "pixels " + repr(sorted(vars(self).items())) if _SHARED is not None else None
+
         self._aps_ids, fl0id, fl0info, fl0la, self._wcs = gen_targlist(
             self._infiles[0],
             self._mode,
@@ -4939,23 +4971,15 @@ class APSOB:
 
         NOW INCLUDES: FWHM interpolation analysis per arm
         """
-        import os
-        import time
+        chosen = self._arm_selection(infc, infname)
+        return {**self._arm_pixels(infc, infname, chosen.pop('la')), **chosen}
 
-        time1 = time.time()
-
+    def _arm_selection(self, infc, infname):
+        """What an arm has per selected fibre or spaxel: rows, ids, table entries and LSF; and its wavelengths ('la')."""
         print(f"[ARM {infc}] Starting vectorized processing: {infname}")
 
         # Get configuration
         mode = self._mode
-        skysub = self._skysub
-        sens_corr = self._sens_corr
-        mask_gaps = self._mask_gaps
-        fill_gap = self._fill_gap
-        crr = self._crr
-        tellurics = self._tellurics
-        vacuum = self._vacuum
-        safe_mask_gaps = self._safe_mask_gaps
 
 
         # =========================================================================
@@ -5175,6 +5199,33 @@ class APSOB:
                 print(f"[ARM {infc}] spaxel_weighted_lsf: failed ({e}) -- "
                       f"all spaxels keep the global FWHM/LSF.")
 
+        if arm_ids is not None:     # from here on the spaxels of this arm carry the ids of the first cube
+            rows = [id_infc[int(a)] for a in arm_ids]
+            names = np.asarray(self._aps_ids, np.int64)
+            fwhm_interp_dict = rename_spaxel_curves(fwhm_interp_dict, arm_ids, names)
+            for key in ("APS_ID", "NSPEC"):
+                info_infc[key] = np.array(info_infc[key])
+                info_infc[key][rows] = names
+            id_infc = {int(n): r for n, r in zip(names, rows)}
+
+        return {'la': la, 'info_infc': info_infc, 'id_infc': id_infc, 'fwhm_interp_dict': fwhm_interp_dict}
+
+    def _arm_pixels(self, infc, infname, la):
+        """Flux, inverse variance and masks of ALL fibres or spaxels of an arm file with the wavelengths `la`. Nothing in here
+        depends on which of them are selected."""
+        import time
+
+        time1 = time.time()
+        mode = self._mode
+        skysub = self._skysub
+        sens_corr = self._sens_corr
+        mask_gaps = self._mask_gaps
+        fill_gap = self._fill_gap
+        crr = self._crr
+        tellurics = self._tellurics
+        vacuum = self._vacuum
+        safe_mask_gaps = self._safe_mask_gaps
+
         # Load FITS data
         if mode in ["MOS", "MOSLIFU", "MOSMIFU"]:
             if skysub:
@@ -5188,12 +5239,10 @@ class APSOB:
 
 
         elif mode in ["IFU", "LIFU", "MIFU"]:
-            if skysub:
-                fl = getdata(infname, 1)
-                iv = getdata(infname, 2)
-            else:
-                fl = getdata(infname, 3)
-                iv = getdata(infname, 4)
+            # read at once: the whole cube is used, and page by page (memmap) it comes several times slower from a network disk
+            first = 1 if skysub else 3
+            fl = getdata(infname, first, memmap=False)
+            iv = getdata(infname, first + 1, memmap=False)
             sens = self._load_sensitivity(infname, infc)
 
             cube_header = getheader(infname, 1)
@@ -5484,15 +5533,6 @@ class APSOB:
         time2 = time.time()
         print(f"[ARM {infc}] Completed in {time2-time1:.2f}s ({n_spaxels/(time2-time1):.0f} spaxels/s)")
 
-        if arm_ids is not None:     # from here on the spaxels of this arm carry the ids of the first cube
-            rows = [id_infc[int(a)] for a in arm_ids]
-            names = np.asarray(self._aps_ids, np.int64)
-            fwhm_interp_dict = rename_spaxel_curves(fwhm_interp_dict, arm_ids, names)
-            for key in ("APS_ID", "NSPEC"):
-                info_infc[key] = np.array(info_infc[key])
-                info_infc[key][rows] = names
-            id_infc = {int(n): r for n, r in zip(names, rows)}
-
         return {
             'infc': infc,
             'sky_sample': sky_sample,
@@ -5508,14 +5548,11 @@ class APSOB:
             'extinction_applied': extinction_applied,
             'offset_applied': offset_applied,
             'gap_fill_applied': gap_fill_applied,
-            'info_infc': info_infc,
-            'id_infc': id_infc,
             'n_spaxels': n_spaxels,
             'processing_time': time2 - time1,
             'vacuum': vacuum,
             'tellurics': tellurics,
             'skysub': skysub,
-            'fwhm_interp_dict': fwhm_interp_dict,
             'total_dof': total_dof_this_arm,  # For normalization
             'arms_ratio_applied': self._arms_ratio[infc] if offset_applied else 1.0
         }
@@ -5717,14 +5754,35 @@ class APSOB:
         # do here). Each copy_context() call below still runs on THIS
         # (submitting) thread, before any worker thread starts, so every
         # copy correctly carries this thread's own contextvar bindings.
+        if _SHARED is None or self._mode not in aps_cube_corrections.CUBE_MODES:
+            return self._finish_arms(self._each_arm(self._process_single_arm_vectorized))
+
+        # Many patches of one cube (shared_reads): the pixels of the cube are read and corrected once, with everything that is
+        # summed over the whole cube (the balance of the arms); each patch takes copies of its rows.
+        chosen = self._each_arm(self._arm_selection)
+        whole, factors = shared(self._pixel_key, lambda: (self._finish_arms(self._each_arm(
+            lambda infc, name: self._arm_pixels(infc, name, chosen[infc]['la']))), dict(self._cube_flux_factor)))
+        self._sky_components = None
+        self._cube_flux_factor = dict(factors)
+        arm_results = []
+        for pixels, own in zip(whole, chosen):
+            rows = sorted({own['id_infc'][int(a)] for a in self._aps_ids})
+            own.pop('la')
+            arm_results.append({**pixels, **own, **{k: {r: pixels[k][r].copy() for r in rows} for k in ('fl', 'iv', 'sens')}})
+        return arm_results
+
+    def _each_arm(self, work):
+        """[work(arm number, file)] in the order of the files, the arms side by side"""
         _items = list(enumerate(self._infiles))
         _contexts = [contextvars.copy_context() for _ in _items]
         with ThreadPoolExecutor(max_workers=max(1, len(self._infiles))) as ex:
-            arm_results = list(ex.map(
-                lambda pair: pair[1].run(self._process_single_arm_vectorized, pair[0][0], pair[0][1]),
+            return list(ex.map(
+                lambda pair: pair[1].run(work, pair[0][0], pair[0][1]),
                 zip(_items, _contexts),
             ))
 
+    def _finish_arms(self, arm_results):
+        """The steps after the arms are read, on all of their spectra"""
         # Step 2: Sky residual masking (IVAR valleys)
         if self._skysub and self._skysub_mask_sky_residuals:
             for result in arm_results:

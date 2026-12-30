@@ -49,6 +49,7 @@ from PyAPS.aps_utils import (
     check_and_fix_overlap,
     dust_transmission_curve,
     gen_targlist,
+    shared,
     get_sfd_ebv,
     l1_fileinfo,
     makeR,
@@ -3474,8 +3475,10 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
             .format(len(dtargets.all_target_ids)), comm=comm)
 
         # Read the template data
-        dtemplates = load_dist_templates(dwave, templates=templates,
-            comm=comm, mp_procs=mpprocs,redistribute=redistribute_templates, use_gpu=use_gpu, gpu_mode=gpu)
+        # (the patches of a field have one wavelength grid: their templates are made once, aps_utils.shared_reads)
+        grids = tuple((key, np.asarray(wave).tobytes()) for key, wave in dwave.items())
+        dtemplates = shared(("templates", str(templates), use_gpu, gpu, grids), lambda: load_dist_templates(dwave, templates=templates,
+            comm=comm, mp_procs=mpprocs,redistribute=redistribute_templates, use_gpu=use_gpu, gpu_mode=gpu))
 
         # if gpu mode is set, we generate a copy of dtemplates without any parallel processing.
         # It will be used to generate model spectra and plotting purpose

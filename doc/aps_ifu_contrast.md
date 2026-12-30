@@ -16,6 +16,9 @@ exposures is several times the formal error, because calibration, sky residuals 
 
 1. **Fibres.** All fibres of the array of every single exposure (also those with TARGUSE = S inside the array), at their
    fibre positions, exposures brought to one level (`aps_ifu_expscale`), white light with the weights of the collapse.
+   Cosmic rays are taken out before the sum (`spikes`): channels where a fibre stands far above its continuum and the fibres of
+   the other exposures at the same place see nothing, less than half of what any source in that fibre would give them. An emission
+   line, also of a point source, is seen by them and stays. The cube and the spectra are not changed.
 2. **Light of the slit** (`aps_ifu_slit.py`). Fibres side by side on the slit share two things that are not on the sky. A
    little of the light of a bright fibre falls on its neighbours, and the sky subtraction leaves the same remainder at the
    same slit place in every exposure. Both are measured where fibres of two exposures overlap: these saw the same sky,
@@ -42,7 +45,8 @@ exposures is several times the formal error, because calibration, sky residuals 
    on a slope of the light is taken off with a smooth model of the field.
 5. **Compact sources.** SEP runs on the difference of two smoothings, at four scales (half, one, two and four beams), in
    units of its own noise, without a background and without a kernel. A split is kept only when its dip is significant. A
-   source must stand without any one exposure, and at the two wide scales
+   source must stand without any one exposure, also above a plane through the light round it: on the slope beside a nucleus the
+   slope itself looks like light of a source in every exposure. At the two wide scales it must be
    higher than the deepest dip of the empty sky: residual that is dark somewhere is bright somewhere else.
 6. **Extended light.** Compact sources filled, smoothed over two beams, compared with the level of the dedicated sky
    fibres and its error (of a few bundles, so with the tails of Student's distribution); one region is one object, never
@@ -59,20 +63,29 @@ exposures is several times the formal error, because calibration, sky residuals 
    above 0.95) is a feature all stars share or a step of the calibration and is left out (`follow_continuum`). The zero of
    the line light is the sky bundle with the least of it: a nebula that covers sky fibres does not
    remove itself.
-8. **One list.** Overlapping extended light of the two images is one object. A source in its light is its child (PARENT
-   of the patch map); the object encloses it. A catalogued moving star that is not cut out is never a child.
+8. **One list, one patch for each object.** A galaxy, nebula or shell and everything in it or linked to it is ONE patch; its knots
+   have no patches of their own, and their spaxels are all in it. Overlapping extended light of the two images is one object. Linked by
+   position: a source in the light of the object, or a source of the line image within half a beam of its outline. Linked by its light: a source of
+   the line image in the ellipse round the object or within three beams of it, when the object shows one of its lines
+   within 500 km/s (two lines, or all it has, when the source is also seen in white light). What is linked to a part is linked to the object, so
+   an arm or a filament is followed from knot to knot. A line source and a white one closer than one beam are the same source.
+   Patches of their own keep:
+   - catalogued moving stars;
+   - a source of the line image alone with two lines or more of which the object shows none within 500 km/s: something behind it;
+   - galaxies that share their light (`galaxies_of`): a second peak with at least 0.3 of the height of the nucleus over the sky and 3 times the light at the
+     highest pass between them. In the fields tried the three pairs had 14 to 35 times, the brightest knots 1.9. A pixel goes to the galaxy its steepest way up in light leads to.
+   A source in white light alone, inside the object, cannot be told from a knot without its spectrum: it belongs to the object.
+   `LINE_CHILDREN` in `aps_ifu_prepare.py` (not a setting) gives the knots patches of their own again, with PARENT in the patch map.
    A source that only the line image shows and only one emission line carries is no patch, so no spectrum, class or
    redshift is made of it: it goes to `<head>_seg2d_candidates.fits` (place, size, wavelength, S/N, id of the object it
    lies in, 0 for none; also in the summary file). One line: without it, and what is within 30 channels of it, less than
    2 sigma of the source is left; for a source found in one slice, no other line at the same place. Seen in white light
    as well, or with a second line, it is a patch. `--seg2d_single_line_patches True`: these are patches too.
    The file also gives the lines of the object it lies in round the source (`PARENT_LINES`: wavelength and directions of six that show it).
-   Such a source stays a patch when its wavelength is one of those lines, see below (`--seg2d_own_line_knots False`: never).
-   `--seg2d_line_children False`: no rows for children. No region is smaller than one beam. The row of the patch table is
+   Such a source is part of its object, and no candidate, when its wavelength is one of those lines, see below. No region is smaller than one beam. The row of the patch table is
    the smallest ellipse round the region; the region itself is in the patch map.
 
-Every object gets a source on its nucleus, the place of its highest light, also when no compact source is found there,
-and the class spectrum of the object is taken there, not at the middle of its ellipse.
+The class spectrum of an object is taken on its nucleus, the place of its highest light, not at the middle of its ellipse.
 
 If the line image cannot be made, this is printed, `contrast.lines.error` in `<head>_seg2d_summary.json` says why, and
 the patches of the white light stay. If the whole step fails, the usual ellipses are used, with a warning. A field with
@@ -80,7 +93,7 @@ holes (more than 10 %) and a single exposure keep their own rules (one pass, not
 spaxel is dropped, in every mode. Extended light that peaks at a moving star and leaves nothing two beams wide where no star shines, or at the edge beside a star
 whose wing enters the field, is the halo of that star and no patch (`star_halos` in the summary). `<head>_seg2d_images.fits` holds the two images that were searched.
 
-## A knot on the line of its own galaxy (`seg2d_own_line_knots`, on by default)
+## A knot on the line of its own galaxy
 
 The lines of the object are looked for round the knot, 1.5 to 4 beams from it: outside its light, and where the object
 moves as it does at the knot. The average spectrum of the fibres there, continuum off, must show a line above the level that
@@ -97,6 +110,8 @@ misses some). A knot at a chance wavelength passes in 0.04 to 1 % of the cases (
 wavelengths with sky residuals in 0 to 3.5 %.
 
 ## The redshift of a part (`aps_ifu_parentz.py`)
+
+Only used when parts have patches of their own (`LINE_CHILDREN`), and for a source of seg3d inside an object.
 
 A part of a galaxy is faint, and the best of the many redshifts tried can be a chance fit. After the classification the fit at
 the redshift of the parent (within 1000 km/s) is compared with the best one. It is taken when the best is not better by

@@ -66,9 +66,7 @@ Values: LIFU / mIFU. All are in the settings files of the modes (except `seg2d` 
 | `seg2d_extract` | `True` | `False` | `False`: the whole bundle is one patch |
 | `seg2d_exclude_ctarg` | `True` | `False` | leave the whole-field target out when sources are found |
 | `seg2d_star_mask` | `True` | `False` | mask moving Gaia stars before the detection and leave them out of the spectra of the object they lie on ([aps_ifu_gaia.md](aps_ifu_gaia.md)) |
-| `seg2d_line_children` | `True` | `True` | knots inside an object are patches of their own |
 | `seg2d_single_line_patches` | `False` | `False` | `True`: a source seen in one emission line only is a patch. `False`: it is listed in `<head>_seg2d_candidates.fits` |
-| `seg2d_own_line_knots` | `True` | `True` | such a source is a patch all the same when its line is one of its own galaxy ([aps_ifu_contrast.md](aps_ifu_contrast.md)) |
 | `seg3d` | `True` | `False` | look for sources with two or more emission lines on the sky that no patch covers, and add them as patches ([aps_ifu_seg3d_residual.md](aps_ifu_seg3d_residual.md)). LIFU with full dithering; skipped otherwise |
 | `seg2d_search_gaia`, `seg2d_mask_stars` | `False` | `False` | the simple Gaia match of version 2.0; not used when `seg2d_star_mask` is on |
 | `seg2d_ext_thresh`, `seg2d_minarea`, `seg2d_deblend_nthresh`, `seg2d_radii_factor` | `None`, `None`, `4`, `8.0` | same | the SEP pass with ellipses, used for fields with missing dither steps ([aps_ifu_prepare.md](aps_ifu_prepare.md)) |
@@ -80,7 +78,8 @@ Values: LIFU / mIFU. All are in the settings files of the modes (except `seg2d` 
 | `pca_grids_FR`, `regrid_FR` | see file | see file | FERRE with PCA grids, and spectra on the pixels of the grid ([aps_ferre.md](aps_ferre.md), 4.4 and 4.5); MOS and IFU |
 
 `aon_threshold` (4.0) is in the emission line list, `configs/ExGal_configs/ppxf-emission-lines.yaml`, used by all modes: the amplitude/noise from which an emission line
-is subtracted before the line strengths are measured ([aps_ifu_ExGal.md](aps_ifu_ExGal.md)).
+is subtracted before the line strengths are measured. If H-beta reaches it, the other fitted Balmer lines of that spectrum are subtracted too
+([aps_ifu_ExGal.md](aps_ifu_ExGal.md)).
 
 To go back to one SEP pass with ellipses for a survey, set `seg2d_white_src: "weave"`, `seg2d_star_mask: "False"` and `seg3d: "False"` in its settings file.
 
