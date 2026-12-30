@@ -4,6 +4,15 @@ All notable changes to PyAPS are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR`, patch releases as `MAJOR.MINOR.PATCH`).
 
+## Unreleased (rr step 1)
+- Redrock: options rr_swap_rule (off/flag/keep) and rr_gap_cut; mark is ZWARN bits 2 and 27 (`choose` sets bit 28); rr_arm_balance (default on); rr_class_hint and rr_astrom_hint (off/warn/choose); DELTACHI2 recomputed after a swap. Off by default.
+- Redrock: `rr_astrom_hint` never acted: it looked for the files without their folder. Fixed.
+- Redrock: `rr_solver tied` (shared template coefficients plus level terms per arm and CCD), `rr_sky_var` (variance and shapes of the sky residuals from the sky fibres, MOS), `rr_swap_rule none`, `rr_conflict_cut`, and `rr_profile measured`, which sets them per observing mode. All off by default.
+- Redrock: `rr_dust star|all`: Galactic dust in the templates (stars by a fitted part of the SFD column, galaxies and QSOs by all of it). Without it the tied solver took reddened stars for QSOs at high redshift. Part of `rr_profile measured`.
+- Redrock: `rr_range_prior`: classes compared by chi2 + 2 ln(redshift range searched), so that a faint star does not lose to the many more trials of the other classes. Part of `rr_profile measured`.
+- Redrock: header keys that say how a product was made (`RRPROF`, `RRSOLVER`, ...); the options of one call no longer act on later calls; the tied solver also runs for one arm; the CCD step is never put on a telluric band; fallback conflicts are marked whatever the chi2 gap; `rr_swap_rule none` keeps bit 20.
+- `rr_profile` reaches the IFU preparation and SQUEzE steps, and is an optional key of the script parameters file.
+
 ## Unreleased
 
 ### Security (lock file: certifi 2026.11.20, pillow 13.0.0, 2026-12-29)
