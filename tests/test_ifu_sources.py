@@ -473,3 +473,50 @@ def test_the_slices_go_through_the_filter_in_tiles_as_they_do_at_once():
     assert np.allclose(tiles @ values, matrix @ values, atol=2e-5)
     assert np.allclose(tiles.squared() @ values ** 2, matrix ** 2 @ values ** 2, atol=2e-6)
     assert sum(part.size for _r, _n, part in tiles.blocks) < 0.8 * matrix.size
+
+
+def spot(x, y, r=4, **more):
+    yy, xx = np.indices(SHAPE)
+    return dict(dict(x=x, y=y, sn=8.0, scale=0, mask=np.hypot(xx - x, yy - y) < r), **more)
+
+
+def test_two_pieces_of_a_knot_closer_than_the_beam_are_one_source_and_a_star_keeps_its_place():
+    F = field()
+    assert len(src.assemble(F, ([spot(40, 50, 2)], []), ([spot(44, 50, 2)], []))) == 1
+    assert len(src.assemble(F, ([spot(40, 50, 2)], []), ([spot(47, 50, 2)], []))) == 2
+    assert len(src.assemble(F, ([spot(40, 50, 2, catalogued=True)], []), ([spot(44, 50, 2)], []))) == 2
+
+
+def test_a_cosmic_ray_is_taken_out_of_the_white_light_and_emission_lines_stay():
+    """the hit has the height that doubled the white light of a fibre; the lines are of a knot that sits anywhere among the fibres"""
+    F = field(seed=4)
+    rng, channel = np.random.default_rng(1), np.arange(3000)
+    flux = rng.standard_normal((len(F.x), 3000)).astype("f4") + 1.0
+    good = np.ones(flux.shape, bool)
+    lines = np.sum([np.exp(-0.5 * ((channel - c) / s) ** 2) for c, s in ((700, 1.0), (1500, 2.5))], 0)
+    for x, y in rng.uniform(15, 85, (12, 2)):
+        flux += (star(F, x, y, 3000.0)[:, None] * lines).astype("f4")
+    assert not src.spikes(F, flux, good).any()
+    hit = int(np.argmin(np.hypot(F.x - 50, F.y - 50)))
+    flux[hit, 2200:2203] += [300.0, 1500.0, 200.0]
+    flux[hit, 1500] += 60000.0                          # on the line of a knot as well
+    found = src.spikes(F, flux, good)
+    assert found[hit, 2200:2203].all() and found.sum() <= 12 and set(np.flatnonzero(found.any(1))) == {hit}
+    F.use[(F.e != F.e[hit]) & (np.hypot(F.x - F.x[hit], F.y - F.y[hit]) < 6)] = False
+    assert not src.spikes(F, flux, good).any()          # no other exposure looked there: not known
+
+
+def test_the_slope_beside_a_nucleus_does_not_hold_up_a_source_of_one_exposure():
+    F = field(seed=2)
+    def nucleus(x, y):
+        return 3000.0 * np.exp(-np.hypot(x - 50, y - 50) / 9.0)
+    F.v = F.v + nucleus(F.x, F.y)
+    fibre = int(np.argmin(np.abs(np.hypot(F.x - 50, F.y - 50) - 12) + 100 * (F.e != 1)))
+    F.v[fibre] += 400.0
+    x, y = int(round(F.x[fibre])), int(round(F.y[fibre]))
+    sigma, profile, tree = np.full(len(F.v), 10.0), src.point_source(F), src.cKDTree(np.column_stack([F.x, F.y]))
+    light = src.light_maps(F)[0]
+    assert src.lowest_snr(F, F.v - light, sigma, x, y, profile, tree) > src.LEVEL
+    assert src.lowest_snr(F, F.v - src.light_round(F, x, y, tree, light), sigma, x, y, profile, tree) < src.LEVEL
+    F.v = F.v + star(F, x, y, 400.0)                    # a source is there in every exposure
+    assert src.lowest_snr(F, F.v - src.light_round(F, x, y, tree, light), sigma, x, y, profile, tree) > src.LEVEL

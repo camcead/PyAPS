@@ -43,6 +43,7 @@ SIGMA = 2.3548          # FWHM / sigma of a Gaussian
 SLIT_NEAR = 20          # slit places: fibres further apart than this do not share a slit residual
 SLIT_WINDOW = 8         # half width of the window along the slit
 PIXSTACK, SUBOBJECTS = 3000000, 8192
+SPIKE, SPIKE_TOP = 5.0, 30.0    # sigma: a channel of a cosmic ray, and what its highest one has at least
 
 
 class Field:
@@ -121,11 +122,16 @@ def load_field(infiles, holes=(), spectra=True, **apsob_flags):
     sky = {name: np.concatenate([top[0][e][k][dark[e][0]] for e in range(len(dark))])
            for name, k in (("x", "x"), ("y", "y"), ("fid", "place"))}
     sky["e"] = np.concatenate([np.full(k.shape[1], e) for e, k in enumerate(dark)])
+    F.use = np.ones(len(F.x), bool)
     total = share = sky_total = sky_share = 0.0
+    F.spikes = 0
     for a, (wave, parts, weight) in enumerate(per_arm):
         flux, good, sky_flux, sky_good = (
             np.concatenate([parts[e][k][rows[e][a]] for e in range(len(rows))])
             for k, rows in (("flux", keep), ("good", keep), ("flux", dark), ("good", dark)))
+        struck = spikes(F, flux, good)
+        F.spikes += int(ndimage.label(struck, np.array([[0, 0, 0], [1, 1, 1], [0, 0, 0]]))[1])
+        flux, good = np.where(struck, 0, flux), good & ~struck
         total, share = total + flux @ weight, share + good @ weight
         sky_total, sky_share = sky_total + sky_flux @ weight, sky_share + sky_good @ weight
         if spectra:
@@ -153,6 +159,50 @@ def to_light_frame(F):
     for name, at in (("x", columns), ("y", lines)):
         middle = np.asarray(W.T @ at.ravel()).ravel() / np.maximum(total, 1e-9)
         setattr(F, name, getattr(F, name) + float(np.median((middle - getattr(F, name))[whole])))
+
+
+def overlaps(F):
+    """sparse matrix: share of the area that two good fibres of different exposures have in common"""
+    places = np.column_stack([F.x, F.y])
+    reach = F.diameter / F.pixscale
+    pairs = cKDTree(places).query_pairs(reach * 0.999, output_type="ndarray")
+    i, j = np.r_[pairs[:, 0], pairs[:, 1]], np.r_[pairs[:, 1], pairs[:, 0]]
+    keep = (F.e[i] != F.e[j]) & F.use[i] & F.use[j]
+    i, j = i[keep], j[keep]
+    d = np.hypot(*(places[i] - places[j]).T) / reach
+    return sparse.csr_matrix(((np.arccos(d) - d * np.sqrt(1 - d * d)) * 2 / np.pi, (i, j)), shape=(len(places),) * 2)
+
+
+def spikes(F, flux, good):
+    """channels (fibre x channel) that hold a cosmic ray: light far above the continuum of a fibre of which the fibres of the OTHER
+    exposures at the same place see nothing. A source on the sky, also one that shines in a single emission line, gives them light wherever in
+    the fibre it sits (`point_source`): only when half of the least they can get is missing by SPIKE sigma, the channels go. What is
+    too faint for this test is too faint to matter in the sum over the channels"""
+    A, out, block = overlaps(F), np.zeros(flux.shape, bool), 50
+    n = flux.shape[1] // block * block
+    level = np.median(np.where(good, flux, 0)[:, :n].reshape(len(flux), -1, block), 2)
+    rest = np.where(good, flux - level[:, np.minimum(np.arange(flux.shape[1]) // block, level.shape[1] - 1)], 0)
+    noise = np.maximum(1.4826 * np.median(np.abs(rest), 1), 1e-30)[:, None]
+    noise = noise * np.maximum(1.4826 * np.median(np.abs(rest / noise)[F.use], 0), 1.0)         # a sky line is a noisy channel
+    top = rest > SPIKE_TOP * noise
+    profile, radius = point_source(F), 0.5 * F.diameter / F.pixscale
+    ring = np.exp(1j * np.arange(8) * np.pi / 4)
+    places = np.r_[0, 0.45 * radius * ring, 0.9 * radius * ring]        # in the fibre
+    for i in np.flatnonzero(top.any(1) & F.use):
+        others = A.indices[A.indptr[i]:A.indptr[i + 1]]
+        if not len(others):
+            continue                                # nothing looked there: not known
+        x, y = F.x[i] + places.real, F.y[i] + places.imag
+        share = fibre_response(F, profile, F.x[others][:, None] - x, F.y[others][:, None] - y).max(0)
+        share = 0.5 * float((share / fibre_response(F, profile, -places.real, -places.imag)).min())
+        run = ndimage.label(rest[i] > SPIKE * noise[i])[0]
+        for k in np.unique(run[top[i]]):
+            c = np.flatnonzero(run == k)
+            peak = c[np.argmax(rest[i, c])]
+            near = slice(max(peak - 2, 0), peak + 3)
+            if (rest[others, near] + SPIKE * noise[others, near]).max() < share * rest[i, peak]:
+                out[i, max(c[0] - 1, 0):c[-1] + 2] = True
+    return out & good
 
 
 def fill_stars(F, holes):
@@ -220,15 +270,7 @@ def contrast(k, s, ok):
 def other_exposures(F, v):
     """each fibre minus the overlap-weighted mean of the fibres of the other exposures, divided by
     sqrt(1 + sum of the squared weights); NaN where no other exposure looked. The weights stay in F.A"""
-    places = np.column_stack([F.x, F.y])
-    reach = F.diameter / F.pixscale
-    pairs = cKDTree(places).query_pairs(reach * 0.999, output_type="ndarray")
-    i, j = np.r_[pairs[:, 0], pairs[:, 1]], np.r_[pairs[:, 1], pairs[:, 0]]
-    keep = (F.e[i] != F.e[j]) & F.use[i] & F.use[j]
-    i, j = i[keep], j[keep]
-    d = np.hypot(*(places[i] - places[j]).T) / reach
-    overlap = (np.arccos(d) - d * np.sqrt(1 - d * d)) * 2 / np.pi
-    A = sparse.csr_matrix((overlap, (i, j)), shape=(len(places),) * 2)
+    A = overlaps(F)
     total = np.asarray(A.sum(1)).ravel()
     A = sparse.diags(1 / np.where(total > 0, total, 1)) @ A
     F.A = A.tocsr()
@@ -514,6 +556,22 @@ def lowest_snr(F, r, sigma, x, y, profile, tree, fibres=False):
     return low
 
 
+def light_round(F, x, y, tree, light):
+    """per fibre the light round a place: a plane through the fibres between three quarters of a beam and two beams from it, those
+    that stand out cut. The median within two beams (`light`) is too low on the slope beside a nucleus: the slope itself then looks like
+    a source in every exposure. It is what is used where the fibres do not go all the way round"""
+    near = np.array([i for i in tree.query_ball_point([x, y], 2 * F.fwhm) if F.use[i]], int)
+    dx, dy = F.x - x, F.y - y
+    ring = near[np.hypot(dx[near], dy[near]) > 0.75 * F.fwhm]
+    for _ in range(3):
+        if len(np.unique(np.floor(np.arctan2(dy[ring], dx[ring]) / (np.pi / 3)))) < 6:
+            return light
+        plane = np.linalg.lstsq(np.column_stack([np.ones(len(ring)), dx[ring], dy[ring]]), F.v[ring], rcond=None)[0]
+        left = F.v[ring] - plane @ [np.ones(len(ring)), dx[ring], dy[ring]]
+        ring = ring[np.abs(left - np.median(left)) <= 3 * max(mad(left), 1e-30)]
+    return plane[0] + plane[1] * dx + plane[2] * dy
+
+
 # ---------------------------------------------------------------- the two passes
 def hot(noise, image, info=None, floor=(0.0,) * NSCALE):
     """compact sources of all scales: list of dict(x, y, sn, scale, mask); `floor`: least height per scale"""
@@ -526,7 +584,7 @@ def hot(noise, image, info=None, floor=(0.0,) * NSCALE):
         F.ripple = sampling_ripple(F, noise.c)
     fibre_pixels = int(round(np.pi * (0.5 * F.diameter / F.pixscale) ** 2))
     profile, tree = point_source(F), cKDTree(np.column_stack([F.x, F.y]))
-    above = F.v - light_maps(F)[0]
+    light = light_maps(F)[0]
     exposures = np.unique(F.e)
     several = len(exposures) > 1
     lines, columns = np.indices(ok.shape)
@@ -570,7 +628,8 @@ def hot(noise, image, info=None, floor=(0.0,) * NSCALE):
             mask = seg == label
             close = mask & (np.hypot(columns - x, lines - y) <= F.fwhm)
             y, x = (int(q) for q in np.unravel_index(np.argmax(np.where(close, R * sigma, -np.inf)), R.shape))
-            if several and not (lowest_snr(F, above, noise.sigma, x, y, profile, tree) if k < 2
+            if several and not (min(lowest_snr(F, F.v - level, noise.sigma, x, y, profile, tree)
+                                    for level in (light, light_round(F, x, y, tree, light))) if k < 2
                                 else min(r[y, x] for r in without)) > LEVEL:
                 info["one_exposure"] += 1   # a cosmic ray, a satellite, a bad fibre
                 continue
@@ -779,7 +838,7 @@ def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=
     """One list of dict(x, y, sn, mask, kind 'host' or 'source', light 'white', 'line' or 'both', parent (index or -1)).
 
     What overlaps of the extended light of the two images is one object. A line source and a white one are the same
-    when each region holds the peak of the other or they peak within half a beam. A source whose peak, or most of
+    when each region holds the peak of the other or they peak within a beam (half a beam from a catalogued star). A source whose peak, or most of
     whose region, lies in extended light belongs to it, and its region is part of that object. Every object seen in white
     light has a source at its centre (`nucleus`). Position decides, never a redshift; only a catalogued moving
     star of `stars` [(x, y)] belongs to nothing. `candidates`: a list that takes what only the line image shows and only
@@ -802,7 +861,7 @@ def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=
     for q in line_hot:
         def distance(p, q=q):
             return np.hypot(p["x"] - q["x"], p["y"] - q["y"])
-        same = [p for p in sources if p["light"] != "line" and (distance(p) <= F.fwhm / 2 or (
+        same = [p for p in sources if p["light"] != "line" and (distance(p) <= F.fwhm / (2 if p.get("catalogued") else 1) or (
             p["mask"][q["y"], q["x"]] and q["mask"][p["y"], p["x"]]))]
         if same:
             p = min(same, key=distance)

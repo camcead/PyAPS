@@ -65,6 +65,15 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - The products do not change: images, pixels of the patches, classes and redshifts are identical bit by bit, ellipses to 1e-13. No new setting. The CPUs and the memory of the
   Slurm request are the same, and the time limit stays 6 h. Tests: `tests/test_ifu_prepare_speed.py`.
 
+### Fixed (IFU: a cosmic ray was a patch, 2026-12-30)
+
+- White light is summed from single exposures, and a cosmic ray of one channel could double the light of a fibre. Such channels are left out of the sum and of the line search
+  when the fibres of the other exposures at the same place see nothing. Emission lines stay: they are on the sky in every exposure.
+- The test that a source stands without any one exposure was passed on the slope beside a bright nucleus by the slope itself. It is now also made above a plane
+  through the light round the source.
+- A line source and a white one closer than one beam are one source (before: half a beam). Six fields compared: the false patch beside a nucleus
+  is gone. The noise is measured without the hits, so sources near the threshold change too: 3 with S/N below 7 go and 7 come.
+
 ### Fixed (line strengths and excluded spaxels, 2026-12-30)
 
 - **Lines that are not detected are no longer subtracted before the line strengths (IFU and MOS).** `FLUX_CLEAN_EMI`, the spectrum of the line-strength step, was the

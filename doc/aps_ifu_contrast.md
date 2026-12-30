@@ -16,6 +16,9 @@ exposures is several times the formal error, because calibration, sky residuals 
 
 1. **Fibres.** All fibres of the array of every single exposure (also those with TARGUSE = S inside the array), at their
    fibre positions, exposures brought to one level (`aps_ifu_expscale`), white light with the weights of the collapse.
+   Cosmic rays are taken out before the sum (`spikes`): channels where a fibre stands far above its continuum and the fibres of
+   the other exposures at the same place see nothing, less than half of what any source in that fibre would give them. An emission
+   line, also of a point source, is seen by them and stays. The cube and the spectra are not changed.
 2. **Light of the slit** (`aps_ifu_slit.py`). Fibres side by side on the slit share two things that are not on the sky. A
    little of the light of a bright fibre falls on its neighbours, and the sky subtraction leaves the same remainder at the
    same slit place in every exposure. Both are measured where fibres of two exposures overlap: these saw the same sky,
@@ -42,7 +45,8 @@ exposures is several times the formal error, because calibration, sky residuals 
    on a slope of the light is taken off with a smooth model of the field.
 5. **Compact sources.** SEP runs on the difference of two smoothings, at four scales (half, one, two and four beams), in
    units of its own noise, without a background and without a kernel. A split is kept only when its dip is significant. A
-   source must stand without any one exposure, and at the two wide scales
+   source must stand without any one exposure, also above a plane through the light round it: on the slope beside a nucleus the
+   slope itself looks like light of a source in every exposure. At the two wide scales it must be
    higher than the deepest dip of the empty sky: residual that is dark somewhere is bright somewhere else.
 6. **Extended light.** Compact sources filled, smoothed over two beams, compared with the level of the dedicated sky
    fibres and its error (of a few bundles, so with the tails of Student's distribution); one region is one object, never
@@ -59,7 +63,7 @@ exposures is several times the formal error, because calibration, sky residuals 
    above 0.95) is a feature all stars share or a step of the calibration and is left out (`follow_continuum`). The zero of
    the line light is the sky bundle with the least of it: a nebula that covers sky fibres does not
    remove itself.
-8. **One list.** Overlapping extended light of the two images is one object. A source in its light is its child (PARENT
+8. **One list.** Overlapping extended light of the two images is one object. A line source and a white one closer than one beam are the same source. A source in its light is its child (PARENT
    of the patch map); the object encloses it. A catalogued moving star that is not cut out is never a child.
    A source that only the line image shows and only one emission line carries is no patch, so no spectrum, class or
    redshift is made of it: it goes to `<head>_seg2d_candidates.fits` (place, size, wavelength, S/N, id of the object it
