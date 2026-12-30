@@ -743,7 +743,7 @@ def take_off_stars(F, stars):
         return None, F
     law = noise_law(F, other_exposures(F, F.v), *light_maps(F)[::2])
     fit = aps_ifu_starfit.Stars(F, stars, np.full(len(F.v), law[0]), aps_ifu_starfit.smooth_level(F, 4 * F.fwhm))
-    return fit, F.copy(v=F.v - fit.model, extra=fit.miss * fit.model, ripple=None)
+    return fit, F.copy(v=F.v - fit.model, extra=fit.doubt, ripple=None)
 
 
 def star_sources(F, fit, noise, limit, others):
@@ -763,7 +763,7 @@ def star_sources(F, fit, noise, limit, others):
         x, y = int(round(fit.x[k])), int(round(fit.y[k]))
         if not (0 <= y < ok.shape[0] and 0 <= x < ok.shape[1]):
             continue
-        mask = ok & (image > LEVEL * error) & (image >= rest) & (image >= brightest) & ~taken
+        mask = ok & (image > LEVEL * error) & ((image >= rest) | (not fit.free[k])) & (image >= brightest) & ~taken
         label = ndimage.label(mask)[0]
         own = np.unique(label[max(y - 1, 0):y + 2, max(x - 1, 0):x + 2])
         mask = np.isin(label, own[own > 0])
@@ -979,7 +979,7 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
                 star_halos=len(halos), sky=list(zero),
                 star_fit=None if fit is None else dict(
                     n=int((fit.height > 0).sum()), width=[round(w, 2) for w in fit.width.values()], slope=fit.slope,
-                    miss=round(fit.miss, 3)),
+                    miss=round(fit.miss, 3), left=int((~fit.free).sum())),
                 noise=[float(v) for v in white_info["noise"].law], n_whole=sum(q["kind"] == "host" for q in found),
                 n_sources=n, n_children=sum(q["parent"] >= 0 for q in found),
                 slit_pattern=[int((pattern != 0).sum()), float(np.max(np.abs(pattern)))], lines=lines,

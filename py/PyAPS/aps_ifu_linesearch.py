@@ -24,6 +24,7 @@ CHECK_MIN = 5.0             # sigma: peaks tested without each exposure and fibr
 BRIGHT = 10.0               # sigma per channel: a continuum whose own structure (bands, lines) rules, not the noise
 SLIDE_ANGSTROM = 65.0       # more than a line is wide; no two strong lines are this, twice or four times this apart
 NOISE_PEAKS = 1000          # highest peaks of a noise search that are tested: the tail is fitted to 200
+NEAR, FAR = 1.5, 4.0        # beams: round a knot, outside its own light, where the object moves as it does at the knot
 SHARED = 3                  # places that shine at one wavelength: a line of the field, not a chance
 
 
@@ -194,6 +195,7 @@ def search(F, nnull=2):
         _w, dark, dark_good = F.sky_arms[arm] if len(F.sky_arms) > arm else (None, np.zeros((0, len(wave))), None)
         if len(dark) >= 20:
             dark = np.where(dark_good, dark - continuum(np.where(dark_good, dark, 0), dark_good, step)[0], 0)
+        arms[-1]["dark"] = dark
         for width in WIDTHS:
             stride = max(width // 3, 1)
             ch = np.arange(stride // 2, len(wave), stride)
@@ -468,35 +470,60 @@ def line_zero(F, info):
 
 
 def object_lines(F, info, mask, x, y):
-    """the lines an object shows without the source at (x, y): list of dict(arm, low, high: channels; wave, n, sn).
+    """The lines that an object shows round the place (x, y) but not at it: list of dict(arm, low, high: channels at half
+    of the peak; wave, sn, n: directions of six that show it).
 
-    From the peaks of the search inside `mask`, two beams or more from that source and from each other, not on a sky line:
-    each has passed without any one exposure and any one fibre. Peaks at neighbouring wavelengths are one line, whose
-    range is that of its peaks and the width of the filter that fitted each: the instrument profile and the motions in
-    the object, as measured. `n`: the places it is seen at."""
-    lines = []
-    seen = [p for p in info.get("peaks", ()) if not p["sky"] and np.hypot(p["x"] - x, p["y"] - y) >= 2 * F.fwhm
-            and mask[int(round(p["y"])), int(round(p["x"]))]]
-    for p in sorted(seen, key=lambda p: (p["arm"], p["channel"])):
-        half = max(int(round(1.5 * p["width"] / src.SIGMA)), 1)
-        low, high = p["channel"] - half, p["channel"] + half
-        if lines and lines[-1]["arm"] == p["arm"] and low <= lines[-1]["high"] + 1:
-            lines[-1]["high"] = max(lines[-1]["high"], high)
-            lines[-1]["peaks"].append(p)
-        else:
-            lines.append(dict(arm=p["arm"], low=low, high=high, peaks=[p]))
-    for line in lines:
-        best = max(line["peaks"], key=lambda p: p["sn"])
-        apart = []
-        for p in sorted(line.pop("peaks"), key=lambda p: -p["sn"]):
-            if all(np.hypot(p["x"] - o["x"], p["y"] - o["y"]) >= 2 * F.fwhm for o in apart):
-                apart.append(p)
-        line.update(n=len(apart), sn=float(best["sn"]), wave=round(float(F.arms[best["arm"]][0][best["channel"]]), 1))
+    The spectra of the fibres of `mask` from NEAR to FAR beams from the place, continuum off, are averaged, and what the
+    dedicated sky fibres show on average is taken off. A line stands above the channels beside it (LINE_APART on both
+    sides), by more than chance passes FALSE times in the whole spectrum, in every exposure, and in each direction
+    counted by LEVEL. The error of a channel: the scatter of the fibres, that of the sky bundles, which sit at different
+    places of the slit (what a sky line leaves), and the structure of the average spectrum round it (what stars leave).
+    Near the place the motion of the object is that of the place, so the range is the instrument profile and the motion
+    there, as measured."""
+    away = np.hypot(F.x - x, F.y - y)
+    inside = mask[np.clip(np.round(F.y).astype(int), 0, mask.shape[0] - 1),
+                  np.clip(np.round(F.x).astype(int), 0, mask.shape[1] - 1)]
+    ring = np.flatnonzero(F.use & ~F.star & inside & (away >= NEAR * F.fwhm) & (away <= FAR * F.fwhm))
+    if len(ring) < 4 * SHARED:
+        return []
+    exposure, sector = F.e[ring], np.floor(np.arctan2(F.y[ring] - y, F.x[ring] - x) / (np.pi / 3)).astype(int) % 6
+    s, lines, side = WIDTHS[0] / src.SIGMA, [], (2 * LINE_APART + 1)
+    limit = norm.isf(FALSE * WIDTHS[0] / max(sum(int(q["live"].sum()) for q in info.get("arms", ())), 1))
+
+    def narrow(spectrum):
+        return spectrum - ndimage.median_filter(spectrum, side, mode="nearest")
+    for a, arm in enumerate(info.get("arms", ())):
+        rest = ndimage.gaussian_filter1d(arm["rest"][ring], s, axis=1)
+        dark, sky_error = 0.0, 0.0
+        if arm.get("dark") is not None and len(arm["dark"]) >= 20:
+            sky, bundle = ndimage.gaussian_filter1d(arm["dark"], s, axis=1), src.sky_bundles(F)
+            sky = np.array([narrow(np.median(sky[bundle == b], 0)) for b in np.unique(bundle)])
+            dark, sky_error = np.median(sky, 0), 1.4826 * np.median(np.abs(sky - np.median(sky, 0)), 0)
+        level = np.where(arm["live"], narrow(rest.mean(0)) - dark, 0)
+        structure = 1.4826 * ndimage.median_filter(np.abs(level), 2 * side + 1, mode="nearest")
+        error = np.sqrt(rest.var(0) / len(ring) + sky_error ** 2 + structure ** 2)
+        z = level / np.where(error > 0, error, np.inf)
+        for c in np.flatnonzero((z > limit) & (level >= ndimage.maximum_filter1d(level, 2 * WIDTHS[0] + 1))):
+            low, high = c, c
+            while low > 0 and level[low - 1] > 0.5 * level[c]:
+                low -= 1
+            while high < len(level) - 1 and level[high + 1] > 0.5 * level[c]:
+                high += 1
+            window = slice(low, high + 1)
+            beside = np.r_[max(low - LINE_APART, 0):low, high + 1:min(high + 1 + LINE_APART, len(level))]
+            each = arm["rest"][ring][:, window].mean(1) - np.median(arm["rest"][ring][:, beside], 1)
+            each = each - np.mean(dark[window] if np.ndim(dark) else 0.0)
+
+            def stands(rows):
+                return rows.sum() > 2 and each[rows].mean() > src.LEVEL * each[rows].std() / np.sqrt(rows.sum())
+            if all(stands(exposure == e) for e in np.unique(F.e)):
+                lines.append(dict(arm=a, low=int(low), high=int(high), sn=float(z[c]), n=int(sum(
+                    stands(sector == k) for k in range(6))), wave=round(float(arm["wave"][c]), 1)))
     return lines
 
 
 def on_own_line(lines, arm, channel):
-    """the line of `lines` (object_lines) seen at SHARED places or more whose range holds this channel, else None"""
+    """the line of `lines` (object_lines) seen in SHARED directions or more whose range holds this channel, else None"""
     return next((l for l in lines if l["n"] >= SHARED and l["arm"] == arm and l["low"] <= channel <= l["high"]), None)
 
 

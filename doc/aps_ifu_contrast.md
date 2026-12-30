@@ -47,7 +47,7 @@ exposures is several times the formal error, because calibration, sky residuals 
    lies in, 0 for none; also in the summary file). One line: without it, and what is within 30 channels of it, less than
    2 sigma of the source is left; for a source found in one slice, no other line at the same place. Seen in white light
    as well, or with a second line, it is a patch. `--seg2d_single_line_patches True`: these are patches too.
-   The file also gives the lines of the object it lies in (`PARENT_LINES`: wavelength and number of other places).
+   The file also gives the lines of the object it lies in round the source (`PARENT_LINES`: wavelength and directions of six that show it).
    `--seg2d_own_line_knots True`: such a source stays a patch when its wavelength is one of those lines, see below.
    `--seg2d_line_children False`: no rows for children. No region is smaller than one beam. The row of the patch table is
    the smallest ellipse round the region; the region itself is in the patch map.
@@ -63,10 +63,13 @@ wing enters the field, is the halo of that star and no patch (`star_halos` in th
 
 ## A knot on the line of its own galaxy (`seg2d_own_line_knots`, off by default)
 
-A line of an object is a wavelength at which at least three other places of it, each two beams or more from the knot and
-from each other, show a peak that passed the line search by itself. Peaks where sky lines leave residuals do not count.
-The window is the range of wavelengths at which those places show the line, widened by half the width of a line on each side:
-measured in the field, no chosen velocity and no redshift. Only for a knot inside the object.
+The lines of the object are looked for round the knot, 1.5 to 4 beams from it: outside its light, and where the object
+moves as it does at the knot. The average spectrum of the fibres there, continuum off, must show a line above the level that
+chance passes 0.05 times in the whole spectrum, above the channels beside it, in every exposure and in at least three of
+six directions. Its error holds the scatter of the fibres, that of the dedicated sky bundles (they sit at different places of
+the slit, so this is what a sky line leaves) and the structure of the average spectrum round it (what the stars leave).
+The wavelength of the knot must lie within the width of that line at half of its peak: the
+instrument profile and the motions there, as measured. No redshift, no line list, no chosen velocity.
 
 ## The numbers
 

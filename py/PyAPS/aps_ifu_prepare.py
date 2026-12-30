@@ -2912,7 +2912,8 @@ def ifu_worker_prepare(
         print("WARNING: sky quality check not run: %s: %s" % (type(err).__name__, err))
     # An observation whose two pairs of fibre position columns differ is reported (header cards, as the flag above).
     try:
-        aps_ifu_positions.report(infiles, outpath, headname)
+        if aps_ifu_positions.follows_cube() or seg2d_region not in ("ellipse", None):   # else the products are as before
+            aps_ifu_positions.report(infiles, outpath, headname)
     except Exception as err:
         print("WARNING: fibre position columns not compared: %s: %s" % (type(err).__name__, err))
 

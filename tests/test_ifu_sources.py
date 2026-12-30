@@ -267,13 +267,13 @@ def test_a_galaxy_always_has_a_patch_on_its_nucleus_and_its_spectrum_is_taken_th
 
 
 def real_star(F, x, y, height, slope=2.5):
-    """a star with wings: Moffat of slope 2.5, its width different in each exposure"""
+    """a star with wings: Moffat of slope 2.5, of a different width in each exposure"""
     from PyAPS import aps_ifu_starfit
     r, out = np.hypot(F.x - x, F.y - y) * PIX, np.zeros(len(F.x))
-    for e, width in enumerate((0.8, 1.1, 1.4)):
-        table = aps_ifu_starfit.profile(width, slope, DIAMETER)
-        out[F.e == e] = aps_ifu_starfit.at(table, r[F.e == e]) / table[0]
-    return height * out
+    tables = [aps_ifu_starfit.profile(width, slope, DIAMETER) for width in (0.8, 1.1, 1.4)]
+    for e, table in enumerate(tables):                      # the same light in every exposure
+        out[F.e == e] = aps_ifu_starfit.at(table, r[F.e == e])
+    return height * out / np.mean([table[0] for table in tables])
 
 
 def test_a_bright_star_is_one_patch_that_grows_with_it_without_rings_or_a_halo_object(monkeypatch):
@@ -283,7 +283,8 @@ def test_a_bright_star_is_one_patch_that_grows_with_it_without_rings_or_a_halo_o
         F = field(seed=11)
         F.v = F.v + real_star(F, 40.0, 55.0, height)
         _objects, _segmap, areas, info = segment(monkeypatch, F, stars=[(40.3, 54.8)])
-        assert info["n_whole"] == 0 and len(areas) <= 1 + (height > 1000)       # no ring, no halo
+        others = [p for p in info["patches"] if not p["star"]]      # no ring, no halo; one chance peak of the noise at most
+        assert info["n_whole"] == 0 and len(others) <= 1 and all(p["sn"] < 5 for p in others)
         assert info["patches"][0]["star"] and areas[0]["region"][55, 40]
         sizes.append(int(areas[0]["region"].sum()))
     assert sizes[1] > 3 * sizes[0]
@@ -301,22 +302,44 @@ def test_a_star_field_is_no_extended_object(monkeypatch):
     assert sum(p["star"] for p in info["patches"]) >= 0.9 * len(places) and len(info["patches"]) <= 1.1 * len(places)
 
 
-def line_peaks(places, channel=640, **more):
-    return [dict(dict(x=x, y=y, arm=0, channel=channel + k % 3, width=3, sn=9.0, bright=False, sky=False), **more)
-            for k, (x, y) in enumerate(places)]
+def test_a_star_at_the_edge_is_found_beside_its_catalogued_place_and_what_is_no_star_is_not_taken_off():
+    from PyAPS import aps_ifu_starfit
+    F = field(seed=13)
+    edge = F.x.max() - 2.0
+    blob = 900 * np.exp(-0.5 * np.hypot(F.x - 40, F.y - 40) ** 2 / 14.0 ** 2)          # far wider than a star
+    F.v = F.v + real_star(F, edge, 50.0, 3000.0) + blob
+    level = aps_ifu_starfit.smooth_level(F, 4 * F.fwhm)
+    fit = aps_ifu_starfit.Stars(F, [(edge - 2.0, 51.5), (40.0, 40.0)], np.ones(len(F.v)), level)
+    assert np.hypot(fit.x[0] - edge, fit.y[0] - 50.0) < 0.8 and abs(fit.height[0] / 3000.0 - 1) < 0.15
+    assert list(fit.free) == [True, False] and fit.model[np.hypot(F.x - 40, F.y - 40) < 5].max() < 30
+    near = F.use & (np.hypot(F.x - edge, F.y - 50) < F.fwhm)
+    assert np.abs(F.v - fit.model)[near].max() < 0.15 * 3000
 
 
-def test_the_lines_of_an_object_come_from_other_places_in_it_and_no_sky_line():
-    F, inside = field(), np.hypot(*(np.indices(SHAPE) - 50)) < 35
-    F.arms = [(5000.0 + 0.5 * np.arange(2000), None, None)]
-    places = [(40, 40), (60, 40), (40, 62), (62, 62)]
-    peaks = line_peaks(places) + line_peaks(places, 900, sky=True) + line_peaks([(40, 40), (42, 41)], 1200) \
-        + line_peaks([(95, 95)] * 4, 1500)
-    lines = aps_ifu_linesearch.object_lines(F, dict(peaks=peaks), inside, 60, 40)
-    assert [(l["n"], l["wave"]) for l in lines] == [(3, 5320.0), (1, 5600.0)]        # not its own peak; two too close
+def test_the_lines_of_an_object_come_from_the_light_round_a_knot_and_no_sky_line():
+    """a rotating disc with one line everywhere, a bright knot with another line, a sky line and a cosmic ray"""
+    F, rng = field(), np.random.default_rng(6)
+    inside = np.hypot(*(np.indices(SHAPE) - 50)) < 40
+    channel, wave = np.arange(2000), 5000.0 + 0.5 * np.arange(2000)
+    centre = 640 + 0.3 * (F.x - 50)                         # channels: the motion across the disc
+    def line(at, height):
+        return np.asarray(height)[:, None] * np.exp(-0.5 * ((channel - np.asarray(at)[:, None]) / 2.0) ** 2)
+    n = len(F.x)
+    rest = rng.normal(0, 1, (n, 2000)) + line(centre, np.full(n, 3.0)) + line(np.full(n, 900), np.full(n, 3.0))
+    rest += line(np.full(n, 1200), 60 * np.exp(-0.5 * (np.hypot(F.x - 60, F.y - 40) / (F.fwhm / 2.355)) ** 2))
+    rest += line(np.full(n, 1500), 6.0 * (F.e == 1))        # one exposure only
+    rest[:, 1650:1800] += 4.0                               # a step of the continuum
+    F.sky = dict(x=np.repeat([200.0, 400, 600, 800], 10), y=np.tile(np.arange(10) * 6.0, 4))
+    left = np.repeat([1.0, 5.0, 3.0, 2.0], 10)              # what the sky line leaves differs along the slit
+    dark = rng.normal(0, 1, (40, 2000)) + line(np.full(40, 900), left)
+    info = dict(arms=[dict(rest=rest, wave=wave, live=np.ones(2000, bool), dark=dark)])
+    lines = aps_ifu_linesearch.object_lines(F, info, inside, 60, 40)
+    assert [abs(l["wave"] - 5321.5) < 3 for l in lines] == [True] and lines[0]["n"] >= 5
     match = aps_ifu_linesearch.on_own_line
-    assert match(lines, 0, 641) is lines[0] and match(lines, 0, lines[0]["high"] + 1) is None
-    assert match(lines, 1, 641) is None and match(lines, 0, 1200) is None            # one place is no line of an object
+    assert match(lines, 0, 643) is lines[0] and 4 <= lines[0]["high"] - lines[0]["low"] <= 12
+    assert not any(match(lines, 0, c) for c in (628, 660, 900, 1200, 1500)) and match(lines, 1, 643) is None
+    left = aps_ifu_linesearch.object_lines(F, info, inside, 25, 50)
+    assert match(left, 0, 632) and not match(left, 0, 643)              # there the disc moves the other way
 
 
 @pytest.mark.parametrize("own_line, channel, patch", [(True, 640, True), (True, 700, False), (False, 640, False)])
