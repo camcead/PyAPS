@@ -800,6 +800,8 @@ class ifu_seg2d ():
 
         # a sidecar of an earlier run would describe a run other than this one
         Path(self.outpath).joinpath(self.headname + '_gaia_sources.fits').unlink(missing_ok=True)
+        for name in ('_seg2d_candidates.fits', '_seg2d_images.fits'):
+            Path(self.outpath).joinpath(self.headname + name).unlink(missing_ok=True)
         self.touching = str(touching or 'off').strip().lower()
         if self.touching not in ('off', 'dip'):
             raise ValueError("seg2d_touching must be 'off' or 'dip'")

@@ -4,7 +4,7 @@ The deblending of SEP can cut one object in two (a planetary nebula, a galaxy wi
 companion a crescent of its neighbour's halo, whose moments make a huge ellipse. Here, for pieces that touch:
 
 * they are **one** object when the light between them dips by less than DIP_FRACTION of the fainter peak, or by less
-  than DIP_SIGMA times the noise;
+  than DIP_SIGMA times the noise; two objects with a dip between them stay two, whatever touches both;
 * a fainter piece that stays apart is measured by **its own light above the dip**; what lies below it belongs to the
   brighter one's halo and does not size the fainter one.
 
@@ -64,17 +64,22 @@ def resolve(data, segmap, objects, light, rms, fraction=DIP_FRACTION, sigma=DIP_
             k = group[k]
         return k
 
-    saddles = []
-    for i, j in sorted(touching_pairs(segmap), key=lambda p: -min(peak[p[0]][2], peak[p[1]][2])):
+    saddles, joins, apart = [], [], set()
+    for i, j in touching_pairs(segmap):
         faint, bright = (i, j) if peak[i][2] <= peak[j][2] else (j, i)
         depth = seg.prominence(light, peak[faint][:2], [peak[bright][:2]], 0.5)
         if depth < max(fraction * peak[faint][2], sigma * float(np.median(rms))):
-            a, b = root(faint), root(bright)
-            if a != b:
-                low, high = (a, b) if peak[a][2] <= peak[b][2] else (b, a)
-                group[low] = high
+            joins.append((depth / max(peak[faint][2], 1e-30), faint, bright))
         else:
             saddles.append((faint, bright, peak[faint][2] - depth))
+            apart.add((faint, bright))
+    # the shallowest dip first; a piece between two objects goes to one of them and never makes them one
+    for _depth, faint, bright in sorted(joins):
+        a, b = root(faint), root(bright)
+        if a == b or any({root(i), root(j)} == {a, b} for i, j in apart):
+            continue
+        low, high = (a, b) if peak[a][2] <= peak[b][2] else (b, a)
+        group[low] = high
     heads = sorted({root(k) for k in peak})
     new = {head: index for index, head in enumerate(heads)}
     out = np.zeros_like(segmap)

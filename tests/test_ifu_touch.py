@@ -30,6 +30,19 @@ def test_one_object_cut_in_two_is_joined():
     assert 45 < out["x"][0] < 62 and out["npix"][0] == (segmap > 0).sum()
 
 
+def test_a_faint_piece_that_touches_two_galaxies_does_not_make_them_one():
+    image = blob(35, 50, 6.0, 60.0) + blob(62, 50, 6.0, 50.0)
+    segmap, _two = halves(image, 48)
+    segmap[(image > 1.0) & (np.indices(SHAPE)[0] < 45)] = 3                # the southern edge of both
+    objects = np.zeros(3, dtype=_two.dtype)
+    for k in (1, 2, 3):
+        for name, value in touch.measure(image, segmap == k).items():
+            objects[name][k - 1] = value
+    out, joined, _own = touch.resolve(image, segmap, objects, image, 1.0)
+    assert len(out) == 2 and joined[50, 35] != joined[50, 62]
+    assert set(np.unique(joined)) == {0, 1, 2}
+
+
 def test_a_companion_keeps_its_own_light_and_not_the_halo():
     image = blob(35, 50, 8.0, 100.0) + blob(70, 50, 4.0, 30.0) + blob(35, 50, 25.0, 6.0)
     segmap, objects = halves(image, 57)

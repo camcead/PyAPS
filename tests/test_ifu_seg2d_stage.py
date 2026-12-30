@@ -102,7 +102,9 @@ def test_a_star_mask_that_fails_does_not_stop_the_stage(white, monkeypatch, caps
 
 
 def test_plain_settings_record_nothing_new(white, tmp_path):
+    (tmp_path / "H_seg2d_candidates.fits").write_text("of an earlier run")
     stage, _rows = white()
+    assert not (tmp_path / "H_seg2d_candidates.fits").exists()
     record = json.loads((tmp_path / "H_seg2d_summary.json").read_text())
     assert not {"star_mask", "whole_field", "holes_share"} & set(record)
     assert stage.map_extra is None and stage.field_rules is None and not stage.star_mask
