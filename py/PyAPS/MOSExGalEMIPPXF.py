@@ -1308,10 +1308,10 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
             nan_array_EBMV = np.full((n_targets, len_EBMV), np.nan)
             cols.append(fits.Column(name='ERR_EBMV', format=str(len_EBMV)+'D', array=nan_array_EBMV))
     else:
-        # No reddening data - create NaN arrays with correct shape
-        nan_array_EBMV = np.full((n_targets, len_EBMV), np.nan)
-        cols.append(fits.Column(name='EBMV', format=str(len_EBMV)+'D', array=nan_array_EBMV))
-        cols.append(fits.Column(name='ERR_EBMV', format=str(len_EBMV)+'D', array=nan_array_EBMV))
+        # Galactic E(B-V) each spectrum was corrected for
+        ebmv, err_ebmv = ExGalPrepare.ebmv_columns(configs, APS_ID)
+        cols.append(fits.Column(name='EBMV', format='1D', array=ebmv))
+        cols.append(fits.Column(name='ERR_EBMV', format='1D', array=err_ebmv))
 
     dataHDU = fits.BinTableHDU.from_columns(fits.ColDefs(cols))
     dataHDU.name = 'EMIPPXF_TABLE'

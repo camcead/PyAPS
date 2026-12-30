@@ -4292,11 +4292,10 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
         cols.append(fits.Column(name='ERR_SIGMA_' + line_name,
                                format='D', array=line_sigma_errors_all[:, all_idx]))
 
-    # EBMV placeholder columns
-    len_EBMV = 1
-    nan_array_EBMV = np.full((len_EBMV, len(ubins)), np.nan)
-    cols.append(fits.Column(name='EBMV', format=str(len_EBMV) + 'D', array=nan_array_EBMV.T))
-    cols.append(fits.Column(name='ERR_EBMV', format=str(len_EBMV) + 'D', array=nan_array_EBMV.T))
+    # Galactic E(B-V) the spectra were corrected for
+    ebmv, err_ebmv = ExGalPrepare.ebmv_columns(configs, len(ubins))
+    cols.append(fits.Column(name='EBMV', format='1D', array=ebmv))
+    cols.append(fits.Column(name='ERR_EBMV', format='1D', array=err_ebmv))
 
     # Create the main data table
     dataHDU = fits.BinTableHDU.from_columns(fits.ColDefs(cols))

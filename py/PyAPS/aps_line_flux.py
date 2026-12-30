@@ -9,9 +9,13 @@ scale^2 / pixel, AMPL and AON by scale (and by the broadening).
 import numpy as np
 
 C_KMS = 299792.458
-# strong emission lines of galaxies (air, Angstrom), kept out of the stellar fit that gives the continuum under the lines
-STRONG_LINES = (3727.4, 3868.8, 3967.5, 4101.7, 4340.5, 4363.2, 4685.7, 4861.3, 4958.9, 5006.8, 5875.6, 6300.3, 6363.8,
+# strong emission lines of galaxies (air, Angstrom; not 3967.5, which is on stellar Ca H), kept out of the stellar fit that gives the continuum under the lines
+STRONG_LINES = (3727.4, 3868.8, 4101.7, 4340.5, 4363.2, 4685.7, 4861.3, 4958.9, 5006.8, 5875.6, 6300.3, 6363.8,
                 6548.0, 6562.8, 6583.5, 6716.4, 6730.8)
+# He I 5876 is 730 km/s from Na D: its mask is narrower, and it is left in the fit that gives the stellar kinematics. Hiding
+# part of Na D moved V by 23 km/s and SIGMA by 11 km/s in a massive galaxy without emission; a very strong He I line moves V by less
+MAX_HALF_WIDTH = {5875.6: 400.0}
+KINEMATIC_LINES = tuple(line for line in STRONG_LINES if line not in MAX_HALF_WIDTH)
 
 
 def line_scales(lines, lam_temp, sigma, z=0.0):
@@ -51,20 +55,21 @@ def weight_errors(matrix, error, goodpixels, nlines):
     return out
 
 
-def continuum_pixels(goodpixels, lam, velocity=0.0, configs=None, half_width=800.0, key='EMI_MASK_STELLAR_FIT', default=1):
+def continuum_pixels(goodpixels, lam, velocity=0.0, configs=None, half_width=800.0, key='EMI_MASK_STELLAR_FIT', default=1, lines=STRONG_LINES):
     """
-    `goodpixels` without those within `half_width` (km/s) of the strong emission lines, for a fit with stars only.
+    `goodpixels` without those within `half_width` (km/s; MAX_HALF_WIDTH for some) of the strong emission lines, for a fit with stars only.
     Used for the fit whose model is the continuum under the lines (key EMI_MASK_STELLAR_FIT, default 1): without it a
-    strong Balmer line lifts the model and loses flux and width. And, only if PPXF_MASK_EMISSION is 1 (default 0), for the
-    fit that gives the stellar kinematics: very strong lines can move its velocity by hundreds of km/s.
+    strong Balmer line lifts the model and loses flux and width. And for the fit that gives the stellar kinematics (key
+    PPXF_MASK_EMISSION, default 1, lines=KINEMATIC_LINES): very strong lines can move its velocity by hundreds of km/s.
     lam : rest wavelengths; velocity : of the stars (km/s).
     The mask is not used where it would leave less than a third of the pixels.
     """
     goodpixels = np.asarray(goodpixels, int)
     if not int((configs or {}).get(key, default)) or not len(goodpixels):
         return goodpixels
-    speed = C_KMS * np.log(np.asarray(lam, float)[goodpixels, None] / np.array(STRONG_LINES)) - (velocity if np.isfinite(velocity) else 0.0)
-    keep = (np.abs(speed) > half_width).all(axis=1)
+    speed = C_KMS * np.log(np.asarray(lam, float)[goodpixels, None] / np.array(lines)) - (velocity if np.isfinite(velocity) else 0.0)
+    width = np.array([min(half_width, MAX_HALF_WIDTH.get(line, half_width)) for line in lines])
+    keep = (np.abs(speed) > width).all(axis=1)
     return goodpixels[keep] if keep.sum() >= max(50, len(goodpixels) / 3) else goodpixels
 
 
