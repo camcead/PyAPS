@@ -2416,7 +2416,7 @@ def gen_targlist(
             )
 
         # CPS places the light about one pixel from where the cube WCS says (aps_cube_corrections)
-        wcs_h1 = aps_cube_corrections.cube_wcs(h1, h_primary, mode)
+        wcs_h1 = aps_cube_corrections.cube_wcs(h1, h_primary, mode, cube_path=infile)
         cube_shape = wcs_h1.pixel_shape  # [xpix, ypix, zpix]
         xaxis = np.arange(cube_shape[0])
         yaxis = np.arange(cube_shape[1])
@@ -5193,7 +5193,7 @@ class APSOB:
             sens = self._load_sensitivity(infname, infc)
 
             cube_header = getheader(infname, 1)
-            wcs_h1 = aps_cube_corrections.cube_wcs(cube_header, getheader(infname, 0), mode)
+            wcs_h1 = aps_cube_corrections.cube_wcs(cube_header, getheader(infname, 0), mode, cube_path=infname)
             cube_shape = list(wcs_h1.pixel_shape)
 
             fl = np.reshape(fl, [cube_shape[2], cube_shape[1] * cube_shape[0]])

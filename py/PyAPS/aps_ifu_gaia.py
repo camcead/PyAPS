@@ -11,15 +11,23 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.table import Table
 import astropy.units as u
+from scipy import ndimage
 
 from PyAPS import aps_ifu_catalog as catalog
-from PyAPS.aps_ifu_size import aperture_factor
+from PyAPS import aps_ifu_positions
+from PyAPS.aps_ifu_size import STAR_MASK_FLAG, STAR_PATCH_FLAG, aperture_factor
 
-MASK_FLAG = 4.0            # "flag" of a mask row made here (3 = a target added by seg3d)
+MASK_FLAG = STAR_MASK_FLAG  # "flag" of a mask row made here (3 = a target added by seg3d)
 CONE_MARGIN = 30.0         # arcsec added round the field corners
 COVERED = 0.5              # fraction of the valid pixels that makes a galaxy fill the field
 AREA_CAP = 0.25            # at most this fraction of an aperture is cut by mask discs
 CENTRE_MERGE = catalog.CENTRE_VETO
+PEAK_SEARCH = 6.0          # arcsec: how far the light of a star is looked for from its catalogue place
+PEAK_CORE = 1.5            # arcsec: the centroid of a star's light is taken within this of its highest point
+PEAK_AGREE = 1.0           # arcsec: offsets of the stars from their light must agree this well with their median;
+#                            measured scatter of point-like stars about their field's median on development fields:
+#                            median 0.3 arcsec, largest 0.8 (star_peaks, four fields, 25 stars); a wrong peak
+#                            seen once, 4 arcsec off
 FIELD_ZMAX = 0.1           # a galaxy that fills half a field is nearby: a larger redshift is a wrong fit
 GALAXY_CLASSES = ("GALAXY", "QSO")
 STAR_CLASSES = ("STAR", "WD")
@@ -88,21 +96,55 @@ def stars_of_field(wcs, shape, mjd, path, galaxies=(), query=catalog.query_gaia)
     """
     ra, dec, radius = field_cone(wcs, shape)
     table, provenance = catalog.get_catalogue(ra, dec, radius, str(path), query=query)
-    empty = dict(ra=np.array([]), dec=np.array([]), g=np.array([]), source_id=np.array([], np.int64),
-                 provenance=provenance)
+    nothing = dict(ra=np.array([]), dec=np.array([]), g=np.array([]), source_id=np.array([], np.int64))
+    empty = dict(nothing, point_like=np.array([], bool), provenance=provenance, others=nothing)
     if table is None or not len(table):
         return empty
     if mjd is None:
         provenance = dict(provenance, warning="no observation date: positions at the catalogue epoch")
         mjd = 51544.5 + 365.25 * (float(table["ref_epoch"][0]) - 2000.0)
     star = catalog.classify(table, [g[:5] for g in galaxies]) == catalog.STAR
+    rest = table[~star]
+    rest_ra, rest_dec = catalog.positions_at(rest, mjd) if len(rest) else (np.array([]), np.array([]))
+    others = dict(ra=np.asarray(rest_ra), dec=np.asarray(rest_dec),
+                  g=np.ma.filled(np.ma.asarray(rest["phot_g_mean_mag"], dtype=float), np.nan),
+                  source_id=np.asarray(rest["source_id"], np.int64))
     table = table[star]
     if not len(table):
-        return dict(empty, provenance=provenance)
+        return dict(empty, provenance=provenance, others=others)
     star_ra, star_dec = catalog.positions_at(table, mjd)
     return dict(ra=np.asarray(star_ra), dec=np.asarray(star_dec),
                 g=np.ma.filled(np.ma.asarray(table["phot_g_mean_mag"], dtype=float), np.nan),
-                source_id=np.asarray(table["source_id"], np.int64), provenance=provenance)
+                source_id=np.asarray(table["source_id"], np.int64), point_like=point_like(table),
+                provenance=provenance, others=others)
+
+
+def point_like(table):
+    """True where Gaia's single-source fit is good (RUWE) and the source is in neither extragalactic candidate list"""
+    ruwe = np.ma.filled(np.ma.asarray(table["ruwe"], dtype=float), np.nan)
+    with np.errstate(invalid="ignore"):
+        good = ruwe < catalog.RUWE_LIMIT
+    return good & ~np.asarray(table["in_galaxy_candidates"], bool) & ~np.asarray(table["in_qso_candidates"], bool)
+
+
+def shift_to_cube(stars, found, image, wcs):
+    """Move the stars (true sky) into the frame of a cube built from the other pair of fibre positions.
+
+    ``found``: aps_ifu_positions.record of the observation, None when the pairs agree. The pair that is right is the
+    one the Gaia stars support on the image, else the one the plate geometry supports; with neither nothing is
+    moved. Returns (east, north) in arcsec applied, or None."""
+    if not found or found.get("cube") not in ("FIBRE", "TARG") or not len(stars["ra"]):
+        return None
+    cube = found["cube"]
+    right, _used = aps_ifu_positions.gaia_column(image, wcs, stars["ra"], stars["dec"], found["east"],
+                                                 found["north"], cube)
+    right = right or found.get("plate")
+    if right not in ("FIBRE", "TARG") or right == cube:
+        return None
+    sign = -1.0 if cube == "FIBRE" else 1.0          # cube = right + (cube pair - right pair); east, north = TARG - FIBRE
+    move = sign * found["east"], sign * found["north"]
+    move_stars(stars, *move)
+    return move
 
 
 def galaxies_near(galaxies, ra, dec, radius_deg):
@@ -130,6 +172,58 @@ def match_stars(ra, dec, stars):
                                                                                    offset[1] * u.arcsec)
     stars["ra"], stars["dec"] = np.asarray(moved.ra.deg), np.asarray(moved.dec.deg)
     return catalog.match(ra, dec, stars["ra"], stars["dec"], catalog.MATCH_RADIUS_OFFSET), offset
+
+
+def star_peaks(stars, image, wcs):
+    """[(index, east, north)]: for every star inside the data that has a clear light peak within PEAK_SEARCH, the
+    offset in arcsec of that light from its position.
+
+    The light is the image less its median over 8 arcsec; a peak counts when it stands STAR_SIGMA times the spread of
+    that image above zero. Its place is the centroid of the light within PEAK_CORE of the highest point."""
+    scale = pixel_scale(wcs)
+    have = np.isfinite(image)
+    if not len(stars["ra"]) or not have.any():
+        return []
+    values = np.where(have, image, np.median(image[have]))
+    excess = ndimage.gaussian_filter(values, 0.8 / scale) - ndimage.median_filter(values, max(3, int(8.0 / scale)))
+    spread = 1.4826 * float(np.median(np.abs(excess[have] - np.median(excess[have]))))
+    yy, xx = np.indices(image.shape)
+    out = []
+    for index, (ra, dec) in enumerate(zip(stars["ra"], stars["dec"])):
+        x, y = [float(v) for v in wcs.world_to_pixel_values(ra, dec)]
+        if not (0 <= x <= image.shape[1] - 1 and 0 <= y <= image.shape[0] - 1) or not have[int(round(y)), int(round(x))]:
+            continue
+        near = (np.hypot(xx - x, yy - y) <= PEAK_SEARCH / scale) & have
+        py, px = np.unravel_index(np.argmax(np.where(near, excess, -np.inf)), image.shape)
+        if not excess[py, px] > aps_ifu_positions.STAR_SIGMA * spread or np.hypot(px - x, py - y) * scale > PEAK_SEARCH - 0.5:
+            continue            # no clear light, or only the flank of light further out
+        core = (np.hypot(xx - px, yy - py) <= PEAK_CORE / scale) & have
+        weight = np.clip(excess[core], 0.0, None)
+        pra, pdec = [float(v) for v in wcs.pixel_to_world_values(float(np.sum(xx[core] * weight) / weight.sum()),
+                                                                  float(np.sum(yy[core] * weight) / weight.sum()))]
+        out.append((index, (pra - ra) * np.cos(np.radians(dec)) * 3600.0, (pdec - dec) * 3600.0))
+    return out
+
+
+def peak_offset(stars, image, wcs):
+    """(east, north) in arcsec of the light of the stars from their positions, for fields with too few detected stars
+    for a field offset; None unless two stars or more show a clear peak (star_peaks) and agree within PEAK_AGREE."""
+    found = np.array([(east, north) for _index, east, north in star_peaks(stars, image, wcs)])
+    if len(found) < 2:
+        return None
+    median = np.median(found, axis=0)
+    agree = np.hypot(*(found - median).T) <= PEAK_AGREE
+    if agree.sum() < 2:
+        return None
+    east, north = np.median(found[agree], axis=0)
+    return float(east), float(north)
+
+
+def move_stars(stars, east, north):
+    """move the star positions, in place, by (east, north) arcsec"""
+    moved = SkyCoord(stars["ra"] * u.deg, stars["dec"] * u.deg).spherical_offsets_by(east * u.arcsec,
+                                                                                   north * u.arcsec)
+    stars["ra"], stars["dec"] = np.asarray(moved.ra.deg), np.asarray(moved.dec.deg)
 
 
 # ---------------------------------------------------------------------- apertures
@@ -201,14 +295,18 @@ def class_position(image, valid, wcs, galaxy, stars, fwhm):
 
 
 # ---------------------------------------------------------------------- mask discs
-def choose_masks(apertures, stars, image, valid, wcs, fwhm):
+def choose_masks(apertures, stars, image, valid, wcs, fwhm, eligible=None):
     """which stars get a mask row, and what was left out.
 
     ``apertures``: list of (pixel mask, index of the aperture's own star or -1). A star gets a disc of radius
     mask_radius(G) when the disc touches an aperture that is not its own. Where the discs would take more than
     AREA_CAP of an aperture, those of highest contrast (star flux over the light around the star) are kept.
+    ``eligible(n, i)``: whether star i may be cut from aperture n; default: from every aperture that is not its own.
     Returns (chosen {star index: radius}, crowded aperture indices, removed fraction per aperture).
     """
+    if eligible is None:
+        def eligible(n, i):
+            return apertures[n][1] != i
     discs = {}
     contrast = {}
     for i in range(len(stars["ra"])):
@@ -216,7 +314,7 @@ def choose_masks(apertures, stars, image, valid, wcs, fwhm):
         disc = ellipse_pixels(wcs, valid.shape, stars["ra"][i], stars["dec"][i], 2 * radius, 2 * radius, 0.0)
         ring = ellipse_pixels(wcs, valid.shape, stars["ra"][i], stars["dec"][i], 2 * radius + 6, 2 * radius + 6,
                               0.0) & ~disc & valid
-        if not any(np.any(disc & mask & valid) for mask, star in apertures if star != i):
+        if not any(np.any(disc & mask & valid) for n, (mask, _star) in enumerate(apertures) if eligible(n, i)):
             continue
         discs[i] = (disc, radius)
         light = float(np.median(image[ring])) if ring.any() else 0.0
@@ -231,7 +329,7 @@ def choose_masks(apertures, stars, image, valid, wcs, fwhm):
         disc, radius = discs[i]
         trial = []
         for n, (mask, star) in enumerate(apertures):
-            new = cut[n] if star == i else cut[n] | (disc & mask & valid)
+            new = cut[n] | (disc & mask & valid) if eligible(n, i) else cut[n]
             area = int((mask & valid).sum())
             if area and new.sum() > AREA_CAP * area and new.sum() > cut[n].sum():
                 crowded.add(n)
@@ -252,19 +350,37 @@ class FieldRules:
     the classification that follows.
     """
 
+    final_apertures = False     # True: the ellipses of the rows are what the stages extract (no size factor)
+    excluded = None             # {star: radius arcsec}: the stars masked before sizing (seg2d_star_mask), else None
+    seen = None                 # which stars show their own light peak (seg2d_star_mask)
+    where = None                # 'field' or 'wing' of every star kept, once the footprint is known (restrict)
+    known_extended = ()         # [(aperture, bool)]: rows whose detection already tells whether they are extended
+
     def __init__(self, infile, wcs, shape, outpath, headname, use_gaia=False, field_target="current",
-                 galaxy_table=None, chi2_margin=9.0, query=catalog.query_gaia):
+                 galaxy_table=None, chi2_margin=9.0, query=catalog.query_gaia, star_patches=False):
         if field_target not in ("current", "galaxy"):
             raise ValueError("seg2d_field_target must be 'current' or 'galaxy', not %r" % field_target)
         self.wcs, self.shape = wcs, shape
+        self.infile = infile
         self.outpath, self.headname = Path(outpath), headname
         self.use_gaia, self.field_target, self.chi2_margin = use_gaia, field_target, float(chi2_margin)
         self.galaxies = galaxies_near(load_galaxies(galaxy_table), *field_cone(wcs, shape)) if galaxy_table else []
         self.stars = dict(ra=np.array([]), dec=np.array([]), g=np.array([]),
                           source_id=np.array([], np.int64), provenance={})
         if use_gaia:
-            self.stars = stars_of_field(wcs, shape, observation_mjd(infile),
-                                        self.outpath / (headname + "_gaia.json"), self.galaxies, query=query)
+            saved = self.outpath / (headname + "_gaia.json")        # made once per field; a rerun takes the same stars
+            had = saved.is_file()
+            self.stars = stars_of_field(wcs, shape, observation_mjd(infile), saved, self.galaxies, query=query)
+            origin = self.stars["provenance"]
+            print("Gaia catalogue: %s" % ("NONE for this field: a later run may find stars and give other patches"
+                                          if "error" in origin else "%s of %s (%s)" % (
+                                              "the one saved with the products" if had else "queried and saved",
+                                              origin.get("date"), origin.get("service"))))
+        self.star_patches = bool(star_patches)
+        self.position = aps_ifu_positions.record([str(infile)]) if self.star_patches and use_gaia else None
+        self.moved = None          # (east, north) arcsec applied to the stars for the cube's position pair
+        self.added = []            # stars that got a patch of their own
+        self.peak = None           # (east, north) arcsec from the light of the stars, with no field offset
         self.keep_field = False
         self.rule = "none"
         self.class_radec = None
@@ -287,6 +403,33 @@ class FieldRules:
         x, y = self.wcs.world_to_pixel(SkyCoord(self.stars["ra"] * u.deg, self.stars["dec"] * u.deg))
         return list(zip(np.atleast_1d(x).tolist(), np.atleast_1d(y).tolist()))
 
+    def place_stars(self, image):
+        """the star positions in the frame of the cube, from the light of the stars where that says (before a
+        detection: aps_ifu_starmask)"""
+        self.moved = shift_to_cube(self.stars, aps_ifu_positions.record([str(self.infile)]), image, self.wcs)
+        self.peak = peak_offset(self.stars, image, self.wcs)
+        if self.peak is not None:
+            move_stars(self.stars, *self.peak)
+
+    def restrict(self, footprint, radii_pix):
+        """drop every Gaia entry outside the observed footprint: it is no source, gets no row and is not counted. A
+        bright star just outside whose disc reaches in is kept as 'wing' (aps_ifu_starmask.on_footprint)"""
+        from PyAPS.aps_ifu_starmask import on_footprint        # aps_ifu_starmask imports this module
+        place = on_footprint(self.stars, self.wcs, footprint, radii_pix)
+        keep = place != ""
+        for name in ("ra", "dec", "g", "source_id", "point_like"):
+            if name in self.stars:
+                self.stars[name] = self.stars[name][keep]
+        self.where = place[keep]
+        others = self.stars.get("others")
+        if others is not None and len(others["ra"]):
+            inside = on_footprint(others, self.wcs, footprint, np.zeros(len(others["ra"]))) == "field"
+            self.stars["others"] = {name: value[inside] for name, value in others.items()}
+
+    def exclude(self, radii, seen):
+        """the stars that get a mask row whatever the apertures are; `radii` {star: radius arcsec}"""
+        self.excluded, self.seen = dict(radii), np.asarray(seen, bool)
+
     def apply(self, patch_table, image, segmap=None, labels=None, fwhm=None):
         """the patch table with the whole-field target settled and the mask rows added.
 
@@ -299,7 +442,22 @@ class FieldRules:
         rows = np.flatnonzero(patch_table["type"] == "T")
         ra = np.asarray(patch_table["RA_icrs"], float)[rows]
         dec = np.asarray(patch_table["DEC_icrs"], float)[rows]
-        index, self.offset = match_stars(ra, dec, self.stars)
+        fixed = self.excluded is not None       # positions settled before the detection
+        if self.use_gaia and self.where is None and len(self.stars["ra"]):
+            from PyAPS.aps_ifu_starmask import radii_arcsec
+            from PyAPS.aps_ifu_segment import field_outline
+            self.restrict(field_outline(valid), radii_arcsec(self.stars, fwhm) / pixel_scale(self.wcs))
+        if self.star_patches and self.moved is None:
+            self.moved = shift_to_cube(self.stars, self.position, np.where(valid, image, np.nan), self.wcs)
+        if fixed:
+            index, self.offset = catalog.match(ra, dec, self.stars["ra"], self.stars["dec"]), None
+        else:
+            index, self.offset = match_stars(ra, dec, self.stars)
+        if self.star_patches and self.offset is None:
+            self.peak = peak_offset(self.stars, np.where(valid, image, np.nan), self.wcs)
+            if self.peak is not None:
+                move_stars(self.stars, *self.peak)
+                index, _unused = match_stars(ra, dec, self.stars)
         self.matched = [(float(ra[k]), float(dec[k]), int(index[k])) for k in range(len(rows)) if index[k] >= 0]
         drop = []
         self.plain, self.image = patch_table.copy(), image
@@ -338,27 +496,79 @@ class FieldRules:
         types = np.asarray(patch_table["type"])
         n_targets = int((types == "T").sum())
         field_used = self.keep_field or n_targets == 0
-        apertures = []
+        apertures, extended, centres = [], [], []
+        if self.excluded is not None:
+            self.masks, self.crowded, self.removed = dict(self.excluded), [], []
+            return self._mask_rows(patch_table, int(np.max(patch_table["id"])) + 1)
         for row in patch_table:
             if row["type"] == "C" and not field_used:
                 continue
             star = self._star_of(float(row["RA_icrs"]), float(row["DEC_icrs"])) if row["type"] == "T" else -1
             if star >= 0:
                 continue          # a star's own target is analysed as a star: nothing is cut from it
-            factor = 1.0 if row["type"] == "C" else aperture_factor(row, n_targets, not field_used)
+            factor = 1.0 if row["type"] == "C" or self.final_apertures else \
+                aperture_factor(row, n_targets, not field_used)
             mask = ellipse_pixels(self.wcs, valid.shape, float(row["RA_icrs"]), float(row["DEC_icrs"]),
                                   float(row["A_world"]) * 3600 * factor, float(row["B_world"]) * 3600 * factor,
                                   float(row["angle"]))
             apertures.append((mask, -1))
+            if self.star_patches:
+                x, y = self.wcs.world_to_pixel(SkyCoord(float(row["RA_icrs"]) * u.deg, float(row["DEC_icrs"]) * u.deg))
+                known = self._known_extended(row)
+                extended.append(row["type"] == "C" or
+                                (self._extended(image, float(x), float(y), mask, fwhm) if known is None else known))
+                centres.append((float(x), float(y)))
+        eligible = self._eligible(apertures, extended, centres, fwhm) if self.star_patches else None
         self.masks, self.crowded, self.removed = choose_masks(apertures, self.stars, image, valid,
-                                                              self.wcs, fwhm)
+                                                              self.wcs, fwhm, eligible)
         next_id = int(np.max(patch_table["id"])) + 1
+        if self.star_patches:
+            found = {star for _ra, _dec, star in self.matched}
+            self.added = sorted(set(self.masks) - found, key=lambda k: int(self.stars["source_id"][k]))
+            for star in self.added:
+                diameter = 2 * self.masks[star] / 3600.0
+                patch_table.add_row([next_id, self.stars["ra"][star], self.stars["dec"][star], diameter, diameter,
+                                     0.0, STAR_PATCH_FLAG, "T"])
+                next_id += 1
+        return self._mask_rows(patch_table, next_id)
+
+    def _mask_rows(self, patch_table, next_id):
         for star in sorted(self.masks, key=lambda k: int(self.stars["source_id"][k])):
             diameter = 2 * self.masks[star] / 3600.0
             patch_table.add_row([next_id, self.stars["ra"][star], self.stars["dec"][star], diameter, diameter,
                                  0.0, MASK_FLAG, "M"])
             next_id += 1
         return patch_table
+
+    def _known_extended(self, row):
+        own = [float(row["RA_icrs"]), float(row["DEC_icrs"]), float(row["A_world"]) * 3600.0,
+               float(row["B_world"]) * 3600.0, float(row["angle"])]
+        for aperture, extended in self.known_extended:
+            if np.allclose(aperture, own, rtol=0.0, atol=1e-7):
+                return extended
+        return None
+
+    def _extended(self, image, x, y, region, fwhm):
+        """whether the light of a patch is wider than a point source's (aps_ifu_exclusion, the same measure)"""
+        from PyAPS.aps_ifu_exclusion import COMPACT_WIDTH, light_width     # aps_ifu_exclusion imports this module
+        psf_pix = fwhm / pixel_scale(self.wcs)
+        data = np.where(np.isfinite(image) & (image != 0), image, np.nan)
+        return light_width(data, x, y, region, psf_pix) > COMPACT_WIDTH * psf_pix
+
+    def _eligible(self, apertures, extended, centres, fwhm):
+        """eligible(n, i) of choose_masks: a point-like star is cut only from an extended patch that contains it and
+        is not centred on it"""
+        x, y = [np.array(v) for v in zip(*self.star_pixels())] if len(self.stars["ra"]) else (np.array([]),) * 2
+        apart = max(catalog.MATCH_RADIUS, fwhm) / pixel_scale(self.wcs)
+        point = self.stars.get("point_like", np.ones(len(x), bool))
+
+        def eligible(n, i):
+            mask, (cx, cy) = apertures[n][0], centres[n]
+            col, row = int(round(float(x[i]))), int(round(float(y[i])))
+            inside = 0 <= row < mask.shape[0] and 0 <= col < mask.shape[1] and bool(mask[row, col])
+            return bool(point[i] and extended[n] and inside and np.hypot(x[i] - cx, y[i] - cy) > apart)
+
+        return eligible
 
     def label_candidates(self, table):
         """add to a table of line candidates (RA_icrs, DEC_icrs) the columns ``label``, ``promote``,
@@ -455,6 +665,13 @@ class FieldRules:
         table["g"] = np.asarray(self.stars["g"], float)
         table["detected"] = np.array([i in matched for i in range(n)], bool)
         table["mask_radius"] = np.array([self.masks.get(i, 0.0) for i in range(n)], float)
+        if self.star_patches:
+            table["own_patch_added"] = np.array([i in self.added for i in range(n)], bool)
+        if self.excluded is not None:
+            table["excluded"] = np.array([i in self.excluded for i in range(n)], bool)
+            table["light_seen"] = self.seen if len(self.seen) == n else np.zeros(n, bool)
+        table["place"] = np.asarray(self.where if self.where is not None else ["field"] * n, dtype="U5")
+        table["moving"] = np.ones(n, bool)          # only moving sources are stars here (the others: HDU NOTMOVING)
         hdu = fits.table_to_hdu(table)
         provenance = self.stars["provenance"]
         header = hdu.header
@@ -463,13 +680,23 @@ class FieldRules:
         for key, name in (("GAIAREL", "release"), ("GAIADATE", "date"), ("GAIASRV", "service"),
                           ("GAIASUM", "sha256"), ("GAIAQRY", "query"), ("GAIAERR", "error")):
             if name in provenance:
-                header[key] = str(provenance[name]).encode("ascii", "replace").decode()[:1000]
+                header[key] = " ".join(str(provenance[name]).split()).encode("ascii", "replace").decode()[:1000]
         if self.offset is not None:
             header["GAIADE"], header["GAIADN"] = self.offset
+        if self.peak is not None:
+            header["GAIAPKE"], header["GAIAPKN"] = self.peak        # from the light of the stars on the image
+        if self.moved is not None:
+            header["GAIAMVE"], header["GAIAMVN"] = self.moved      # for the cube's pair of fibre positions
+        header["STARMASK"] = ("on" if self.excluded is not None else "off", "stars masked before sizing")
         header["FIELDTGT"] = (self.rule, "why the whole-field target is kept")
         header["CHI2MARG"] = (self.chi2_margin, "chi2 margin of the star over a galaxy")
         header["AREACUT"] = (max(self.removed, default=0.0), "largest fraction of an aperture cut")
         header["CROWDED"] = (len(self.crowded), "apertures with mask discs left out")
-        hdu.writeto(self.sidecar(), overwrite=True, checksum=True)
+        others = self.stars.get("others") or dict(ra=[], dec=[], g=[], source_id=[])
+        rest = fits.table_to_hdu(Table(dict(source_id=np.asarray(others["source_id"], np.int64),
+                                            ra=np.asarray(others["ra"], float), dec=np.asarray(others["dec"], float),
+                                            g=np.asarray(others["g"], float))))
+        rest.name = "NOTMOVING"
+        fits.HDUList([fits.PrimaryHDU(), hdu, rest]).writeto(self.sidecar(), overwrite=True, checksum=True)
         if state == "failed":
             print("WARNING: no Gaia catalogue: stars are NOT known in this field (%s)" % self.sidecar().name)

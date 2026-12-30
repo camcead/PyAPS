@@ -44,6 +44,132 @@ All notable changes to PyAPS are documented here. The format follows
   whose two velocities are more than 100 km/s apart.
 - FERRE on mIFU data uses the MOS grids when there is no mIFU grid, and says so in the log (4.6).
 
+### Added (IFU: `seg2d_region = contrast`, off by default, 2026-12-29; doc/aps_ifu_contrast.md)
+
+- SEP on local-contrast images at four scales, in units of the noise measured between the exposures and sent through
+  the same filter; a second pass for extended light above the dedicated sky fibres.
+- Emission lines found in every wavelength slice, without a line list or a redshift, are always part of it.
+- One patch for a whole object, its knots as children (`seg2d_line_children`); a residual along the slit is removed.
+
+- `seg2d_single_line_patches` (off by default): with it off, a source that only one emission line shows, and the white
+  light does not, is listed in `<head>_seg2d_candidates.fits` and is no patch.
+
+- Catalogued stars are fitted and taken off before the detection; an object has a source and its class spectrum on its
+  nucleus; `seg2d_own_line_knots` (on, only with this mode): a single-line knot on a line of its own galaxy is a patch.
+
+### Changed (IFU, 2026-12-30)
+
+- With the shipped settings seg2d works as before 2026-12-29: `seg2d_star_mask`, `seg2d_star_radius` (`auto`: only with
+  `seg2d_region = contrast`), `seg2d_exposure_scale`, `seg2d_whole_field`, `seg2d_lines` and `seg2d_touching` are off.
+  All can be set in the pipeline settings. So can `cube_pm_fix` (off) and `fibre_placement`
+  (`FIBRE`, `auto` = the pair of columns the cube was built with, `TARG`).
+
+### Fixed (IFU, 2026-12-30)
+
+- `arms_ratio` with a value per arm stopped every step that reads single exposures; the pipeline always passes it.
+- Knots and candidates name their object by the id it has in the final patch table.
+- `seg2d_touching`: a chain of faint pieces does not join two objects with a real dip between them.
+- `seg2d_star_mask`: no star of a cluster or star field is cut from every spectrum.
+- An emission-line search, star fit or exposure scaling that fails leaves the patches of the white light.
+
+### Fixed (tests, 2026-12-30)
+
+- A failed assertion that quotes the placeholder of the data path was reported as skipped ("no WEAVE data"). It hid two tests that looked for
+  source text; they test the behaviour of the seg2d and seg3d steps now.
+
+### Fixed (IFU, 2026-12-29)
+
+- `seg2d_star_mask`: a moving star on the core of an extended object (nucleus, central star of a nebula, a knot with
+  emission lines in the contrast mode) is not cut out any more; `n_core` in the summary counts them.
+- The light put in the place of a star at the edge of the field could run away by many orders of magnitude (a plane
+  fitted to a one-sided ring); it stays within the values of the ring now.
+- A seg2d patch without a single observed spaxel is dropped from the patch table.
+- Fibres that L1 used as sky (TARGUSE = S) but that lie inside the array count as fibres of the array in the exposure
+  scaling and in the noise images; they were left out.
+
+### Fixed (IFU: a failed Gaia query no longer stops seg2d, 2026-12-29)
+
+- Its multi-line message is written to the header on one line.
+
+### Added (IFU seg2d: touching detections and the light of stars, off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+
+- `seg2d_lines`: emission-line knots belong to their galaxy (its ellipse encloses them; child patches,
+  `seg2d_line_children`); a line source linked to nothing is its own patch.
+- `seg2d_star_radius = light`: a star is masked only where its point-like light shows, as far as it shows.
+- `seg2d_touching = dip`: touching detections with no real dip in the light between them are one object; a fainter one
+  that stays apart is sized from its own pixels above the dip (a companion no longer takes the halo of its neighbour).
+
+### Added (IFU: emission-line image for seg2d)
+
+- IFU: new `aps_ifu_lines.line_image`: an emission-line image of a cube with no line list and no redshift (second detection image for seg2d; spectra and fluxes unchanged). Sky lines are masked from the subtracted sky; nothing is returned when the sign-flipped control finds as much.
+
+
+### Added (IFU: `seg2d_region = coldhot`, experimental and off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+
+- A cold pass for large objects (no deblending, split only at a dip) and a hot pass for compact ones, which are
+  children inside a large object. Its settings are not yet tuned or measured.
+
+### Added (IFU: foreground stars are masked before anything is sized, on by default, 2026-12-29; doc/aps_ifu_gaia.md)
+
+- `seg2d_star_mask` (`--seg2d_star_mask`, LIFU): moving Gaia stars are masked for the detection and the sizes. A star on
+  an extended source is excluded from every spectrum (class and redshift, ExGal, Gal); any other star is a target.
+- ExGal and now also Gal leave out the spaxels of star mask rows (`flag = 4`).
+- Gaia entries outside the observed footprint are dropped (except the wing of a bright star just outside).
+- `seg2d_whole_field` (on): for a patch whose ellipse covers more than `seg2d_whole_field_share` (0.5) of the
+  field, ExGal and Gal take the whole field (`seg2d_keep_star_pixels`, `seg2d_whole_field_sources` say what stays
+  in). The patch map records the analysis area and the pixels left out, by reason.
+
+### Added (IFU: seg2d parents and children from the fibres, both off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+
+- `seg2d_region = parents`: one patch per connected region of detected light, without deblending, its ellipse the
+  smallest one round the region and a margin of one fibre; no size factor in ExGal and Gal.
+- `seg2d_children`: a patch for every source seen in both arms inside a parent of stars or a star cluster, and for
+  every compact one away from the middle of a galaxy; a second source needs a dip in the light between it and every
+  brighter one; parents keep all their pixels.
+- A star's mask row is no longer applied to a patch within 1.5" of the star (was 1"): a patch that close is the star's
+  own, and the mask emptied it.
+
+### Added (IFU: fibre noise, and point sources fitted to the fibres, both off by default, 2026-12-29; doc/aps_ifu_prepare.md)
+
+- `seg2d_fibre_noise`: gains of the exposures, bad fibres and the fibre noise, recorded in the seg2d summary.
+- `seg2d_beam`: the same, and `<head>_beam_sources.fits`, point sources fitted over a local plane, with noise images and
+  a threshold at 0.5 false peaks per image. The patch table is not changed.
+
+### Changed (IFU: the sky along the slit is read through APSOB, 2026-12-29)
+
+- `aps_ifu_segment.slit_fit` reads the single exposures through `aps_utils.APSOB` as every other cube read does.
+  On five development fields the predicted residual moved by at most 0.0012 (values up to 0.09); on one exposure the
+  gate, whose gain sat at its error, changed from applied to not applied.
+
+### Fixed (IFU: an over-subtracted sky hid lit pixels from the exclusion map, 2026-12-29)
+
+- `aps_ifu_exclusion` takes a negative median of the white image off before testing which pixels are lit.
+
+### Changed (IFU: star positions from their light need agreement within 1.0", 2026-12-29; doc/aps_ifu_gaia.md)
+
+- The light of each star is found by its centroid; two or more offsets must agree within 1.0".
+
+### Added (IFU: a patch for every star that is cut, off by default, 2026-12-29; doc/aps_ifu_gaia.md)
+
+- `seg2d_star_patches` (`--seg2d_star_patches`, with `seg2d_gaia_mode = catalog`): a point-like star is cut only from
+  an extended patch that holds it and is not centred on it; every star that is cut and was not detected gets a patch
+  (`flag = 5`), which does not count for the x3 aperture factor. Star positions follow the cube's pair of fibre
+  positions when the two pairs differ, and, with fewer than three detected stars, the light of two or more stars
+  that agree on an offset.
+
+### Fixed (IFU: a star's mask row emptied the star's own patch, 2026-12-29)
+
+- ExGal applied every mask row to every row. The mask of a star (`flag = 4`) is no longer applied to the patch
+  centred on that star.
+
+### Added (IFU: margin round the seg2d patches, and what is left to the line search, off by default, 2026-12-28)
+
+- IFU: the exclusion map measures the noise of the whole-field row from the exposure differences when given.
+- `seg2d_margin` (`--seg2d_margin`, default off): every seg2d ellipse holds its detected pixels and a margin round them
+  (one fibre diameter, or the PSF of the image when wider); an ellipse that does already stays, none gets smaller.
+- `aps_ifu_exclusion.exclude_map`: the pixels the line search leaves alone, by geometry only: every detection ellipse
+  with its margin, the star mask rows, and of the whole-field row only the pixels whose light is above the noise.
+
 ### Changed (explorer: speed, memory and plots, 2026-12-29; doc/aps_explorer.md)
 
 - The explorer reads from an `_APS.fits` product only the spectra of the selected target, not the whole file, and keeps one copy
@@ -189,6 +315,57 @@ results of the IFU. Products made before must not be mixed with new ones.
   unbinned cube are freed when no longer needed, to keep seg3d's memory within the preparation job's.
 - APSOB renames the per-spaxel line curves of the second arm to the ids of the first cube as it does its spaxels.
 - Products of observations whose arm cubes differ in size, made before this fix, need a rerun.
+
+### Fixed (IFU: fibres are placed on the cube by the pair of position columns the cube was built with, 2026-12-28)
+- A single exposure has TARGRA/TARGDEC and FIBRERA/FIBREDEC. APS placed fibres on cubes (spaxel-weighted LSF, noise
+  images, L1 preview) by TARGRA/TARGDEC, while the cube is built from FIBRERA/FIBREDEC, and on some observations the
+  two differ by several arcsec. New `aps_ifu_positions`: where they agree (0.26 arcsec) nothing changes; where they
+  differ the fibres are placed by the pair the cube itself was built with (found from where the cube has data), the
+  observation is reported, and the patch tables get the header cards APSPOSOF (offset), APSPOSCU (pair the cube
+  follows), APSPOSPL (pair used), APSPOSGE (pair the plate geometry supports), APSPOSGA
+  (pair Gaia stars support), CASUVERS, CASUDATE and DATE-OBS. The world coordinates of a cube are never changed, and
+  positions written to products are as before.
+
+### Added (IFU seg2d benchmark options, development tool, 2026-12-28)
+
+- `tools/ifu_bench_seg2d.py` runs the seg2d options of the benchmark on one field: four images (today's white, the
+  PSF-filtered one, three source spectra, chi of six bands) times three detections (two passes, one pass without
+  deblending, three smoothing scales), all under the blend rule. `aps_ifu_segment_options`; the pipeline does not use it.
+- Its `--sky` choices: `today`, `min` (at most the sky fibres' median), `zero` (no level from the image; a level only
+  where the image's median is significantly negative; `--noise` takes the noise from the variance maps, the variance
+  plus the sky-fibre scatter, or the exposure-difference images).
+- Its `--field-parent` (off by default): where light fills the field, one row over the whole footprint (`field`)
+  is added as the parent; the other detections stay as they are.
+
+### Added (IFU seg2d: detected areas, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
+- `--seg2d_region segment` (IFU setting `seg2d_region`; default `ellipse`, today): detection and area of every
+  seg2d patch from `aps_ifu_segment`; ExGal and Gal apply no size factor to these rows.
+- Step 1: fibres are placed on the cube by the pair of columns the cube was built with (the fix above).
+- Step 2, slit residual of the white image (blue arm). Per exposure, the sky-subtracted continuum of the sky fibres
+  in per cent of the subtracted sky, smoothed along the slit, with the width chosen by leaving one sky bundle out and
+  bundles with light clipped. It is applied only if it predicts the left-out bundles better than no correction by more
+  than the jackknife uncertainty of that gain (paired mean square per bundle). The error left is returned as the sky
+  error; an exposure the gate refuses gets the pooled value of 1.1 per cent. `load_arms` takes `skysub=False`.
+  On 8 development observations (23 blue exposures) the gate applied it to 13 and lowered the object-block rms in all
+  13; on the red arm it is not used.
+- Step 3, noise of the filtered white image: the local rms (disc of radius 2 PSF widths) of the filtered
+  exposure-difference images, fibres at FIBRERA/FIBREDEC; with one exposure the variance of the white image with the
+  shared-fibre factor. The filter is gap-aware: the kernel average of the data under it.
+- Step 4, detection on the gap-aware S/N map: sep with no filter of its own, masked only outside the field outline.
+  The threshold is the lowest, not below the Gaussian value, with at most 0.5 false detections per field on the
+  exposure-difference images, counted where the real image shows no source.
+- Step 5, large objects first: the gap-aware median of the image in a circle of radius 2 PSF widths, its noise from
+  the same median of the difference images and the error of the sky level in quadrature; no deblending, at least the
+  area of the circle.
+- Step 6, compact objects: SEP with its default deblending on the image minus that median. The detection at the centre
+  of a large object is part of it; the others are judged by the blend rule below.
+- Blends: every region found without deblending is a patch and keeps all its pixels; a component is a further patch,
+  sharing them, only when the split is secure (apart by more than the PSF, above the saddle by the detection threshold,
+  seen in both arms). Patch map columns `PARENT` and `BLEND`.
+- The table row of a detected area carries the smallest ellipse around it (pixel corners inside, centre as
+  RA_icrs/DEC_icrs); ExGal and Gal extract it with no size factor; the patch map keeps the detected area.
+- Step 7, the area: the segment joined with one PSF-wide circle, marked truncated at the edge of the field. The patch
+  map has `AREA`, `RULE` and `TRUNCATED`. The growth rules built before this and their constants are removed.
 
 ### Added (IFU: patch map, off by default, 2026-12-28; doc/aps_ifu_prepare.md)
 

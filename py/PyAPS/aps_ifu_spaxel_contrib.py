@@ -71,6 +71,8 @@ from astropy.io import fits
 from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 
+from PyAPS import aps_cube_corrections
+
 # Same caps as aps_l1_preview.py's own provenance walk -- a stacked file
 # realistically has a handful to a couple dozen contributing exposures;
 # these just stop a pathological/circular PROV chain from running away.
@@ -142,29 +144,89 @@ def resolve_single_exposure_files(start_path):
     return resolved
 
 
-def read_fibtable_positions(path):
-    """NSPEC/RA/Dec/status/targuse straight from one file's own FIBTABLE
-    extension. The position is FIBRERA/FIBREDEC, where the fibre was and where CPS puts its light in the cube;
-    TARGRA/TARGDEC (the position asked for, up to several arcsec away) only when a file lacks them, or for the
-    former behaviour with the environment variable APS_LSF_FIBRE_POSITION=TARG. Otherwise the same columns `aps_utils.gen_targlist`'s MOS/MOSLIFU/
-    MOSMIFU branch reads (`Nspec`/`TARGRA`/`TARGDEC`/`STATUS`/`TARGUSE`),
-    read directly here via a plain headers-plus-one-small-table open
-    rather than routed through APSOB's own, far more expensive, full
-    per-target processing pipeline."""
+_DECIMALS = 8               # degrees: two positions are one fibre to this many decimals
+_PAIRS = {"TARG": ("TARGRA", "TARGDEC"), "FIBRE": ("FIBRERA", "FIBREDEC")}
+
+
+def fibre_columns(path):
+    """the position columns, NSPEC, STATUS and TARGUSE of one file's FIBTABLE, and its OBSMODE"""
     with fits.open(path, memmap=True, lazy_load_hdus=True) as hdul:
-        fib = hdul["FIBTABLE"].data
-        try:
-            nspec = np.asarray(fib["NSPEC"], dtype=np.int64)
-        except KeyError:
-            nspec = np.asarray(fib["Nspec"], dtype=np.int64)
-        have = {c.upper() for c in fib.columns.names}
-        asked = os.environ.get("APS_LSF_FIBRE_POSITION", "").strip().upper() == "TARG"
-        name = "FIBRE" if {"FIBRERA", "FIBREDEC"} <= have and not asked else "TARG"
-        ra = np.asarray(fib[name + "RA"], dtype=np.float64)
-        dec = np.asarray(fib[name + "DEC"], dtype=np.float64)
-        status = np.char.strip(np.char.upper(np.asarray(fib["STATUS"]).astype(str)))
-        targuse = np.char.strip(np.char.upper(np.asarray(fib["TARGUSE"]).astype(str)))
-    return nspec, ra, dec, status, targuse
+        mode = str(hdul[0].header.get("OBSMODE", "")).strip().upper()
+        table = hdul["FIBTABLE"].data
+        number = "NSPEC" if "NSPEC" in table.columns.names else "Nspec"
+        out = {"OBSMODE": mode, "NSPEC": np.asarray(table[number], dtype=np.int64)}
+        for name in ("TARGRA", "TARGDEC", "FIBRERA", "FIBREDEC"):
+            if name in table.columns.names:
+                out[name] = np.asarray(table[name], dtype=np.float64)
+        for name in ("STATUS", "TARGUSE"):
+            if name in table.columns.names:
+                out[name] = np.char.strip(np.char.upper(np.asarray(table[name]).astype(str)))
+    return out
+
+
+def position_offset(files):
+    """(east, north) in arcsec: the median of TARG minus FIBRE over the object fibres of the single files"""
+    east, north = [], []
+    for path in files:
+        table = fibre_columns(path)
+        if "FIBRERA" not in table or "TARGRA" not in table:
+            continue
+        use = table["TARGUSE"] == "T"
+        cos = np.cos(np.radians(table["FIBREDEC"][use]))
+        east.append((table["TARGRA"][use] - table["FIBRERA"][use]) * cos * 3600.0)
+        north.append((table["TARGDEC"][use] - table["FIBREDEC"][use]) * 3600.0)
+    if not east:
+        return 0.0, 0.0
+    east, north = np.concatenate(east), np.concatenate(north)
+    if not np.isfinite(east).any():
+        return 0.0, 0.0
+    return float(np.nanmedian(east)), float(np.nanmedian(north))
+
+
+def match_fibres(files, ra, dec, pair="TARG"):
+    """(ra, dec, nspec) by FIBRERA/FIBREDEC of spaxels known by their positions in the columns of `pair`.
+
+    files : the single files of one exposure. A spaxel that no fibre, or two fibres at different places, answer to
+    gets NaN and nspec -1.
+    """
+    columns = _PAIRS[pair]
+    known = {}
+    for path in files:
+        table = fibre_columns(path)
+        for i in range(table["NSPEC"].size):
+            key = (round(float(table[columns[0]][i]), _DECIMALS), round(float(table[columns[1]][i]), _DECIMALS))
+            value = (float(table["FIBRERA"][i]), float(table["FIBREDEC"][i]), int(table["NSPEC"][i]))
+            if known.setdefault(key, value) not in (value, None):
+                known[key] = None       # two fibres at one position
+    out_ra, out_dec = np.full(len(ra), np.nan), np.full(len(ra), np.nan)
+    nspec = np.full(len(ra), -1, dtype=int)
+    for i, (r, d) in enumerate(zip(ra, dec)):
+        if not (np.isfinite(r) and np.isfinite(d)):
+            continue
+        found = known.get((round(float(r), _DECIMALS), round(float(d), _DECIMALS)))
+        if found is not None:
+            out_ra[i], out_dec[i], nspec[i] = found
+    return out_ra, out_dec, nspec
+
+
+def default_pair():
+    """"FIBRE", or "TARG" with the environment variable APS_LSF_FIBRE_POSITION=TARG (the former behaviour)"""
+    return "TARG" if os.environ.get("APS_LSF_FIBRE_POSITION", "").strip().upper() == "TARG" else "FIBRE"
+
+
+def read_fibtable_positions(path, pair=None):
+    """NSPEC/RA/Dec/status/targuse straight from one file's own FIBTABLE, read directly via a plain
+    headers-plus-one-small-table open rather than routed through APSOB's own, far more expensive, full per-target
+    processing pipeline. The position is FIBRERA/FIBREDEC, where the fibre was and where CPS puts its light in the
+    cube; TARGRA/TARGDEC (the position asked for, up to several arcsec away) for a file or a fibre without them, and
+    with pair="TARG" (default_pair, aps_ifu_positions.placement_column)."""
+    table = fibre_columns(path)
+    ra, dec = table["TARGRA"], table["TARGDEC"]
+    if (pair or default_pair()) == "FIBRE" and "FIBRERA" in table and "FIBREDEC" in table:
+        good = np.isfinite(table["FIBRERA"]) & np.isfinite(table["FIBREDEC"])
+        ra = np.where(good, table["FIBRERA"], ra)
+        dec = np.where(good, table["FIBREDEC"], dec)
+    return table["NSPEC"], ra, dec, table["STATUS"], table["TARGUSE"]
 
 
 def resolve_single_exposure_fibres(infname, active_status=("A",)):
@@ -191,12 +253,19 @@ def resolve_single_exposure_fibres(infname, active_status=("A",)):
     `contributing_fibre_weights` handles as "no candidate fibres" (every
     spaxel falls back to global), not an error.
     """
+    from PyAPS import aps_ifu_positions       # it reads through this module
+
     single_paths = resolve_single_exposure_files(infname)
+    pair = aps_ifu_positions.placement_column([infname]) if single_paths else default_pair()
+    # the spaxels are given on the sky: with the proper-motion shift of the cube its fibres move along
+    move = aps_cube_corrections.position_shift(str(infname)) if single_paths and pair == "FIBRE" else (0.0, 0.0)
 
     nspec_parts, ra_parts, dec_parts = [], [], []
     for path in single_paths:
         try:
-            nspec, ra, dec, status, _targuse = read_fibtable_positions(path)
+            nspec, ra, dec, status, _targuse = read_fibtable_positions(path, pair)
+            if any(move):
+                ra, dec = ra + move[0], dec + move[1]
         except Exception:
             continue
         good = np.isin(status, list(active_status)) & np.isfinite(ra) & np.isfinite(dec)

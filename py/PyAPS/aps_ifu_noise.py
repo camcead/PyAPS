@@ -15,7 +15,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from scipy import ndimage
 
-from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_spaxel_contrib
+from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_layered, aps_ifu_positions, aps_ifu_spaxel_contrib
 
 FIBRE_RADIUS = 1.3          # arcsec
 LARGE_SCALE_ARCSEC = 4.0    # Gaussian sigma of the light taken off before scatters are compared
@@ -43,17 +43,46 @@ def exposure_groups(stack_files) -> list[list[str]]:
     return groups + [[single] for single in alone]
 
 
-def exposure_fibres(files, **apsob_flags) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def on_array(ra, dec, targuse, reach=5.2):
+    """fibres of the LIFU array, by position: the group of fibres linked by less than `reach` arcsec (two fibre
+    diameters) that holds more than half of all. TARGUSE = S also marks fibres INSIDE the array that L1 took for its
+    sky; they are in the cube like any other. Without such a group (mIFU): the fibres not marked S."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    ra, dec = np.asarray(ra, float), np.asarray(dec, float)
+    targuse = np.char.strip(np.char.upper(np.asarray(targuse).astype(str)))
+    ok = np.flatnonzero(np.isfinite(ra) & np.isfinite(dec))
+    plain = targuse != "S"
+    if len(ok) < 2:
+        return plain
+    d_ra = (ra[ok] - ra[ok][0] + 180.0) % 360.0 - 180.0
+    places = np.column_stack([d_ra * np.cos(np.radians(np.median(dec[ok]))), dec[ok]]) * 3600.0
+    pairs = cKDTree(places).query_pairs(reach, output_type="ndarray")
+    link = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(ok),) * 2)
+    _n, group = connected_components(link, directed=False)
+    size = np.bincount(group)
+    if size.max() <= 0.5 * len(ok):
+        return plain
+    out = np.zeros(len(ra), bool)
+    out[ok[group == size.argmax()]] = True
+    return out
+
+
+def exposure_fibres(files, pair="TARG", **apsob_flags) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(ra, dec, value) of the object fibres of one exposure; value is the fibre's white-light flux."""
-    arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, **apsob_flags)
+    arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, pair=pair, **apsob_flags)
     white = aps_ifu_collapse.collapse_spectra(arms)
-    use = np.isfinite(white.image) & np.isfinite(ra) & np.isfinite(dec) & (targuse != "S")
+    use = np.isfinite(white.image) & np.isfinite(ra) & np.isfinite(dec)
+    # S also marks fibres inside the array (told by position with fibre_placement = auto)
+    use &= on_array(ra, dec, targuse) if aps_ifu_positions.follows_cube() else targuse != "S"
     return ra[use], dec[use], white.image[use]
 
 
 def grid_fibres(ra, dec, value, header: fits.Header, shape) -> np.ndarray:
     """Fibre values on the cube grid (overlap-area weights); NaN where no fibre reaches."""
-    wcs = WCS(header).celestial
+    wcs = WCS(aps_cube_corrections.as_built(header)).celestial
     ny, nx = shape
     yy, xx = np.indices(shape)
     sky = wcs.pixel_to_world(xx.ravel(), yy.ravel()).icrs
@@ -85,7 +114,7 @@ def signed_images(exposures, reference: np.ndarray, header: fits.Header, shape) 
     patterns = sign_patterns(len(exposures))
     if not patterns:
         return []
-    wcs = WCS(header).celestial
+    wcs = WCS(aps_cube_corrections.as_built(header)).celestial
     pixel = float(np.sqrt(abs(np.linalg.det(wcs.pixel_scale_matrix))))  # degrees
     smooth = aps_ifu_layered.smooth_image(reference, 0.5 / 3600.0 / pixel)
     ra, dec, rest, which = [], [], [], []
@@ -143,9 +172,11 @@ def scale_to(noise_images, white: np.ndarray, mask: np.ndarray | None, pixscale:
 def field_noise_images(stack_files, reference: np.ndarray, header: fits.Header, **apsob_flags) -> list[np.ndarray]:
     """Unscaled noise images of one field; [] when it has fewer than two usable exposures."""
     exposures = []
+    pair = aps_ifu_positions.cube_pair(stack_files) if aps_ifu_positions.follows_cube() else "TARG"
     for files in exposure_groups(stack_files):
         try:
-            exposures.append(exposure_fibres(files, **apsob_flags))
+            exposures.append(exposure_fibres(
+                files, pair=pair, **aps_ifu_collapse.flags_for(files, stack_files, apsob_flags)))
         except Exception as err:
             print("WARNING: noise image: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
     return signed_images(exposures, reference, header, reference.shape)

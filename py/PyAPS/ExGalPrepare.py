@@ -265,10 +265,17 @@ def cube_cards(infiles, flux_factor):
     primary = fits.getheader(infiles[0], 0)
     dx, dy = aps_cube_corrections.wcs_offset(header, primary)
     scale = list(flux_factor.values())[0] if flux_factor else 1.0
+    d_ra, d_dec = aps_cube_corrections.position_shift(infiles[0], primary)
+    moved = {}
+    if d_ra or d_dec:
+        east = d_ra * np.cos(np.radians(float(header["CRVAL2"]))) * 3600.0
+        moved = {"APSPMDE": (round(float(east), 3), "APS: arcsec moved east (target proper motion)"),
+                 "APSPMDN": (round(float(d_dec * 3600.0), 3), "APS: arcsec moved north")}
     return {
         "APSFSCAL": (float(scale), "APS: factor applied to cube spaxel flux"),
         "APSWCSDX": (float(dx), "APS: pixels added to cube CRPIX1"),
         "APSWCSDY": (float(dy), "APS: pixels added to cube CRPIX2"),
+        **moved,
     }
 
 

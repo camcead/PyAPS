@@ -2,10 +2,11 @@
 fibre-footprint floor, patch tally. Synthetic images, no data files needed (needs numpy, scipy, astropy, sep)."""
 import io
 import json
-import pathlib
+import re
 
 import numpy as np
 import pytest
+from test_ifu_seg2d_stage import stage_on  # noqa: F401 - fixture
 
 sep = pytest.importorskip("sep")
 pytest.importorskip("astropy")
@@ -13,8 +14,6 @@ pytest.importorskip("scipy")
 
 from PyAPS import aps_ifu_seg3d as sg                      # noqa: E402
 from PyAPS.aps_ifu_patch_report import PatchTally          # noqa: E402
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def fibre_mosaic(seed=0, n_bright=(4500.0, 2500.0), real=(30.0, 12.0), offset=8000.0, sigma=9500.0, side=170, pitch=7):
@@ -133,15 +132,24 @@ def test_patch_tally_writes_json(tmp_path):
     assert data["attempted"] == 1 and data["written"] == 1 and data["yield"] == 1.0
 
 
-def test_pipeline_wiring_is_in_place():
-    prep = (ROOT / "py/PyAPS/aps_ifu_prepare.py").read_text()
-    assert "robust_background(extc_clean" in prep and "SEG2D_SUMMARY" in prep and "max_targets" in prep
-    assert "sep.Background(extc_data" not in prep, "object_extract must not use the plain sep.Background any more"
-    for stage in ("aps_ifu_ExGal", "aps_ifu_Gal"):
-        src = (ROOT / "py/PyAPS" / (stage + ".py")).read_text()
-        assert "PatchTally" in src and "tally.finish()" in src and "tally.written()" in src
-    seg = (ROOT / "py/PyAPS/aps_ifu_seg3d.py").read_text()
-    assert seg.count("sep.Background(") <= 3, "sep.Background only inside robust_background"
+def test_the_stage_takes_the_robust_sky_reports_and_keeps_the_brightest(stage_on, monkeypatch, capsys):
+    """the wiring, by what the stage gives (how ExGal and Gal count their patches: test_ifu_patch_pool)"""
+    image, _strong = fibre_mosaic(n_bright=(300000.0, 200000.0, 100000.0), real=(), side=120)
+
+    def patches(**options):
+        table = stage_on(image, **options).patch_table
+        return [r["id"] for r in table if str(r["type"]).strip() == "T"], capsys.readouterr().out
+
+    found, out = patches()
+    summary = json.loads(re.search(r"SEG2D_SUMMARY (\{.*\})", out).group(1))
+    assert len(found) == 3 and summary["max_targets"] == 150
+    assert len(patches(max_targets=2)[0]) == 2
+
+    def plain(data, mask=None, bw=64, bh=64, **kw):          # what the stage did before: noise of the fibre mosaic as patches
+        sky = sep.Background(data, mask=mask, bw=bw, bh=bh)
+        return sky, sky.globalrms, {}
+    monkeypatch.setattr(sg, "robust_background", plain)
+    assert len(patches()[0]) != 3
 
 
 def test_the_minimum_area_is_never_below_the_floor_given():

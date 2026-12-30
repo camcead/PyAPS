@@ -58,7 +58,7 @@ from PyAPS.aps_ifu_utils import (
 from PyAPS.aps_L2merge import ifuExGalL2merge
 from PyAPS.aps_utils import APSOB, apply_redshift_to_fwhm_corrected, gen_targlist
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
-from PyAPS.aps_ifu_size import aperture_factor, count_target_sources, isophotal_apertures
+from PyAPS.aps_ifu_size import STAR_MASK_FLAG, aperture_factor, count_target_sources, isophotal_apertures, mask_rows_of
 from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap
 from PyAPS import IFUExGalEMIPPXF, IFUExGalLS, IFUExGalPPXF
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
@@ -1300,7 +1300,9 @@ def ifu_ExGal(
         # Mask areas from type=M rows (skip in patch_array mode)
         mask_patch_area = None
         if not patch_array_mode:
-            mask_rows = wp_table[wp_table["type"] == "M"]
+            mask_rows = mask_rows_of(trgs, wp_table)
+            if patch_map.keep_stars:          # seg2d_keep_star_pixels: star pixels stay in the analysis
+                mask_rows = [m for m in mask_rows if float(m["flag"]) != STAR_MASK_FLAG]
             if len(mask_rows) > 0:
                 mask_patch_area = [
                     [float(m["RA_icrs"]), float(m["DEC_icrs"]),
@@ -1324,10 +1326,12 @@ def ifu_ExGal(
 
         exclusive = exclusive_apertures(wp_table, trgs) if exclusive_spaxels and not patch_array_mode else None
 
-        region = patch_map.aps_ids(patch_area)
+        region, patch_area, is_area = patch_map.for_row(trgs, patch_area)
+        if is_area:
+            exclusive = None     # the ellipse of a detected area is taken whole, also where it shares spaxels
         if patch_map.path is not None:
-            print("** ExGAL: id=%d  spaxels from the %s" % (trgs["id"], "patch map" if region is not None
-                                                            else "ellipse (not in the patch map)"))
+            source = "analysis area of the patch map" if is_area and region is not None else "ellipse around the detected area" if is_area else "patch map" if region is not None else "ellipse (not in the map)"
+            print("** ExGAL: id=%d  spaxels from the %s" % (trgs["id"], source))
 
         tasks.append({
             "id": int(trgs["id"]), "z": z, "zerr": zerr, "zwarn": zwarn, "class_value": class_value,

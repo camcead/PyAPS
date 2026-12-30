@@ -13,6 +13,11 @@ SHAPE = (200, 200)
 RA0, DEC0 = 150.0, 30.0
 
 
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch):
+    monkeypatch.setattr(cat.time, "sleep", lambda seconds: None)
+
+
 def make_wcs():
     wcs = WCS(naxis=2)
     wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]

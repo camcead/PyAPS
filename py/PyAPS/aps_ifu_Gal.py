@@ -39,6 +39,7 @@ from PyAPS.aps_ifu_utils import (
 )
 from PyAPS.aps_L2merge import ifuGalL2merge
 from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap
+from PyAPS.aps_ifu_size import STAR_MASK_FLAG, mask_rows_of
 from PyAPS.aps_utils import APSOB, fix_non_unicode_string, gen_targlist
 from PyAPS import ExGalPrepare as ExGalPrepare
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
@@ -768,14 +769,21 @@ def ifu_Gal(
 
         exclusive = exclusive_apertures(wp_table, trgs) if exclusive_spaxels and not patch_array_mode else None
 
-        region = patch_map.aps_ids(patch_area)
+        region, patch_area, is_area = patch_map.for_row(trgs, patch_area)
+        if is_area:
+            exclusive = None     # the ellipse of a detected area is taken whole, also where it shares spaxels
         if patch_map.path is not None:
-            print("** GAL: id=%d  spaxels from the %s" % (trgs["id"], "patch map" if region is not None
-                                                          else "ellipse (not in the patch map)"))
+            source = "analysis area of the patch map" if is_area and region is not None else "ellipse around the detected area" if is_area else "patch map" if region is not None else "ellipse (not in the map)"
+            print("** GAL: id=%d  spaxels from the %s" % (trgs["id"], source))
+
+        # excluded stars (mask rows of flag 4) are not in any spectrum, as in ExGal
+        stars = [] if patch_array_mode or patch_map.keep_stars else [m for m in mask_rows_of(trgs, wp_table) if float(m["flag"]) == STAR_MASK_FLAG]
+        mask_patch_area = [[float(m["RA_icrs"]), float(m["DEC_icrs"]), float(m["A_world"]) * 3600.0,
+                            float(m["B_world"]) * 3600.0, float(m["angle"])] for m in stars] or None
 
         tasks.append({
             "id": int(trgs["id"]), "z": z, "zerr": zerr, "zwarn": zwarn, "class_value": class_value,
-            "patch_area": patch_area, "region": region,
+            "patch_area": patch_area, "region": region, "mask_patch_area": mask_patch_area,
             "exclusive": exclusive,
             "cost": pool.estimate_bins(patch_area[2], patch_area[3]),
         })
@@ -840,7 +848,7 @@ def _run_gal_patch(task, inner, ctx):
             wlranges=ctx["wlranges"], aps_ids=ctx["aps_ids"],
             targsrvy=ctx["targsrvy"], targclass=ctx["targclass"],
             mask_aps_ids=ctx["mask_aps_ids"],
-            area=patch_area, mask_areas=None,
+            area=patch_area, mask_areas=task.get("mask_patch_area"),
             exclusive=task.get("exclusive"),
             region=task.get("region"),
             sens_corr=ctx["sens_corr"], mask_gaps=ctx["mask_gaps"],

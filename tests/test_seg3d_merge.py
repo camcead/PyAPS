@@ -1,14 +1,11 @@
 """seg3d: group purity scan settings, purity threshold grid and merged-list duplicates (synthetic data only)."""
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
+import pytest
 from astropy.io import fits
 
 from PyAPS import aps_ifu_seg3d as sg
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def _cube(nwave=60, ny=24, nx=24, seed=3):
@@ -44,8 +41,26 @@ def test_group_purity_scan_uses_the_configured_minimum_number_of_lines(monkeypat
     assert _run(monkeypatch, group_min_lines=3)[1]["min_lines"] == 3
     assert _run(monkeypatch)[1]["min_lines"] == 2
     assert _run(monkeypatch, group_min_lines=None)[1]["min_lines"] == 2    # group path off: scan still reported
-    text = (ROOT / "py/PyAPS/aps_ifu_prepare.py").read_text()
-    assert "group_min_lines=seg3d_merge_group_min_lines,\n            )\n            candidates_fname" in text
+
+
+@pytest.mark.parametrize("lines", [2, 3, None])
+def test_the_stage_gives_the_configured_minimum_number_of_lines_to_seg3d(tmp_path, monkeypatch, lines):
+    from PyAPS import aps_ifu_prepare
+    seen, params = {}, tmp_path / "params.json"
+    params.write_text("{}")
+    _patch_table().write(tmp_path / "x_targets.fits")
+
+    def run_seg3d(*args, **kwargs):
+        seen.update(kwargs)
+        raise ValueError("seen enough")
+
+    monkeypatch.setattr(sg, "run_seg3d", run_seg3d)
+    monkeypatch.setattr(aps_ifu_prepare.aps_ifu_collapse, "hole_fraction", lambda *a, **k: 0.0)
+    with pytest.raises(RuntimeError, match="seen enough"):
+        aps_ifu_prepare.ifu_worker_prepare([str(tmp_path / "a.fit")], "x", str(tmp_path) + "/",
+                                           str(tmp_path / "x_targets.fits"), IFU_params=str(params), seg2d=False,
+                                           seg3d=True, class_patch=False, seg3d_merge_group_min_lines=lines)
+    assert seen["group_min_lines"] == lines
 
 
 def test_purity_scan_reaches_above_the_shipped_merge_floors(monkeypatch):

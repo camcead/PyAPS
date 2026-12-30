@@ -4,6 +4,11 @@ import pytest
 
 from PyAPS import aps_ifu_catalog as cat
 
+
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch):
+    monkeypatch.setattr(cat.time, "sleep", lambda seconds: None)
+
 MJD_2026 = 61084.0        # about 2026.1
 
 
@@ -184,3 +189,19 @@ def test_a_catalogue_that_cannot_be_saved_is_still_returned(tmp_path):
     stars, provenance = cat.get_catalogue(150.0, 30.0, 0.02, tmp_path / "missing" / "x.json",
                                           query=lambda *a: ([source()], "service", "query"))
     assert len(stars) == 1 and provenance["n_rows"] == 1
+
+
+def test_a_busy_archive_is_asked_once_more(tmp_path, monkeypatch):
+    waits, calls = [], []
+    monkeypatch.setattr(cat.time, "sleep", waits.append)
+
+    def query(ra, dec, radius):
+        calls.append(1)
+        if len(calls) == 1:
+            raise cat.CatalogueError("HTTP Error 503")
+        return [], "service", "query"
+
+    table, provenance = cat.get_catalogue(150.0, 30.0, 0.02, str(tmp_path / "g.json"), query=query)
+    assert table is not None and "error" not in provenance and waits == [cat.RETRY_SECONDS] and len(calls) == 2
+    again, _provenance = cat.get_catalogue(150.0, 30.0, 0.02, str(tmp_path / "g.json"), query=None)
+    assert len(again) == 0

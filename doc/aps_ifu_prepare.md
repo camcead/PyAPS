@@ -1492,6 +1492,123 @@ ellipse: a row edited by hand, another `gal_aperture_factor`, a table without th
 ellipses as before. Classification is not changed: it extracts a small circle of its own at the patch position. The
 header of a patch product records the ellipse of the patch.
 
+### Margin round the patches (`seg2d_margin`, off by default)
+
+`--seg2d_margin True` makes every seg2d ellipse hold its detected pixels and a margin round them: one fibre diameter
+(2.6" for the LIFU), or the PSF width of the white image when that is wider. An ellipse that does already stays as it
+is. Otherwise, with `seg2d_region = ellipse` both axes are scaled until it does, and with `segment` the smallest ellipse
+round the area plus margin is taken. None gets smaller. The patch table header then has `APSMARG` (arcsec).
+
+`aps_ifu_exclusion.exclude_map(patch_table, header, shape, image=white, error=white_error, psf_arcsec=...)` gives the
+pixels the line search (seg3d) leaves alone, True = not searched: every detection ellipse with its margin, the star mask
+rows, and of the whole-field row only the pixels whose light is above the noise (with the margin). `image` is the white
+image with no sky level taken off; only a negative median of it (a sky subtracted too strongly) is taken off. `cap` (radius in PSF widths) limits what a compact patch excludes; no value is set.
+
+With `noise_images=` (the exposure-difference images, `aps_ifu_segment.noise_images`) the noise of the lit pixels is
+measured from the data. Without them it comes from the variance, which can be several times too small: on one development
+field full of stars the variance calls 92 % of the field lit and the exposure differences 19 %.
+
+### Fibre noise and point sources from the fibres (`seg2d_fibre_noise`, `seg2d_beam`, off by default)
+
+Both work beside the patch table and change neither it nor a spectrum (aps_ifu_beam). They read the single exposures
+behind the cube with APSOB. An mIFU bundle is left alone.
+
+`--seg2d_fibre_noise True` records in `<head>_seg2d_summary.json`, key `fibre_noise`:
+
+- the gain and offset of each exposure: offset from the faintest fibres, gain from the light of each exposure over the
+  same patches of sky; no gain is taken where fewer than 30 fibres have light;
+- the fibres left out: more light than the other exposures allow for a source anywhere on them
+  and than any of their fibres within 2.5" has, or far below the sky (twice the
+  value Gaussian noise gives once per field, about 7 sigma);
+- the noise of a fibre, `sigma^2 = (f e)^2 + (c L)^2`: `e` its variance error, `L` the light around it, `f` measured from
+  overlapping fibres and sky fibres, `c` = 0.05.
+
+On made-up fields with three or more stars the gains come back within about 10 per cent.
+
+`--seg2d_beam True` adds `<head>_beam_sources.fits`. At every pixel a point source plus a tilted plane (the local sky or
+galaxy light) is fitted; the noise comes from images made of the residuals of fibres with no source near. The threshold
+leaves 0.5 false peaks per noise image, and a second limit, on the S/N with the best exposure left out, is the value
+that finds most made-up sources in this field's noise. The header records both and the S/N at which 50 and 90 per cent
+of made-up sources are found.
+
+### Parents and children (`seg2d_region = parents`, `seg2d_children`, off by default)
+
+Detection, areas and ellipses from the fibres of the single exposures (aps_ifu_beam). It needs `seg2d_white_src: APS` and
+`seg2d_mode: sep`, and switches the patch map on. On a field with holes (more than 10% never
+observed) neither `parents` nor `segment` is used: ellipses on the interpolated image, with a warning.
+
+A **parent** is a connected region joined from: where a point source over a local plane is above its threshold, a disc of
+one beam on each, and where the light without a plane is above its threshold if that light is mostly smooth (half or more
+stays after a median over two beam widths; less means the wings of stars, which would join a whole star field). The two
+detections share the 0.5 false peaks per noise image. A point source that only one exposure shows (a star in a
+three-point dither) is kept when both arms show it. There is no deblending. The row is the smallest ellipse that holds
+every pixel of the region and a margin of one fibre (the seeing, when wider). The ellipse is what ExGal and Gal extract:
+no factor of 8, 3 or 0.5 (the patch map marks the row as an area). `seg2d_max_targets` only warns here.
+
+With `seg2d_children` a source inside a parent gets a patch of its own (a **child**: a disc of one beam and the margin)
+when it has a peak in each arm, lies one beam or more from a brighter child and the light dips between the two (a peak
+found on the slope of a galaxy is none). The parent keeps every pixel. Where the
+parent holds no smooth light, or is a star cluster (ten catalogued stars or more, and one per twenty beam areas), every
+such source is a child when there are two or more. On a galaxy only compact sources away from its middle are: stars and
+knots. A parent with a source that has no patch of its own is marked as a possible blend.
+
+A foreground star is cut from the galaxy patch with `seg2d_gaia_mode = catalog` and `seg2d_star_patches`; without a
+catalogue it is a child and the galaxy patch keeps its light.
+
+### Detected areas (`seg2d_region = segment`, off by default)
+
+With `seg2d_region: "segment"` the detection and the area of each seg2d patch come from aps_ifu_segment, in place of a
+SEP pass and an ellipse `seg2d_radii_factor` times the moments. It needs the APS white image (`seg2d_white_src: APS`)
+and `seg2d_mode: sep`.
+
+1. **Sky along the slit (blue arm, white image only).** Per exposure, the continuum left on the sky fibres, as a share of
+   the subtracted sky, is smoothed along the slit. It is applied only if, leaving one sky bundle out at a time, it
+   predicts the bundles better than no correction by more than the jackknife uncertainty of that gain. The error left
+   goes into the noise of large objects; a refused exposure gets the pooled value. Spectra are not changed.
+2. **Noise.** Local rms of the filtered exposure-difference images; with one exposure, the variance of the white image
+   with the shared-fibre factor. The filter is gap-aware (the kernel average of the data under it), and the only mask
+   is what lies outside the field outline.
+3. **Large objects first:** the median of the image in a circle of radius 2 PSF widths, no deblending.
+4. **Everything else:** SEP on the image minus that median, once without and once with its default deblending. The
+   detection at the centre of a large object is part of it.
+5. **Blends.** No spectrum is altered to separate sources and no pixel is taken from a region. Every region found without
+   deblending is a patch with all its pixels, or part of the large object it lies on. A component of it (or a detection on
+   a large object) is a patch of its own, sharing those pixels, only when the split is secure: its peak is more than one
+   PSF width from the others, stands above the highest saddle towards them by the detection threshold, and by 2 sigma in
+   the image of each arm separately (so never with one arm). Otherwise the region alone, flagged "possible blend".
+   Not yet used as evidence: a second secure redshift, a Gaia star with parallax or proper motion.
+6. **Area:** the region joined with one PSF-wide circle at the centre (the circle takes no pixel of another patch). It is
+   marked truncated where it touches the edge of the field. PSF: measured on the image, between 2.6 arcsec (the fibre)
+   and 5.
+
+Thresholds are the lowest, not below the Gaussian value, with at most 0.5 false detections per field on the
+exposure-difference images, counted where the real image shows no source: the rate says nothing about places on bright
+sources. `SEG2D_SUMMARY` records the thresholds, the detections on noise images that fall on real ones, and the gate of
+every exposure.
+
+**The table row** of a detected area carries the smallest ellipse around it (every pixel corner inside; `RA_icrs`,
+`DEC_icrs` are the centre of the ellipse, `A_world`, `B_world` its full axes), set after the field rules have run. ExGal
+and Gal extract that ellipse as it is, with no size factor, so a patch takes what else lies inside it: the log gives per
+patch the share of the ellipse outside the area and the other patch centres it holds. Exclusions use the type `M` rows,
+which cut every patch of the field, so they are only for what no patch should contain. What uses these columns sees the
+larger ellipse: the classification circle sits at its centre; the cube preview draws it; seg3d's "inside an existing
+patch" test should use the area instead (`aps_ifu_patchmap.PatchRegions.area_mask`; not yet changed there).
+
+The patch map (switched on with it) carries the areas (`AREA`, `RULE` = large or compact, `TRUNCATED`, `PARENT` = id
+of the patch it is inside, else 0, `BLEND`). Fluxes of a patch and of one inside it must not be added: they share
+spaxels. Rows
+without an area (the field row, seg3d rows, masks) are unchanged. Classification still extracts its own small circle.
+Not done: light weights in the spectra.
+
+### Fibre positions on the cube
+
+A single exposure has TARGRA/TARGDEC and FIBRERA/FIBREDEC. Where they agree, nothing is done. Where they differ
+(aps_ifu_positions) FIBRERA/FIBREDEC is used; the setting `fibre_placement: auto` takes the pair the cube itself was
+built with, `TARG` the other one, and `seg2d_region: contrast` always the pair of the cube. With `auto` or a region mode
+the observation is reported, and the patch tables carry `APSPOSOF`, `APSPOSCU`, `APSPOSPL`, `APSPOSGE` (the pair the plate geometry supports),
+`APSPOSGA` (Gaia stars), `CASUVERS`, `CASUDATE` and `DATE-OBS`. The world coordinates of a cube are never changed: if
+the cube follows the wrong pair, its positions on the sky are off by `APSPOSOF`.
+
 ---
 
 ## 14. Output Files
@@ -1607,3 +1724,25 @@ gap is properly masked.
 
 *For further information, bug reports, or feature requests open an
 issue on the PyAPS repository.*
+
+### Cold and hot (`seg2d_region = coldhot`, experimental, off by default)
+
+`aps_ifu_coldhot.py`. A cold pass (the image smoothed over 3 beams, no deblending) fixes the large objects; two that
+touch are split only where the smoothed light dips between them. A hot pass (the compact pass of `segment`) finds the
+small ones: inside a large object each is a child, which takes no pixel from it. Masked stars are taken off the
+exposure differences the noise is measured on. The settings (`aps_ifu_coldhot.PARAMS`) are placeholders: they are not
+tuned and nothing is measured with them.
+
+### Local contrast and emission lines (`seg2d_region = contrast`, off by default)
+
+Compact sources, extended light and emission lines in units of the noise measured between the exposures; one patch for
+a whole object, its knots as children: [aps_ifu_contrast.md](aps_ifu_contrast.md). `seg2d_lines` and `seg2d_touching`
+have no effect with it: the lines are always part of it, and splits are judged by their own dip.
+
+## Touching detections and the light of stars
+
+| Setting | Default | What it does |
+|---|---|---|
+| `--seg2d_star_radius` | `auto` | `auto`: `light` with `seg2d_region = contrast`, `catalog` otherwise. `light`: A star is masked only where its own point-like light shows on the white image, out to where it falls below the scatter round it. `catalog`: radius from magnitude and seeing. |
+| `--seg2d_lines` | `False` | The summed emission lines (no line list, no redshift) are searched at 0.5 false detections per field. A line region that lies in or touches the ellipse of a patch is a knot of it: that ellipse grows to enclose it, and the knot is a child patch (`--seg2d_line_children False`: no child row). One linked to nothing is its own patch. Linking is by position only. |
+| `--seg2d_touching` | `off` | `dip`: two touching detections are joined unless the smoothed light dips between them by more than 0.2 of the fainter peak and 3 times the noise. A fainter one that stays apart gets the smallest ellipse round its own pixels above the dip, plus a margin. |

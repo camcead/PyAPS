@@ -21,16 +21,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import NamedTuple
 
+import json
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 from scipy import ndimage
 
-from PyAPS import aps_constants, aps_cube_corrections
+from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_spaxel_contrib
 
 WEIGHTINGS = ("common", "voxel", "uniform")
 DEFAULT_MIN_COVERAGE = 0.5
+DETECTION_SMOOTH = 0.5      # arcsec, Gaussian sigma of the detection image of scaled exposures
 _CPS_COLLAPSE_EXT = 6   # collapsed image of the CPS cube
 _SAMPLE_SPAXELS = 2000  # spaxels used for the median variance of each channel
 _CHUNK = 2048
@@ -77,11 +79,12 @@ def channel_weights(flux: np.ndarray, ivar: np.ndarray, wave: np.ndarray,
 
 
 def collapse_spectra(arms, weighting: str = "common",
-                     min_coverage: float = DEFAULT_MIN_COVERAGE) -> WhiteImage:
+                     min_coverage: float = DEFAULT_MIN_COVERAGE, shape=None) -> WhiteImage:
     """Collapse spectra to one value per spaxel.
 
     arms: list of (wave, flux, ivar), flux and ivar (nspaxel, nwave), the same spaxels in every
-    arm. Returns 1-D arrays of length nspaxel."""
+    arm. Returns 1-D arrays of length nspaxel. `shape(wave)` multiplies the weights (a source spectrum or a band),
+    the coverage stays that of the whole range."""
     if weighting not in WEIGHTINGS:
         raise ValueError(f"weighting must be one of {WEIGHTINGS}, not {weighting!r}")
     nspax = arms[0][1].shape[0]
@@ -95,6 +98,8 @@ def collapse_spectra(arms, weighting: str = "common",
             raise ValueError("every arm needs (nspaxel, nwave) flux and ivar for the same spaxels")
         w, present = channel_weights(flux, ivar, wave, weighting)
         total += present.sum()
+        if shape is not None:
+            w = w * np.asarray(shape(np.asarray(wave, dtype=np.float64)), dtype=np.float64)
         dlam = np.abs(np.gradient(np.asarray(wave, dtype=np.float64)))
         for i in range(0, nspax, _CHUNK):
             f = np.asarray(flux[i:i + _CHUNK], dtype=np.float64)
@@ -119,6 +124,19 @@ def collapse_spectra(arms, weighting: str = "common",
     return WhiteImage(image, error, coverage)
 
 
+def collapse_view(arms, view=(None, None)):
+    """WhiteImage of `view` = (shape, arm): `shape` as in collapse_spectra (None: none), arm None (all arms), 0 (the
+    bluest one) or 1 (the next). The image of an arm that is not there is all NaN."""
+    shape, arm = view
+    if arm is not None:
+        ordered = sorted(arms, key=lambda a: a[0][0])
+        if arm >= len(ordered):
+            nothing = np.full(arms[0][1].shape[0], np.nan)
+            return WhiteImage(nothing, nothing, np.zeros(nothing.size))
+        arms = [ordered[arm]]
+    return collapse_spectra(arms, shape=shape)
+
+
 def band_image(arms, band=SIZE_BAND, min_coverage: float = DEFAULT_MIN_COVERAGE):
     """WhiteImage of one wavelength band (equal weight per Angstrom), or None when no arm covers it."""
     cut = []
@@ -138,7 +156,7 @@ def to_grid(values: np.ndarray, aps_ids: np.ndarray, shape: tuple[int, int], fil
 
 
 def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, tellurics=False,
-              vacuum=False, arms_ratio=None, crr=False, fibres=False):
+              vacuum=False, arms_ratio=None, crr=False, fibres=False, skysub=True, pair="TARG"):
     """(arms, aps_ids) through aps_utils.APSOB: full wavelength range of every file, sky
     subtracted, arms kept apart and their inverse variances not rescaled against each other.
 
@@ -146,12 +164,16 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
     (aps_cube_corrections), and the factor it applied (or the APSFSCAL card of a file written by APS) is
     divided out again. The surface-brightness level, the depth and the single exposures are in that unit.
 
-    With fibres=True (single-exposure files) also (ra, dec, targuse) of each spectrum, as APSOB read them.
-    The APS id is not the fibre number there, so positions must not be looked up by id."""
+    skysub=False gives the calibrated spectra before the sky subtraction of L1.
+
+    With fibres=True (single-exposure files) also (ra, dec, targuse) of each spectrum, as APSOB read them
+    (TARGRA/TARGDEC), or with pair="FIBRE" at FIBRERA/FIBREDEC: what places fibres on a cube passes
+    aps_ifu_positions.cube_pair of the cube. The APS id is not the fibre number there, so positions must not
+    be looked up by id."""
     from PyAPS.aps_utils import APSOB
 
     targs = APSOB(list(infiles), sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
-                  tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio, crr=crr, skysub=True,
+                  tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio, crr=crr, skysub=skysub,
                   join_arms=False, normalize_ivar=False, collapse=False)
     targets = targs.data()
     if not targets:
@@ -171,10 +193,37 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
             ivar *= scale * scale
         arms.append((wave, flux, ivar))
     if fibres:
-        return arms, aps_ids, (np.array([t.targra for t in targets], dtype=float),
-                               np.array([t.targdec for t in targets], dtype=float),
-                               np.array([str(t.targuse).strip().upper() for t in targets]))
+        ra = np.array([t.targra for t in targets], dtype=float)
+        dec = np.array([t.targdec for t in targets], dtype=float)
+        if pair == "FIBRE":
+            moved_ra, moved_dec, _nspec = aps_ifu_spaxel_contrib.match_fibres(list(infiles), ra, dec)
+            ra = np.where(np.isfinite(moved_ra), moved_ra, ra)
+            dec = np.where(np.isfinite(moved_dec), moved_dec, dec)
+        return arms, aps_ids, (ra, dec, np.array([str(t.targuse).strip().upper() for t in targets]))
     return arms, aps_ids
+
+
+def _arm_name(path) -> str:
+    """the arm of a file: its CAMERA card without the CCD number (WEAVEBLUE, WEAVERED), else the file name"""
+    try:
+        return str(fits.getheader(path, 0)["CAMERA"]).strip().upper()
+    except (OSError, KeyError):
+        return str(path)
+
+
+def flags_for(files, infiles, apsob_flags) -> dict:
+    """`apsob_flags` of the cubes `infiles`, for reading other `files` of the same arms (the single exposures behind
+    them): what is given per file (arms_ratio, one number per cube) becomes one number per file, that of its arm."""
+    ratio = apsob_flags.get("arms_ratio")
+    if ratio is None:
+        return dict(apsob_flags)
+    if len(ratio) != len(infiles):
+        raise ValueError(f"arms_ratio has {len(ratio)} values for {len(infiles)} files")
+    known = {_arm_name(path): float(value) for path, value in zip(infiles, ratio)}
+    missing = [str(path) for path in files if _arm_name(path) not in known]
+    if missing:
+        raise ValueError(f"no arms_ratio for the arm of {missing}")
+    return dict(apsob_flags, arms_ratio=[known[_arm_name(path)] for path in files])
 
 
 def _flux_scale(targs, infiles, k: int) -> float:
@@ -295,6 +344,9 @@ def cube_grid(infiles) -> tuple[tuple[int, int], fits.Header]:
     out = WCS(header).celestial.to_header()
     if header.get("APSWCSFX"):          # to_header drops it; without it the grid would be moved again
         out["APSWCSFX"] = (True, "CRPIX moved by APS for the CPS light offset")
+    for key in ("APSPMFIX", "APSPMDE", "APSPMDN"):     # likewise: the grid would be shifted again
+        if key in header:
+            out[key] = (header[key], header.comments[key])
     return (header["NAXIS2"], header["NAXIS1"]), out
 
 
@@ -315,9 +367,51 @@ def write_white(white: WhiteImage, aps_ids, shape, header: fits.Header, outfile,
     fits.HDUList(hdus).writeto(maps_file, overwrite=True)
 
 
+def write_detection(infiles, headname, outpath, arms, aps_ids, shape, header, weighting, min_coverage,
+                    apsob_flags, smooth=DETECTION_SMOOTH):
+    """<headname>_white_det.fits, for DETECTION ONLY: the white image from the exposures brought to one level
+    (aps_ifu_expscale), then smoothed with a Gaussian of `smooth` arcsec. Written only where a factor applies; the
+    white image and the spectra are not changed. <headname>_expscale.json records the gains either way.
+    Returns the path or None."""
+    from PyAPS import aps_ifu_expscale
+
+    outfile = Path(outpath) / f"{headname}_white_det.fits"
+    outfile.unlink(missing_ok=True)
+    result = aps_ifu_expscale.exposure_scale(infiles, **apsob_flags)
+    record = {key: result[key] for key in ("gain", "error", "applied", "note", "weights")}
+    (Path(outpath) / f"{headname}_expscale.json").write_text(json.dumps(record))
+    if not any(any(a) for a in result["applied"]):
+        return None
+    ordered = sorted(range(len(arms)), key=lambda k: arms[k][0][0])
+    if len(ordered) != len(result["factor"]):
+        print("WARNING: exposure scale: %d arms read, %d factors; not used" % (len(ordered), len(result["factor"])))
+        return None
+    scaled = list(arms)
+    for factor, k in zip(result["factor"], ordered):
+        wave, flux, ivar = arms[k]
+        f = factor.ravel()[np.asarray(aps_ids, dtype=int) - 1].astype(np.float32)[:, None]
+        scaled[k] = (wave, flux * f, ivar / f ** 2)
+    image = to_grid(collapse_spectra(scaled, weighting=weighting, min_coverage=min_coverage).image, aps_ids, shape)
+    pixel = float(np.sqrt(abs(np.linalg.det(WCS(header).celestial.pixel_scale_matrix)))) * 3600.0
+    good = np.isfinite(image) & (image != 0)
+    total = ndimage.gaussian_filter(np.where(good, image, 0.0), smooth / pixel)
+    weight = ndimage.gaussian_filter(good.astype(float), smooth / pixel)
+    image = np.where(good, total / np.maximum(weight, 1e-6), image)
+    hdr = header.copy()
+    hdr["APSDET"] = (True, "detection only: exposures scaled and smoothed")
+    hdr["APSDETW"] = (result["weights"], "CPS overlap weights used: old or fixed")
+    hdr["APSDETSM"] = (float(smooth), "arcsec, Gaussian sigma of the smoothing")
+    for k, (gain, applied) in enumerate(zip(result["gain"], result["applied"])):
+        for e, (g, used) in enumerate(zip(gain, applied)):
+            hdr[f"APSG{k}E{e}"] = (round(g if used else 1.0, 4), f"gain used, arm {k} exposure {e}")
+    fits.writeto(outfile, image.astype(np.float32), hdr, overwrite=True)
+    print(f"APS detection image: exposures scaled and smoothed -> {outfile}")
+    return str(outfile)
+
+
 def build_white(infiles, headname, outpath, *, weighting: str = "common",
                 min_coverage: float = DEFAULT_MIN_COVERAGE,
-                interpolate: bool = False, **apsob_flags) -> str:
+                interpolate: bool = False, exposure_scale: bool = False, **apsob_flags) -> str:
     """Build <headname>_white.fits (and <headname>_white_maps.fits) from the cube files.
     Returns the path of the image."""
     shape, header = cube_grid(infiles)
@@ -329,6 +423,12 @@ def build_white(infiles, headname, outpath, *, weighting: str = "common",
                 band=band_image(arms, min_coverage=min_coverage))
     if interpolate:
         interpolate_white(outfile, maps_file)
+    elif exposure_scale:        # a field with holes keeps its interpolated image
+        try:
+            write_detection(infiles, headname, outpath, arms, aps_ids, shape, header, weighting, min_coverage,
+                            apsob_flags)
+        except Exception as err:        # the detection then runs on the white image, as without the setting
+            print("WARNING: exposure scale failed, not used: %s: %s" % (type(err).__name__, err))
     ranges = ", ".join(f"{w[0]:.0f}-{w[-1]:.0f}" for w, _f, _i in arms)
     print(f"APS white image: {len(arms)} arm(s) [{ranges}] A, weighting={weighting}, "
           f"{int(np.isfinite(white.image).sum())} of {shape[0] * shape[1]} pixels filled -> {outfile}")
