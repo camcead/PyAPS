@@ -97,3 +97,45 @@ The two turned "sources" above S/N 8 (one in the set-up fields, one in the evalu
 beside a much brighter line on the slit, 9 to 220 times stronger and of the other sign: the correction of the cross-talk
 takes off too much there. The rule against leaks looked only at light of the same sign and 10 times stronger. It now takes either sign and 5 times.
 Found on the controls alone, not on the sources. This again can only remove. Nothing else is changed.
+
+## 8. Results (30 December 2026)
+
+104 repeated LIFU pointings, one visit of each searched. No mIFU cube was available, so mIFU is not tested. Sources with S/N >= 8 (both lines together):
+
+| run | fields | sources | turned copy | shifted copies per field | confirmed / deep enough | no deep second visit |
+|---|---|---|---|---|---|---|
+| version 1 (frozen), evaluation, LR | 60 | 27 | 1 | 0.002 | 19 / 23 | 4 |
+| version 1 (frozen), evaluation, HR | 18 | 21 | 0 | 0.014 | 19 / 21 | 0 |
+| version 3, evaluation, LR | 60 | 19 | 0 | 0.002 | 13 / 16 | 3 |
+| version 3, evaluation, HR | 18 | 13 | 0 | 0.014 | 11 / 13 | 0 |
+| version 3, set-up, LR | 20 | 9 | 0 | 0.000 | 9 / 9 | 0 |
+| version 3, set-up, HR | 6 | 0 | 0 | 0.000 | 0 / 0 | 0 |
+
+Against the criteria of section 4:
+- **Turned copy.** Version 1 failed: its one turned source was "confirmed" by the other visits. Version 3 has none, but it was written after that failure
+  was seen, so these fields are no blind test of it. A new set of fields is needed for that.
+- **Shifted copies.** Pass.
+- **At least 90 % confirmed. Failed** in both versions: 38 of 44 (86 %) and 24 of 29 (83 %). Of the five missed by version 3, three just fail a limit and have the line ratios
+  of one redshift; two look false.
+- **Few per field.** Median 0, most 5 in the evaluation fields; 6 in one set-up field, a giant HII region.
+
+**The pictures** (criterion 5) removed 12 of the 33 confirmed: all 6 of the giant HII region (real gas, but no separate source: bridges, edges and
+over-subtraction beside very bright knots), 3 with a source that moves or is spread out in the second visit, one with a different flux and place there, and 2 whose second
+line cannot be seen by eye in it. **21 are left, in 11 fields**: 15 LR and 6 HR; 18 of them in the evaluation fields. The pictures were judged by one reader, who
+knew which visit was which.
+
+**Same fibres in other fields.** For each of the 21, the fibres were measured at the same two wavelengths in up to 64 (LR) and 22 (HR) other
+fields. Both lines above 2.5 happened in at most one of them. No fibre or detector feature explains any source.
+
+**Line ratios, looked at afterwards only.** The search knows no lines. For all 21 the two wavelengths are a pair of well known lines at one redshift
+(for example 5007 and 6563 A, or 4959 and 5007 A), for one of them only when the peak of its double line is used. A random second wavelength does this in about 5 % of cases.
+One pair (6563 and 4959 A) asks for a stronger 5007 A line at a wavelength that the search leaves out as sky. It is there in both visits, S/N 23 and 21, three
+times as strong as the 4959 A line, as it must be.
+
+**Completeness** (made-up sources, version 3): of those with each line at S/N 7 to 12, about three in ten are found (88 of 287); at S/N 5 to 6 one in eleven. An empty
+field therefore says little. Most losses are places where one exposure or one fibre carries the light.
+
+**Pipeline.** The preparation stage run with the setting on gives the same three sources, with the same numbers, as the test scripts for the field tried.
+
+**Use.** Off by default. With one visit only, a source is a candidate: about 1 in 14 of the testable ones looks false, and about a third is not a clean separate source. A picture
+of each should be looked at, and none believed without one in fields of bright, crowded gas.
