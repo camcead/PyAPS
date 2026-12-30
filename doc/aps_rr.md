@@ -1330,7 +1330,9 @@ their penalty is part of chi2:
 - the shared shapes of the sky residuals (below), one amplitude each for all arms, width 1 (one standard deviation of
   the sky fibres).
 
-A file with one arm only uses the same solver. The stored model spectrum holds the template part (with its dust) and the
+A file with one arm only uses the same solver. **Known fault, red arm alone:** stars at S/N 2-5 are lost to false QSOs at
+z = 1.69-1.72 and 2.60, probably because Mg II then falls on the red CCD gap and the telluric A band (7590 A). Most are
+marked. Such files are not part of normal WEAVE processing, so this is documented and not corrected. The stored model spectrum holds the template part (with its dust) and the
 offset and slope per arm, not the step and the sky shapes.
 
 **Sky residuals (`--rr_sky_var`, MOS).** Both parts come from the sky fibres (TARGUSE `S`) of the same file.
@@ -1345,10 +1347,19 @@ With fewer than 10 sky fibres nothing is added.
 **Galactic dust (`--rr_dust star|all`, MOS, tied solver).** Redrock's templates are free of dust. With one set of
 coefficients for all arms a reddened star has no matching STAR template and is taken for a QSO at z 3 to 6.6, whose
 Lyman-alpha forest also removes the blue light. The option puts the dust into the templates, not out of the data:
-- STAR: the template is multiplied by 10^(-0.4 k(lambda) E), with E fitted between 0 and the SFD value of the line of sight,
-  because a star can be anywhere along it. The same E is found again in the coarse scan, fine scan and archetype fit;
-- GALAXY and QSO (`all`): the full SFD value, not fitted. It is behind all of the dust, and its own dust is part of the
-  templates.
+the template is multiplied by 10^(-0.4 k(lambda) E), and E is fitted, again in the coarse scan, the fine scan and the archetype fit.
+The map value of the line of sight, M, enters as a prior on E whose cost is part of chi2:
+- GALAXY and QSO: a Gaussian around M with a width of 16 % of M, because they are behind all of the dust. Their own dust is
+  part of the templates;
+- STAR: flat from 0 to M, because a star can be anywhere along the line, with the same Gaussian fall above M;
+- all classes: a 5 % chance that the map is wrong for this source. This bounds the cost of any E at 6.0 in chi2, so the map helps
+  where the spectrum cannot tell but does not force an amount that the spectrum contradicts. With 1 % the test results are the same;
+- E is searched from 0 to 1.5 M.
+
+**Where the map is wrong (mostly |b| < 5 deg).** There SFD can show dust that is not there. With the amount fixed at the map value
+(the first version) a map that was entirely wrong lost right answers for galaxies and QSOs; with the fitted amount it lost none in the test
+below. An answer that only the map decides has a DELTACHI2 below 6, so Redrock marks it (bit 2, set below 9). If the real dust is more
+than 1.5 M, right answers are still lost.
 
 The map, law and units are those of `extinction_corr` (SFD98 values, Fitzpatrick 1999, R_V = 3.1, with the 2011
 recalibration in the curve). Below E(B-V) = 0.05 the term is off: the arm slopes cover it. Without a map a warning is
@@ -1358,7 +1369,8 @@ the data, too much for a star in front of it: `rr_dust` is then switched off wit
 **Search range (`--rr_range_prior`).** Redrock compares the classes by their lowest chi2 only. A QSO or GALAXY template is
 tried over a range in ln(1+z) of 2.0 or 1.0, a STAR over 0.004, so noise alone gives the first two a lower minimum. The
 classes are compared by chi2 + 2 ln(range), the posterior for equal class priors that are flat in velocity: a STAR wins if
-it is less than 12.4 behind a QSO or 11.0 behind a GALAXY. No constant is tuned. An answer that changes class is marked
+it is less than 12.4 behind a QSO or 11.0 behind a GALAXY. The size of the
+term is not tuned, but the decision to add it came after seeing that faint stars were lost. An answer that changes class is marked
 (bits 2 and 27), and its DELTACHI2 is negative.
 
 **Conflict mark (`--rr_conflict_cut`).** ZWARN bits 2 and 27 are set when the best redshift of the coarse scan is not the one of the
@@ -1385,6 +1397,17 @@ no candidate would have been valid.
 
 Known cost: below S/N 2 the tied solver finds fewer LR stars than the old one; most of those are now warned.
 
-Simulated archetypes behind dust, added to real sky fibres (S/N 2.5 and 20). Right answers at a map E(B-V) of 1.5 to 3: STAR 127 -> 157 of
-157, GALAXY 56 -> 148 of 156, QSO 7 -> 150 of 155; at 0 to 0.1 dust the term changes nothing. This is a best case: the
-simulation uses the same dust law, map value and archetypes as the fit.
+Real spectra from low-dust fields behind artificial dust, right / silent. The map says E(B-V) = 1 or 2; the real dust is none, or 0.5, 1 or
+1.5 times the map with this law, or the map value with R_V 2.5 or 5 and the law of Cardelli et al. These targets were not used to choose the prior:
+
+| Class, real dust | n | before | no dust term | amount fixed at the map | fitted (now) |
+|---|---|---|---|---|---|
+| GALAXY, none | 40 | 38 / 2 | 38 / 0 | 28 / 1 | 38 / 0 |
+| GALAXY, some | 200 | 48 / 93 | 43 / 38 | 67 / 8 | 89 / 2 |
+| QSO, none | 44 | 26 / 14 | 40 / 4 | 35 / 6 | 40 / 4 |
+| QSO, some | 220 | 11 / 86 | 34 / 14 | 67 / 5 | 67 / 6 |
+| STAR, none | 62 | 62 / 0 | 60 / 0 | 62 / 0 | 62 / 0 |
+| STAR, some | 310 | 179 / 82 | 256 / 17 | 276 / 3 | 280 / 3 |
+
+Most of the answers still wrong are behind E(B-V) of 1 or more, which also takes most of the light; nearly all of them are marked.
+The fit makes the coarse scan of a dusty target take about 70 % longer.

@@ -310,13 +310,27 @@ _RR_ARM_BALANCE = _os.environ.get('APS_RR_ARM_BALANCE', '1').lower() not in ('0'
 _RR_SKY_VAR = _os.environ.get('APS_RR_SKY_VAR', '0').lower() not in ('0', 'false', 'no', 'off')
 
 
-# Galactic dust in the templates ('tied' solver, MOS). 'star': a STAR template may be reddened by any E(B-V) from 0 to the
-# SFD value of its line of sight, as a star can be anywhere along it. 'all': also GALAXY and QSO templates, by the full
-# SFD value. The data are not changed. Set by rrweave_worker(rr_dust=), --rr_dust or APS_RR_DUST.
+# Galactic dust in the templates ('tied' solver, MOS). 'star': STAR templates are reddened by the E(B-V) that fits best, 'all':
+# also GALAXY and QSO templates. The SFD map value of the line of sight is a prior (_dust_penalty): a star can be anywhere in
+# front of that dust, a galaxy or QSO is behind all of it, but the map can be wrong. The data are not changed. Set by rrweave_worker(rr_dust=), --rr_dust or APS_RR_DUST.
 _DUST_MODES = ('off', 'star', 'all')
 _RR_DUST = _os.environ.get('APS_RR_DUST', 'off').lower()
 _DUST_MIN_EBV = 0.05    # below this the reddening over a whole LR spectrum (0.17 mag) is within the arm slope terms
 _DUST_STEP = 0.02       # mag, grid of the E(B-V) search
+_DUST_GRID = 40         # and at most this many steps
+_DUST_SIGMA = 0.16      # error of a map value, as a fraction of it (Schlegel et al. 1998)
+_DUST_OUTLIER = 0.05    # chance that the map is simply wrong for this source; -2 ln of it (6.0) is the most that the map can cost
+_DUST_MAX = 1.5         # search up to this multiple of the map value
+
+
+def _dust_penalty(ebv, ebv_map, class_name):
+    """-2 ln prior (0 at its maximum) of the reddening ebv of a source, for the map value of its line of sight. A Gaussian around
+    the map value, for a STAR flat from 0 to it, plus a constant for a map that is wrong. Because that bounds the penalty at
+    6.0, below Redrock's own limit of 9 for SMALL_DELTA_CHI2, an answer that only the map decides always carries bit 2."""
+    off = np.asarray(ebv) - ebv_map
+    if class_name == 'STAR':
+        off = np.maximum(off, 0.0)
+    return -2.0 * np.log((1.0 - _DUST_OUTLIER) * np.exp(-0.5 * (off / (_DUST_SIGMA * ebv_map)) ** 2) + _DUST_OUTLIER)
 
 
 # Search range prior: Redrock takes the class with the lowest chi2, although a GALAXY or QSO template tries a redshift range
@@ -636,8 +650,8 @@ class _LevelTerms:
             TN = TN + t.T.dot(self.WN[sl])
         return (*self._eliminate(M, y, TN), TN)
 
-    def best_ebv(self, T, ebv_max, positive, nbin=100):
-        """The E(B-V) between 0 and ebv_max with which the templates T fit best. The normal equations are summed in nbin
+    def best_ebv(self, T, ebv_map, class_name, positive, nbin=100):
+        """The E(B-V) with which the templates T of this class fit best, with its prior (_dust_penalty). The normal equations are summed in nbin
         wavelength bins per arm, in each of which the dust factor is taken as constant, so that a whole grid costs about
         one solve; the caller solves again at the answer without that approximation."""
         M, y, TN, curve = [], [], [], []
@@ -648,10 +662,11 @@ class _LevelTerms:
             M.append(right[:, :, :t.shape[1]]); y.append(right[:, :, t.shape[1]]); TN.append(right[:, :, t.shape[1] + 1:])
             c = _dust_curve(s)
             curve.append(np.interp((np.arange(nbin) + 0.5) * size, np.arange(len(c)), c))
-        grid = np.linspace(0.0, ebv_max, max(int(np.ceil(ebv_max / _DUST_STEP)), 1) + 1)
+        ebv_max = _DUST_MAX * ebv_map
+        grid = np.linspace(0.0, ebv_max, min(max(int(np.ceil(ebv_max / _DUST_STEP)), 1), _DUST_GRID) + 1)
         factor = 10.0 ** (-0.4 * grid[:, None] * np.concatenate(curve))
         M, y, TN = (np.tensordot(f, np.concatenate(x), 1) for f, x in ((factor ** 2, M), (factor, y), (factor, TN)))
-        return _peak(grid, _gains(*self._eliminate(M, y, TN), positive))
+        return _peak(grid, _gains(*self._eliminate(M, y, TN), positive) - _dust_penalty(grid, ebv_map, class_name))
 
     def legendre(self, c, TN):
         """Offset and slope per arm (P0, P1 coefficients) that go with the template coefficients c."""
@@ -705,10 +720,12 @@ _FIT_CLASS = ''         # class of the template being fitted (set around Redrock
 
 
 def _dust_curve(spectrum):
-    key = spectrum.wavehash
-    if key not in _DUST_CURVES or len(_DUST_CURVES[key]) != len(spectrum.wave):
-        _DUST_CURVES[key] = -2.5 * np.log10(dust_transmission_curve(spectrum.wave, 1.0))
-    return _DUST_CURVES[key]
+    """The curve of the wavelength grid of an arm. The last grid is compared by value: another file can have another grid
+    under the same arm name."""
+    wave, known = spectrum.wave, _DUST_CURVES.get(spectrum.wavehash)
+    if known is None or not (known[0] is wave or np.array_equal(known[0], wave)):
+        known = _DUST_CURVES[spectrum.wavehash] = (wave, -2.5 * np.log10(dust_transmission_curve(wave, 1.0)))
+    return known[1]
 
 
 def _set_line_of_sight_dust(targets):
@@ -729,7 +746,7 @@ def _set_line_of_sight_dust(targets):
 
 
 def _template_dust(spectrum, class_name):
-    """Line-of-sight E(B-V) that rr_dust applies to templates of this class (for STAR the upper limit), or 0."""
+    """Line-of-sight E(B-V) of the map if rr_dust reddens templates of this class, or 0."""
     ebv = getattr(spectrum, 'aps_ebv', 0.0) if _RR_DUST == 'all' or (_RR_DUST == 'star' and class_name == 'STAR') else 0.0
     return ebv if ebv > _DUST_MIN_EBV else 0.0
 
@@ -740,12 +757,11 @@ def _model_dust(target, archetype, z, class_name, subtypes, amplitudes):
     ebv = _template_dust(spectra[0], class_name) if _RR_SOLVER == 'tied' else 0.0
     if ebv == 0:
         return None
-    if class_name == 'STAR':
-        terms = _LevelTerms(spectra, [len(s.wave) for s in spectra], np.concatenate([s.ivar for s in spectra]), np.concatenate([s.flux for s in spectra]))
-        if not terms.arms:
-            return None
-        T = [sum(archetype.eval(n, np.array([a]), s.wave, z, R=s.R) for n, a in zip(subtypes, amplitudes))[:, None] for s, _ in terms.arms]
-        ebv = terms.best_ebv(T, ebv, True)
+    terms = _LevelTerms(spectra, [len(s.wave) for s in spectra], np.concatenate([s.ivar for s in spectra]), np.concatenate([s.flux for s in spectra]))
+    if not terms.arms:
+        return None
+    T = [sum(archetype.eval(n, np.array([a]), s.wave, z, R=s.R) for n, a in zip(subtypes, amplitudes))[:, None] for s, _ in terms.arms]
+    ebv = terms.best_ebv(T, ebv, class_name, True)
     return [10.0 ** (-0.4 * ebv * _dust_curve(s)) for s in spectra]
 
 
@@ -761,9 +777,10 @@ def _tied_calc_zchi2_batch(spectra, tdata, weights, flux, wflux, nz, nbasis, sol
     ncol = n_arch or nbasis
     ebv = _template_dust(spectra[0], _FIT_CLASS)
     for i in range(nz):
-        T = terms.templates(tdata, i, ncol)
+        T, penalty = terms.templates(tdata, i, ncol), 0.0
         if ebv > 0:
-            T = terms.redden(T, terms.best_ebv(T, ebv, bool(n_arch)) if _FIT_CLASS == 'STAR' else ebv)
+            e = terms.best_ebv(T, ebv, _FIT_CLASS, bool(n_arch))
+            T, penalty = terms.redden(T, e), float(_dust_penalty(e, ebv, _FIT_CLASS))
         M, y, TN = terms.normal(T)
         if n_arch:
             c = _solve_scaled(M, y, True)[0]
@@ -775,7 +792,7 @@ def _tied_calc_zchi2_batch(spectra, tdata, weights, flux, wflux, nz, nbasis, sol
             except (np.linalg.LinAlgError, NotImplementedError):
                 continue
         zcoeff[i, :ncol] = c
-        zchi2[i] = terms.const - 2.0 * c.dot(y) + c.dot(M).dot(c)
+        zchi2[i] = terms.const - 2.0 * c.dot(y) + c.dot(M).dot(c) + penalty
         if n_arch and len(terms.arms) == len(spectra):
             zcoeff[i, ncol:] = np.concatenate(terms.legendre(c, TN))
     return zchi2, zcoeff
@@ -4000,8 +4017,8 @@ def rrweave(options=None, comm=None):
                                           "DELTACHI2 / max(1, reduced chi2) reaches this; inf: all of them. "
                                           "Default: $APS_RR_CONFLICT_CUT or 0 (off).")),
             (("--rr_dust",), dict(type=str, default=None, required=False, choices=list(_DUST_MODES),
-                                     help="MOS, solver 'tied': redden STAR templates by a fitted E(B-V) between 0 and the SFD "
-                                          "value ('star'), and GALAXY and QSO templates by the SFD value too ('all'). "
+                                     help="MOS, solver 'tied': redden STAR ('star') or STAR, GALAXY and QSO ('all') templates by a "
+                                          "fitted E(B-V), with the SFD map value as a prior. "
                                           "Default: $APS_RR_DUST or off.")),
             (("--rr_range_prior",), dict(type=str2bool, default=None, required=False,
                                      help="compare the classes by chi2 + 2 ln(redshift range searched) instead of chi2 alone. "
