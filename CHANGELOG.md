@@ -15,6 +15,10 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed: emission lines beyond 6400 A in high-resolution products
+
+- `configs/ExGal_configs/*HR*.json` (LIFU, mIFU and MOS): `LMAX_EMI` 6400 -> 8600 A (rest), as in the low-resolution files. With 6400, H-alpha, [N II] and [S II] were not fitted. The range used is still limited to what each spectrum covers. High-resolution galaxy products made before this need a rerun to have these lines.
+
 ### Changed (explorer: speed, memory and plots, 2026-12-29; doc/aps_explorer.md)
 
 - The explorer reads from an `_APS.fits` product only the spectra of the selected target, not the whole file, and keeps one copy
