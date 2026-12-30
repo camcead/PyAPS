@@ -131,6 +131,15 @@ def test_a_source_of_one_line_is_found_without_a_line_list():
     assert [round(line["wave"]) for line in info["lines"]] == [5321]
 
 
+def test_a_ripple_that_every_star_has_is_no_line_and_the_lines_of_a_nebula_and_of_a_galaxy_are():
+    rng, ripple = np.random.default_rng(3), aps_ifu_linesearch.is_ripple
+    white = np.r_[rng.exponential(2.0, 500), rng.exponential(300.0, 60)]
+    noise = rng.normal(0, 0.2, 560)
+    assert ripple(0.04 * white + noise, white, white)
+    assert not ripple(3.0 * white + noise, white, white)                             # a nebula: it is the white light
+    assert not ripple(0.04 * white * rng.uniform(0, 2, 560) + noise, white, white)   # knots: more here, less there
+
+
 @pytest.mark.parametrize("waves, patch", [((5321.0,), False), ((5321.0, 5700.0), True)])
 def test_a_source_of_one_line_is_a_candidate_and_of_two_lines_a_patch(monkeypatch, waves, patch):
     F = field(seed=6)
@@ -373,3 +382,14 @@ def test_the_nucleus_is_the_centre_of_the_light_and_not_a_bright_knot_or_a_shift
     host = dict(x=48, y=48, sn=30.0, mask=mask)         # the peak of the wide light, once the bulge was filled
     assert src.nucleus(F, 0, host, [beside, bulge], galaxy + knot) == []
     assert bulge.get("nucleus") and not beside.get("nucleus") and np.hypot(host["at"][0] - 62, host["at"][1] - 58) <= 2
+
+
+def test_the_slices_go_through_the_filter_in_tiles_as_they_do_at_once():
+    F = field(seed=3)
+    at = aps_ifu_linesearch.places(F)
+    matrix = aps_ifu_linesearch.contrast_matrix(F, F.use, at)
+    values = np.random.default_rng(1).normal(0, 1, (len(F.x), 7)).astype("f4")
+    tiles = aps_ifu_linesearch.Tiles(matrix, at, 4 * F.fwhm)
+    assert np.allclose(tiles @ values, matrix @ values, atol=2e-5)
+    assert np.allclose(tiles.squared() @ values ** 2, matrix ** 2 @ values ** 2, atol=2e-6)
+    assert sum(part.size for _r, _n, part in tiles.blocks) < 0.8 * matrix.size

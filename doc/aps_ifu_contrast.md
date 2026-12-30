@@ -38,7 +38,9 @@ exposures is several times the formal error, because calibration, sky residuals 
    (a real line then stands in one exposure only), or when the sign of the spectra is turned. A peak above `alone` counts;
    one between the two needs a second, independent one (same wavelength elsewhere, or another line at the same place).
    Every peak must stand in more than one exposure. Then steps 5 and 6 run on the weighted sum of the slices that hold a
-   source. The zero of the line light is the sky bundle with the least of it: a nebula that covers sky fibres does not
+   source. A line that is lower than the continuum and the same part of it in every fibre (correlation with the white light
+   above 0.95) is a feature all stars share or a step of the calibration and is left out (`follow_continuum`). The zero of
+   the line light is the sky bundle with the least of it: a nebula that covers sky fibres does not
    remove itself.
 8. **One list.** Overlapping extended light of the two images is one object. A source in its light is its child (PARENT
    of the patch map); the object encloses it. A catalogued moving star that is not cut out is never a child.

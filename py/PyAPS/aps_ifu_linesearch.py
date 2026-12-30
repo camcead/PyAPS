@@ -25,6 +25,7 @@ BRIGHT = 10.0               # sigma per channel: a continuum whose own structure
 SLIDE_ANGSTROM = 65.0       # more than a line is wide; no two strong lines are this, twice or four times this apart
 NOISE_PEAKS = 1000          # highest peaks of a noise search that are tested: the tail is fitted to 200
 NEAR, FAR = 1.5, 4.0        # beams: round a knot, outside its own light, where the object moves as it does at the knot
+FOLLOWS = 0.95              # correlation of a line with the white light (lines of galaxies: 0.92 and less)
 SHARED = 3                  # places that shine at one wavelength: a line of the field, not a chance
 
 
@@ -61,6 +62,32 @@ def contrast_matrix(F, use, at):
         w = np.exp(-0.5 * d2 / (q * q + fibre)) * use
         means.append(w / np.maximum(w.sum(1, keepdims=True), 1e-9))
     return (means[0] - means[1]).astype("f4")
+
+
+class Tiles:
+    """The product of the contrast matrix with many slices, in blocks: the places of a tile of the field need only the
+    fibres near them. What is left out is below the precision of the numbers."""
+
+    def __init__(self, matrix, at, size):
+        tile = np.floor(at / size).astype(int)
+        number = np.unique(tile, axis=0, return_inverse=True)[1].ravel()
+        self.n, self.blocks = len(at), []
+        for k in range(number.max() + 1):
+            rows = np.flatnonzero(number == k)
+            part = matrix[rows]
+            near = np.flatnonzero(np.abs(part).max(0) > 1e-6 * np.abs(part).max())
+            self.blocks.append((rows, near, part[:, near]))
+
+    def squared(self):
+        out = object.__new__(Tiles)
+        out.n, out.blocks = self.n, [(rows, near, part ** 2) for rows, near, part in self.blocks]
+        return out
+
+    def __matmul__(self, values):
+        out = np.empty((self.n, values.shape[1]), np.result_type(self.blocks[0][2], values))
+        for rows, near, part in self.blocks:
+            out[rows] = part @ values[near]
+        return out
 
 
 def robust(d):
@@ -166,8 +193,8 @@ def search(F, nnull=2):
     has = np.asarray((A != 0).sum(1)).ravel() > 0
     overlap = (A > 0).astype("f4")
     at = places(G)
-    C = contrast_matrix(G, use, at)
-    C2 = C ** 2
+    C = Tiles(contrast_matrix(G, use, at), at, 4 * F.fwhm)
+    C2 = C.squared()
     near = cKDTree(at).query(at, k=min(30, len(at)), distance_upper_bound=F.fwhm)[1]
     near = np.where(near == len(at), np.arange(len(at))[:, None], near)
     several = len(np.unique(F.e)) > 1
@@ -346,6 +373,15 @@ def search(F, nnull=2):
                 arms=arms, slit=slit)
 
 
+def is_ripple(line, continuum, white):
+    """whether a line (its light, and that of the continuum under it, per fibre) is lower than the continuum and the same
+    part of it in every fibre: a feature that all stars of the field have, or a step of the calibration. It says no more than the
+    white light, and its image is that of the stars. The lines of a nebula also follow its white light, which is made of
+    them, but they stand high above the continuum."""
+    lit = white >= np.percentile(white, 90)
+    return bool(np.corrcoef(line, white)[0, 1] > FOLLOWS and np.median(line[lit]) < np.median(continuum[lit]))
+
+
 def line_field(F, info):
     """(sum of the lines per fibre, its peaks); (None, []) without a line. info: lines, threshold, extra noise"""
     s = search(F)
@@ -372,6 +408,20 @@ def line_field(F, info):
     G = F.copy(use=F.use & ~F.star)
     values = np.stack([s["arms"][l["arm"]]["rest"][:, l["start"]:l["stop"]].sum(1) for l in lines], 1)
     values = s["slit"](values)
+    same = []
+    for i, l in enumerate(lines):
+        (_w, flux, good), part = F.arms[l["arm"]], slice(l["start"], l["stop"])
+        below = (np.where(good, flux, 0)[:, part] - s["arms"][l["arm"]]["rest"][:, part]).sum(1)
+        same.append(is_ripple(values[:, i][G.use], below[G.use], F.v[G.use]))
+    if any(same):
+        gone = {id(q) for l, out in zip(lines, same) if out for q in l["peaks"]}
+        info["follow_continuum"] = [round(l["wave"], 1) for l, out in zip(lines, same) if out]
+        inside = [(l["arm"], l["start"], l["stop"]) for l, out in zip(lines, same) if out]
+        s["peaks"] = [q for q in s["peaks"] if id(q) not in gone
+                      and not any(q[0] == a and i - 1 <= q[1] < j + 1 for a, i, j in inside)]
+        lines, values = [l for l, out in zip(lines, same) if not out], values[:, ~np.array(same)]
+        if not lines:
+            return None, []
     light = src.light_maps(G)[0]
     faint = G.use & (light <= np.nanpercentile(light[G.use], 40))
     noise = np.array([src.mad(src.other_exposures(G, values[:, i])[faint]) for i in range(len(lines))])
