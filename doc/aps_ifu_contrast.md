@@ -15,11 +15,24 @@ exposures is several times the formal error, because calibration, sky residuals 
 
 1. **Fibres.** All fibres of the array of every single exposure (also those with TARGUSE = S inside the array), at their
    fibre positions, exposures brought to one level (`aps_ifu_expscale`), white light with the weights of the collapse.
-2. **Slit residual.** What fibres side by side on the slit show and their neighbours on the sky do not, is taken off.
-3. **Stars.** Every catalogued moving star that shows is fitted with one point spread for the field (a Moffat profile, its
-   width per exposure, `aps_ifu_starfit.py`) and taken off before the detection, so its rings and halo make no source and no
-   whole object; it comes back as one source whose size follows its brightness. The discs of the stars cut out of an
-   extended source (`seg2d_star_mask`) are filled from the light round them.
+2. **Light of the slit** (`aps_ifu_slit.py`). Fibres side by side on the slit share two things that are not on the sky. A
+   little of the light of a bright fibre falls on its neighbours, and the sky subtraction leaves the same remainder at the
+   same slit place in every exposure. Both are measured where fibres of two exposures overlap: these saw the same sky,
+   which cancels. The remainder is taken off only when it predicts exposures it was not fitted to (chance of taking one
+   where there is none: `FALSE`), and when it makes the dedicated sky fibres more alike, which take no part in the fit.
+   What could be smooth light on the sky as well stays on the sky.
+3. **Stars** (`aps_ifu_starfit.py`). All catalogued moving stars are fitted together and taken off before the detection, so
+   their rings and halo make no source and no whole object; each comes back as one source whose size follows its brightness.
+   They keep the places the catalogue gives them relative to each other, which tells the members of a blend apart. Every
+   exposure has its own shift, transmission and width; the field has one Moffat slope and one factor for the faint wing at
+   each radius. What the model may miss joins the noise: a part of the light, the error of the places times the gradient,
+   the error of the wing, and for a star it describes badly the part it misses. For extended light this error is not
+   made smaller by smoothing, since fibres beside each other share it. A star that is badly described may have a galaxy under
+   it: wider light at the same place is then fitted as well, and stays.
+   A star cut out of its galaxy (`seg2d_star_mask`) has a patch of its own, which belongs to nothing; its disc is filled
+   from the light round it for the galaxy. A star on the brightest place of an extended object is taken for one only when the
+   shape of the other stars fits and little wider light is under it; otherwise it is the middle of the object and stays.
+   A star that does not stand out from the light round it (5 times the error, which counts the scatter round it) stays too.
 4. **Noise.** Each fibre minus the overlap-weighted fibres of the OTHER exposures. Its size follows
    `s0^2 + (c light)^2 + (h gradient)^2`, fitted per field, times a factor for fibres of a noisy part of the slit. A fibre
    that one exposure alone lifts is dropped. 200 noise fields with random signs and the measured tails go through the
@@ -30,7 +43,9 @@ exposures is several times the formal error, because calibration, sky residuals 
    source must stand without any one exposure, and at the two wide scales
    higher than the deepest dip of the empty sky: residual that is dark somewhere is bright somewhere else.
 6. **Extended light.** Compact sources filled, smoothed over two beams, compared with the level of the dedicated sky
-   fibres and its error; one region is one object, never split.
+   fibres and its error (of a few bundles, so with the tails of Student's distribution); one region is one object, never
+   split. In a field so crowded that most of the region is within a beam of a star, it is the light of fainter stars and no
+   object.
 7. **Emission lines.** The continuum of each fibre is taken off, and every wavelength slice is searched for a compact
    source with its own noise (from the exposures and from the dedicated sky fibres), so no list of sky lines, no line
    list and no redshift is needed. Two heights are measured per field. `chance`: what Gaussian noise reaches `FALSE` times
@@ -60,8 +75,8 @@ and the class spectrum of the object is taken there, not at the middle of its el
 If the line image cannot be made, this is printed, `contrast.lines.error` in `<head>_seg2d_summary.json` says why, and
 the patches of the white light stay. If the whole step fails, the usual ellipses are used, with a warning. A field with
 holes (more than 10 %) and a single exposure keep their own rules (one pass, nothing split). A patch without an observed
-spaxel is dropped, in every mode. Extended light round a moving star that is masked, or at the edge beside a star whose
-wing enters the field, is the halo of that star and no patch (`star_halos` in the summary). `<head>_seg2d_images.fits` holds the two images that were searched.
+spaxel is dropped, in every mode. Extended light that peaks at a moving star and leaves nothing two beams wide where no star shines, or at the edge beside a star
+whose wing enters the field, is the halo of that star and no patch (`star_halos` in the summary). `<head>_seg2d_images.fits` holds the two images that were searched.
 
 ## A knot on the line of its own galaxy (`seg2d_own_line_knots`, on by default)
 
@@ -79,6 +94,15 @@ candidates (without a nebula whose lines also cover the sky fibres: there 10 of 
 misses some). A knot at a chance wavelength passes in 0.04 to 1 % of the cases (2 % in a nebula with many lines), at
 wavelengths with sky residuals in 0 to 3.5 %.
 
+## The redshift of a part (`aps_ifu_parentz.py`)
+
+A part of a galaxy is faint, and the best of the many redshifts tried can be a chance fit. After the classification the fit at
+the redshift of the parent (within 1000 km/s) is compared with the best one. It is taken when the best is not better by
+more than 2 ln(range searched / 2000 km/s) in chi2 (per its value per pixel, when that is above one), which is what the longer
+search gains by chance. Otherwise the part keeps its redshift: it may lie behind the galaxy. The patch map says which:
+`PARENTZ` = `same`, `parent` (taken, with the ZWARN bits of a fit that is not the lowest), `differs` or `none`, and `DCHI2PZ`.
+Parts whose parent is a star or has no redshift are not touched.
+
 ## The numbers
 
 | Number | Value | Where it comes from |
@@ -91,7 +115,10 @@ wavelengths with sky residuals in 0 to 3.5 %.
 | noise `s0`, `c`, `h`, fibre factor | per field | exposures against each other |
 | smallest area | one fibre (21 pixels) | instrument |
 | ripple of one source | about 1 to 15 % of its peak | computed from the dither pattern of the field |
-| slit window | 17 places, 20 places apart | a few times the profile of a fibre bundle on the slit |
+| slit window (line images) | 17 places, 20 places apart | a few times the profile of a fibre bundle on the slit |
+| light of a fibre in others on the slit | 4.0, 2.4, 1.2, 0.3 in 10000 at 2, 3-4, 5-8, 9-16 places | measured in twelve fields of 2023 to 2026: the same; each field may move it within the scatter |
+| size and step of the slit remainder | per field | what predicts exposures left out |
+| places of fibres against the headers | -0.85, +0.35, -1.20, -0.25 % (x from x, y; y from x, y) | measured in ten star fields: the same; half an arcsec at the edge of the field; free within 0.3 % |
 | continuum | median of 120 A | wide against a line, narrow against the sensitivity |
 | line filters | 3 and 9 channels | instrument profile and three times it |
 | shift of the exposures | 65 A | wider than any line filter and not a distance of strong sky lines |

@@ -43,7 +43,7 @@ from scipy.interpolate import interp1d
 
 import PyAPS
 from PyAPS import aps_constants, aps_ifu_beam, aps_ifu_collapse, aps_ifu_patch_status, aps_ifu_patchmap
-from PyAPS import aps_ifu_positions, aps_ifu_skyqc
+from PyAPS import aps_ifu_parentz, aps_ifu_positions, aps_ifu_skyqc
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
@@ -630,6 +630,7 @@ class ifu_seg2d ():
     area_regions = ()
     segment_areas = ()
     class_at = ()       # (aperture, ra, dec): where the spectrum for class and redshift of a row is taken
+    parents = ()        # (aperture, aperture of the parent) of the rows whose redshift is held against their parent's
     candidates = None   # of seg2d_region = contrast: sources of one emission line, without a patch
     margin = False
     children = False
@@ -638,6 +639,7 @@ class ifu_seg2d ():
     star_mask = False
     star_holes = ()     # (x, y, radius) in white-image pixels of the discs filled before sizing
     star_discs = ()     # (x, y, radius, bit of aps_ifu_starmask) of every star on the field
+    star_places = ()    # (x, y) of the same stars by the catalogue, moved by one offset for the field
     keep_star_pixels = whole_field = False
     touching, touch_own, star_radius, lines = 'off', {}, 'catalog', False
     exposure_scale, line_children, line_regions = False, True, ()
@@ -1512,7 +1514,9 @@ class ifu_seg2d ():
             observed, wcs_header = np.isfinite(extc_data), self.extc_wcs.to_header()
             objects, segmap, areas, info = aps_ifu_sources.segment(
                 self.infiles, holes=self.star_holes, children=self.line_children, observed=observed,
-                stars=[(x, y) for x, y, _r, bit in self.star_discs if bit == aps_ifu_starmask.OTHER_STAR],
+                stars=[at for at, disc in zip(self.star_places, self.star_discs) if disc[3] == aps_ifu_starmask.OTHER_STAR],
+                cut=[at for at, disc in zip(self.star_places, self.star_discs) if disc[3] == aps_ifu_starmask.EXCLUDED_STAR],
+                core=[at for at, disc in zip(self.star_places, self.star_discs) if disc[3] == aps_ifu_starmask.CORE_STAR],
                 wings=[(x, y, r) for x, y, r, bit in self.star_discs if bit == aps_ifu_starmask.WING],
                 single_line=self.single_line, own_line=self.own_line,
                 **self.white_flags)
@@ -1603,6 +1607,7 @@ class ifu_seg2d ():
             rules.exclude({}, np.array([], bool))
             print("seg2d star mask: no star on the field")
             return data
+        gx, gy = [np.atleast_1d(v).astype(float) for v in wcs.world_to_pixel_values(stars['ra'], stars['dec'])]
         x, y, seen = aps_ifu_starmask.place(stars, image, wcs)
         radii = aps_ifu_starmask.radii_arcsec(stars, fwhm)
         masked = np.ones(len(x), bool)
@@ -1629,6 +1634,8 @@ class ifu_seg2d ():
                             aps_ifu_starmask.WING if i in wing else aps_ifu_starmask.EXCLUDED_STAR if i in over
                             else aps_ifu_starmask.CORE_STAR if i in core
                             else aps_ifu_starmask.OTHER_STAR) for i in range(len(x))]
+        # as the catalogue has them: a star of a blend that is put on the nearest peak lands on its neighbour
+        self.star_places = list(zip(gx.tolist(), gy.tolist()))
         inside = len(x) - len(wing)
         print("seg2d star mask: %d moving Gaia stars on the field, %d overlap an extended source (excluded from "
               "everything), %d are targets like any source; %d wing(s) of a bright star outside%s"
@@ -2190,6 +2197,9 @@ class ifu_seg2d ():
         ### Step 5 (method 1): Create empty columns for redshift/classification info
         self.class_at = [(a['aperture'], *(float(v) for v in self.extc_wcs.pixel_to_world_values(*a['spectrum_at'])))
                          for a in self.area_regions if a.get('spectrum_at') is not None]
+        if self.region == 'contrast':
+            self.parents = [(a['aperture'], a['parent_aperture']) for a in self.area_regions
+                            if a.get('parent_aperture') is not None]
         # patch_table.add_column(np.nan, name='Z')
         # patch_table.add_column(np.nan, name='ZERR')
         # patch_table.add_column(np.nan, name='ZWARN')
@@ -2378,7 +2388,7 @@ def excluded_star_areas(field_rules, row, patch_table):
 
 def ifu_class(infiles, headname, patch_file, class_templates, class_templates_ARC=None,\
     aps_ids=None, mask_aps_ids=None ,z_rad=1.5, wlranges= None,figdir= None, ncpus=2, arms_ratio=None,join_arms=False, class_ntop=1, catdir=None, caldir=None, IFU_config_dir=None,targclass=None,targsrvy=None,
-    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None, class_at=(), rr_profile=None):
+    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None, class_at=(), rr_profile=None, parents=(), parent_check=None):
     """
     rr_profile : str, optional
         Redrock settings profile (aps_rr --rr_profile); None: $APS_RR_PROFILE or none.
@@ -2387,6 +2397,10 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
     class_at : list of (aperture, ra, dec)
         Where the spectrum of a row with that aperture is taken: the ellipse round an area need not be centred on the
         light, and the spectrum of a galaxy belongs on its nucleus. Default: the centre of the row.
+    parents : list of (aperture, aperture of the parent)
+        Parts of an object: their redshift is held against that of the parent (aps_ifu_parentz).
+    parent_check : list, optional
+        Gets the outcome per part.
     spaxel_weighted_lsf : bool, optional
         Per-spaxel LSF for the collapsed classification/redshift spectrum
         this function builds -- **default `True`** as of v1.9 (all IFU
@@ -2479,6 +2493,7 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
     ## Loop over all targets in the patch_table (including mask targets, if any)
 
     withdrawn = []          # star masks of detections that are not clearly stars
+    scans = {}              # chi2 against redshift of the parts of an object
     # a second pass only when the field rule's whole-field redshift cannot be used
     while True:
         for trgs in patch_table:
@@ -2529,6 +2544,8 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
             trgs_class_list_dummy = np.array([[targz_i] for targz_i in zbest['CLASS']]) if zbest['CLASS'].ndim > 1 else np.array(zbest['CLASS'])
             trgs_class_list = [clslist_i.decode() if isinstance(clslist_i, bytes) else clslist_i for clslist_i in trgs_class_list_dummy]
             trgs['CLASS'] = np.array(trgs_class_list)
+            if parents and scandata:
+                scans[trgs.index] = (next(iter(scandata.values())), int(np.ravel(zfitall['NPIXELS'])[0]))
 
             if field_rules is not None and field_rules.is_star(trgs):
                 chi2 = zbest['CHI2'] if 'CHI2' in zbest.colnames else None
@@ -2547,6 +2564,15 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
                 or field_rules.field_usable(patch_table[patch_table['type'] == 'C'][0]):
             break
         patch_table = field_rules.fall_back(patch_table)
+
+    if parents:
+        try:
+            found = aps_ifu_parentz.check(patch_table, parents, scans)
+            if parent_check is not None:
+                parent_check += found
+        except Exception as err:        # a comparison: every patch has its own redshift without it
+            print("WARNING: redshifts of parts not held against their parents: %s: %s" % (type(err).__name__, err))
+            traceback.print_exc()
 
     for ra, dec in withdrawn:
         own = [i for i, r in enumerate(patch_table) if str(r['type']).strip() == 'M'
@@ -2972,7 +2998,7 @@ def ifu_worker_prepare(
     if seg2d_region != 'ellipse' and not patch_map:
         print("INFO: seg2d_region = %s needs the patch map: patch_map is switched on" % seg2d_region)
         patch_map = True
-    field_rules, class_at = None, ()
+    field_rules, class_at, parents, parent_check = None, (), (), []
     if seg2d:
         print("INFO: Running 2D segmentation...")
         ifu_seg2d_out = ifu_seg2d(
@@ -3026,6 +3052,7 @@ def ifu_worker_prepare(
             patch_map = True
         field_rules = getattr(ifu_seg2d_out, "field_rules", None)
         class_at = getattr(ifu_seg2d_out, "class_at", ())
+        parents = getattr(ifu_seg2d_out, "parents", ())
         class_patch = True   # always classify after segmentation
 
         if seg2d_fibre_noise or seg2d_beam:       # beside the patch table, which it does not change
@@ -3184,7 +3211,7 @@ def ifu_worker_prepare(
             catdir=catdir, caldir=caldir,
             IFU_config_dir=IFU_config_dir,targclass=targclass,targsrvy=targsrvy,
             patch_errors=patch_errors,
-            field_rules=field_rules, class_at=class_at, rr_profile=rr_profile
+            field_rules=field_rules, class_at=class_at, rr_profile=rr_profile, parents=parents, parent_check=parent_check
         )
 
     # ------------------------------------------------------------------
@@ -3298,6 +3325,10 @@ def ifu_worker_prepare(
                                                       Path(outpath) / f"{headname}_seg3d_candidates.fits"])
         aps_ifu_positions.mark_tables(outpath, headname, [patch_file, mod,
                                                           Path(outpath) / f"{headname}_seg3d_candidates.fits"])
+        for aperture, found in parent_check:
+            for area in area_regions:
+                if aps_ifu_patchmap.same(area['aperture'], aperture):
+                    area['parent_z'] = found
         if preparation_mode:
             _patch_map(patch_map, infiles, outpath, headname, patch_file, mod, area_regions, map_extra)
 
