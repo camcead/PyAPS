@@ -755,7 +755,7 @@ def star_sources(F, fit, noise, limit, others):
     error = noise.through(lambda a: np.nan_to_num(smooth(a, s[1], ok)), "beam")[0]
     rest = np.nan_to_num(smooth(np.where(ok, on_pixels(F, F.v), np.nan), s[1], ok)) - F.zero
     taken = np.any([q["mask"] for q in others] + [np.zeros(ok.shape, bool)], 0)
-    light = {k: np.nan_to_num(on_pixels(F, fit.height[k] * fit.each[k])) for k in np.flatnonzero(
+    light = {k: np.nan_to_num(on_pixels(F, fit.core(F, k))) for k in np.flatnonzero(
         fit.height > limit * fit.error)}
     brightest = np.max(list(light.values()) + [np.zeros(ok.shape)], 0)
     out = []

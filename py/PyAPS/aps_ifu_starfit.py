@@ -20,6 +20,7 @@ STEP, HALF = 0.1, 40.0                          # arcsec, of the profile
 POOR = 0.3                                      # of its light: a star the model misses by more is not taken off
 WIDER = 1.5                                     # times the narrowest star of the field, fitted alike: no star
 HALO_FROM, FALL = 5.0, 10.0                     # arcsec; a star whose light 1000 times down is a tenth of sigma or more
+HALO_MOST = 0.001                               # of the height, at HALO_FROM: fields of many stars give 0.0002 to 0.0008
 SHAPE_STARS = 6                                 # the shape comes from this many stars at most
 
 
@@ -116,17 +117,23 @@ class Stars:
             across = np.median(p[p > np.percentile(p, 67)]) - np.median(p[p < np.percentile(p, 33)])
             error = 1.25 * 1.4826 * np.sqrt(sum(np.median(np.abs(q - np.median(q))) ** 2 / len(q) for q in (high, low)))
             size = float(np.median(high) - np.median(low))
-            size = size / across if size > 2 * error else 0.0
+            size = min(size / across, HALO_MOST) if size > 2 * error else 0.0
             left = rest[m] - size * p
             best = min(best, (float(np.median(np.abs(left - np.median(left)))), size, power))
-        self.halo = best[1:]
+        self.halo = (float(best[1]), best[2])
 
-    def _light(self, F, k):
+    def core(self, F, k):
+        """light of star k in every fibre without the faint halo: what a patch is drawn round"""
+        return self.height[k] * self._light(F, k, halo=False)
+
+    def _light(self, F, k, halo=True):
         r, out = self._distance(F, k), np.zeros(len(F.v))
         for e, table in self.tables.items():
             m = F.e == e
             out[m] = at(table, r[m]) / self.top
         size, power = self.halo
+        if not (halo and size):
+            return out
         return out + size * (np.maximum(r, HALO_FROM) / HALO_FROM) ** -power
 
     def _set_tables(self, F):
