@@ -18,6 +18,20 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (stages without any result, 2026-12-30)
+
+- Fields with a very large SFD dust value (close to the Galactic plane) had empty emission-line and index
+  tables (IFU patches could be lost as a whole): the dust correction multiplied flux and errors by up to 1e55 and every pixel then counted as one without data. A map
+  value above 4 mag (new optional key `EBmV_MAX` of the ExGal parameter files) is no longer applied. The spectra are then not
+  corrected for dust, `EBMV` is 0, `ERR_EBMV` NaN, and the headers have bit 2 in `EBMVFLAG` and the number in `EBMVNOFF`.
+  Other fields do not change.
+- pPXF fitted all pixels of a spectrum that had no usable one, and wrote kinematics without meaning. Such a spectrum now has
+  no result (NaN), MOS and IFU.
+- **`APSQFLAG` is no longer 0 when a stage gave nothing.** The bit of STAR_TABLE or GALAXY_TABLE is set when RVS, FERRE, PPXF,
+  EMI or LS has no file, no rows, or not one finite value. The new header card `APSEMPTY` names the stages and the merge
+  writes the reason to the log. Before, only an extension without any input file was flagged.
+- The log of the MOS emission-line stage says how many targets failed and why.
+
 ### Fixed (FERRE: runs of ferre.x that do not finish, 2026-12-30)
 
 - **An older fault, in every version so far:** when a `ferre.x` died before its end (killed for memory, for example), the results

@@ -325,10 +325,17 @@ SFD_MIN_LATITUDE = 5.0       # degrees. Closer to the plane SFD98 was not correc
 SFD_RELATIVE_ERROR = 0.16    # accuracy the authors give for the rest of the sky
 
 
+def max_sfd(configs):
+    """Largest SFD E(B-V) that is applied: config key EBmV_MAX (mag), else aps_constants.max_sfd_ebv."""
+    value = configs.get('EBmV_MAX')
+    return aps_constants.max_sfd_ebv if value is None or str(value).strip().lower() in ('none', '') else float(value)
+
+
 def record_sfd(configs, ra, dec, ebv, aps_ids=None):
     """
-    Remember the SFD values that were applied, for the EBMV columns and headers of the products, and which of them are at
-    |b| < 5 deg, where the map is not reliable. The correction itself is not changed.
+    Remember the SFD values that are applied, for the EBMV columns and headers of the products, and which of them are at
+    |b| < 5 deg, where the map is not reliable. A map value above max_sfd(configs) is not applied (0 is recorded).
+    Returns the applied values, one per position.
 
     ra, dec : degrees (ICRS), ebv : E(B-V) in mag; one value (IFU patch) or one per target, then with `aps_ids` (MOS)
     """
@@ -338,20 +345,27 @@ def record_sfd(configs, ra, dec, ebv, aps_ids=None):
     known = np.isfinite(ra) & np.isfinite(dec)
     low[known] = np.abs(SkyCoord(ra[known], dec[known], unit='deg').galactic.b.deg) < SFD_MIN_LATITUDE
     configs['EBmV_LOW_LATITUDE'] = int(low.sum())
+    off = ebv > max_sfd(configs)
+    configs['EBmV_NOT_APPLIED'] = int(off.sum())
+    if off.any():
+        print(f"WARNING: {off.sum()} of {len(off)} spectra are not corrected for Galactic dust: the SFD map gives E(B-V) up to "
+              f"{np.nanmax(ebv):.2f} mag, above the limit of {max_sfd(configs):.2f} mag (EBmV_MAX); header EBMVFLAG has bit 2")
+    ebv, unsure = np.where(off, 0.0, ebv), low | off
     if aps_ids is None:
-        configs['EBmV_SFD'] = (float(ebv[0]), bool(low[0]))
+        configs['EBmV_SFD'] = (float(ebv[0]), bool(unsure[0]))
     else:
-        configs['EBmV_SFD'] = {int(i): (float(e), bool(b)) for i, e, b in zip(aps_ids, ebv, low)}
+        configs['EBmV_SFD'] = {int(i): (float(e), bool(b)) for i, e, b in zip(aps_ids, ebv, unsure)}
     if low.any():
         print(f"WARNING: {low.sum()} of {len(low)} E(B-V) values are at |b| < {SFD_MIN_LATITUDE:.0f} deg, where the SFD map is "
-              f"not reliable (up to {np.nanmax(ebv[low]):.2f} mag applied); header EBMVFLAG = 1")
+              f"not reliable (up to {np.nanmax(ebv[low]):.2f} mag applied); header EBMVFLAG has bit 1")
+    return ebv
 
 
 def ebmv_columns(configs, rows):
     """
     EBMV and ERR_EBMV of the emission-line tables: the Galactic E(B-V) the spectra were corrected for, and its error.
-    rows : number of bins (IFU) or the APS_ID of each row (MOS). The error is NaN where the SFD map is not reliable and
-    for a value set in the parameter file. No correction: 0 and 0. Not known: NaN.
+    rows : number of bins (IFU) or the APS_ID of each row (MOS). The error is NaN where the SFD map is not reliable (also where
+    its value was too large to be applied, EBMV = 0) and for a value set in the parameter file. No correction: 0 and 0. Not known: NaN.
     """
     n = rows if np.isscalar(rows) else len(rows)
     applied, sfd = configs.get('EBmV_APPLIED', 'OFF'), configs.get('EBmV_SFD')
@@ -389,7 +403,9 @@ def write_ebmv_header(header, configs):
     header['EBMVAPPL'] = (str(applied) if isinstance(applied, str) else applied,
                            'Galactic E(B-V) actually applied (SFD98+Fitzpatrick99)')
     low = configs.get('EBmV_LOW_LATITUDE', 0)
-    header['EBMVFLAG'] = (int(low > 0), '1: SFD E(B-V) not reliable, |b| < 5 deg')
+    off = configs.get('EBmV_NOT_APPLIED', 0)
+    header['EBMVFLAG'] = (int(low > 0) + 2 * int(off > 0), 'sum of 1: SFD |b| < 5 deg, 2: SFD too large')
+    header['EBMVNOFF'] = (int(off), 'Spectra not corrected, SFD E(B-V) too large')
     header['EBMVNLOW'] = (int(low), 'Number of E(B-V) values at |b| < 5 deg')
     if 'EBmV_APPLIED_MIN' in configs and 'EBmV_APPLIED_MAX' in configs:
         header['EBMVMIN'] = (configs['EBmV_APPLIED_MIN'], 'Min E(B-V) across this batch (MOS: per-target)')

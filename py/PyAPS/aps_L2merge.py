@@ -523,6 +523,60 @@ def gen_hdu(in_fits, hdu_nums, extname, match_keys= None, exclude=None, exclude_
     return out_hdul, _apsqflag
 ##################################################################################
 
+# One column of each stage that holds a number for every spectrum the stage could measure (regular expression)
+STAGE_RESULT = {'RVS': r'VRAD$', 'FERRE': r'TEFF(_FERRE)?$', 'PPXF': r'V$', 'EMI': r'FLUX_',
+                'LS': r'(?!ERR_|FWHM_|BIN_ID|APS_ID|TARGID|CNAME)'}
+
+
+def stage_problem(stage, fits_file, hdu):
+    """Why the table of a stage holds no measurement at all, or None if it holds at least one."""
+    if not os.path.isfile(fits_file):
+        return f'no file {os.path.basename(fits_file)}'
+    with fits.open(fits_file) as hdul:
+        table = hdul[hdu]
+        rows = 0 if table.data is None else len(table.data)
+        if rows == 0:
+            return 'a table without rows'
+        names = [n for n in table.columns.names if re.match(STAGE_RESULT[stage], n) and table.data[n].dtype.kind == 'f']
+        if not names:
+            print(f'WARNING: {os.path.basename(fits_file)} has none of the columns that show whether {stage} has a result: not checked')
+            return None
+        if any(np.isfinite(table.data[n]).any() for n in names):
+            return None
+    return f'no finite value in {rows} rows'
+
+
+def unusable_spectra(spec_file):
+    """Text on the binned spectra without any usable error (a frequent reason of an empty galaxy stage), or an empty string."""
+    try:
+        with fits.open(spec_file) as hdul:
+            error = np.asarray(hdul[1].data['ESPEC'], float)
+    except (OSError, KeyError, IndexError):
+        return ''
+    bad = int((~(error < 0.95 * np.sqrt(aps_constants.large_error)).any(axis=1)).sum())
+    return f'; {bad} of {len(error)} input spectra have no pixel with a usable error' if bad else ''
+
+
+def check_stages(header, bit, stages, in_fits, hdu_nums, extension_flag, spec_file=None):
+    """
+    Bit of an extension for APSQFLAG: set when the extension has no input at all (extension_flag -1, as before) and also when
+    one of its stages has no result: file missing, no rows, or not one finite value. The stages are named in the header card
+    APSEMPTY and the reason goes to the log. A job that ends well does not show this.
+    """
+    if extension_flag == -1:
+        return bit
+    problems = {stage: why for stage, name, hdu in zip(stages, in_fits, hdu_nums)
+                if (why := stage_problem(stage, name, hdu)) is not None}
+    if not problems:
+        return 0
+    extra = unusable_spectra(spec_file) if spec_file else ''
+    for stage, why in problems.items():
+        print(f'WARNING: stage {stage} has no result: {why}{extra}. APSQFLAG gets bit value {bit}; see the log of the stage')
+    before = [x for x in header.get('APSEMPTY', '').split(',') if x]
+    header['APSEMPTY'] = (','.join(before + list(problems)), 'Stages without any result')
+    return bit
+
+
 def mosL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '_APS' , EMIPPXF_LEVEL='BIN', LS_RES ='ADAPTED', UAPSID=None):
 
     # create a placeholder to store all apsqflags
@@ -547,7 +601,7 @@ def mosL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '_AP
     in_fits = [os.path.join(outpath,'rvs_'+headname+'.fits'), os.path.join(outpath,'ferre_'+headname+'.fits')]
     hdux_2, _apsqflag = gen_hdu(in_fits, [1,1], 'STAR_TABLE', match_keys=['APS_ID','TARGID','CNAME'] )
     hdulist.append(hdux_2)
-    _apsqflag_list.append(2 if _apsqflag == -1 else 0)
+    _apsqflag_list.append(check_stages(hdu0.header, 2, ['RVS', 'FERRE'], in_fits, [1, 1], _apsqflag))
 
     ## EXT 3: GALAXY TABLE
     in_fits = [os.path.join(outpath, headname+'_ppxf'+'.fits'), os.path.join(outpath, headname+'_emippxf_'+EMIPPXF_LEVEL+'.fits'), os.path.join(outpath, headname+'_ls_'+LS_RES+'.fits')]
@@ -557,7 +611,8 @@ def mosL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '_AP
     hdux_3, _apsqflag = gen_hdu(in_fits, [1,2,1], 'GALAXY_TABLE', exclude=['BIN_ID'],
                                  exclude_prefix=['EW_', 'ERR_EW_'], match_keys=['APS_ID','TARGID','CNAME'] )
     hdulist.append(hdux_3)
-    _apsqflag_list.append(4 if _apsqflag == -1 else 0)
+    _apsqflag_list.append(check_stages(hdu0.header, 4, ['PPXF', 'EMI', 'LS'], in_fits, [1, 2, 1], _apsqflag,
+                                       os.path.join(outpath, headname+'_BINSpectra.fits')))
 
     ## EXT 4: CLASS SPEC
     in_fits = [os.path.join(outpath,'zspec_'+headname+'.fits')]
@@ -648,7 +703,8 @@ def ifuExGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix=
     hdux_3, _apsqflag = gen_hdu(in_fits, [1,2,1], 'GALAXY_TABLE',
                                  exclude_prefix=['EW_', 'ERR_EW_'], match_keys= ['BIN_ID'] )
     hdulist.append(hdux_3)
-    _apsqflag_list.append(8 if _apsqflag == -1 else 0)
+    _apsqflag_list.append(check_stages(hdu0.header, 8, ['PPXF', 'EMI', 'LS'], in_fits, [1, 2, 1], _apsqflag,
+                                       os.path.join(outpath, headname+'_BINSpectra.fits')))
 
 
     if not no_spec_ext:
@@ -710,7 +766,7 @@ def ifuGalL2merge(infiles, outpath, headname, wlranges = None, outfile_suffix= '
     in_fits = [os.path.join(outpath,'rvs_'+headname+'.fits'), os.path.join(outpath,'ferre_'+headname+'.fits')]
     hdux_2, _apsqflag = gen_hdu(in_fits, [1,1], 'STAR_TABLE', match_keys=['BIN_ID'], exclude=['APS_ID','TARGID','CNAME'] , sort_index=True)
     hdulist.append(hdux_2)
-    _apsqflag_list.append(2 if _apsqflag == -1 else 0)
+    _apsqflag_list.append(check_stages(hdu0.header, 2, ['RVS', 'FERRE'], in_fits, [1, 1], _apsqflag))
 
     if not no_spec_ext:
         ## EXT 3: STAR SPEC

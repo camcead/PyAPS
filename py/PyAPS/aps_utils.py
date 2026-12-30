@@ -3896,6 +3896,9 @@ class APSOB:
             # whole run (e.g. the ExGal EBmV config key) rather than the
             # default per-target SFD map query. Ignored unless
             # extinction_corr=True.
+        extinction_ebv_max = None,  # targets whose SFD map value is above this
+            # (mag) are not corrected; None = no limit. Not used for
+            # extinction_ebv_fixed.
         sky_residual_var=False,  # opt-in (MOS): add the variance the sky fibres show beyond their errors
     ):
 
@@ -3995,6 +3998,7 @@ class APSOB:
         self._extinction_ebv_scale = extinction_ebv_scale
         self._extinction_mapdir = extinction_mapdir
         self._extinction_ebv_fixed = extinction_ebv_fixed
+        self._extinction_ebv_max = extinction_ebv_max
         self._cube_flux_scale = bool(cube_flux_scale) if cube_flux_scale is not None else True
         self._cube_flux_factor = dict()  # arm index -> factor applied
         # Validate and set configdir
@@ -5345,6 +5349,8 @@ class APSOB:
                 else:
                     ebv_arr = get_sfd_ebv(targra, targdec, mapdir=self._extinction_mapdir)
                     ebv_arr = np.atleast_1d(ebv_arr)
+                    if self._extinction_ebv_max is not None:
+                        ebv_arr = np.where(ebv_arr > self._extinction_ebv_max, 0.0, ebv_arr)
                 trans = np.array([
                     dust_transmission_curve(la, e, ebv_scale=self._extinction_ebv_scale)
                     for e in ebv_arr

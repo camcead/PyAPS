@@ -80,8 +80,9 @@ def run_ppxf( templates, log_bin_data, log_bin_error, velscale, start, goodpixel
         ## we use 0.95 * np.sqrt(error_limit) as our error limit
         ## where 0.95 is 2 sigma around this value
         goodpix_idx = np.ravel(np.where(log_bin_error[goodpixels] < 0.95 * np.sqrt(error_limit)))
-        if len(goodpix_idx) > 0:
-            goodpixels = goodpixels[goodpix_idx]
+        if len(goodpix_idx) == 0:
+            raise ValueError("no pixel with a usable error")
+        goodpixels = goodpixels[goodpix_idx]
 
         # Call PPXF
         pp = ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels=goodpixels, plot=False, \

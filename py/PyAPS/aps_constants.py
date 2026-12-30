@@ -18,6 +18,11 @@ offset_gap_pix=10
 funit=1.0e18
 large_error=1.0e18
 
+# Largest E(B-V) of the SFD map (mag) that is used to correct a spectrum. A larger value is found only close to the Galactic
+# plane, where the map is no measurement of the dust in front of a target we can see. At 4 mag the flux at 3800 A is already
+# multiplied by about 1e7; a little more and the errors pass the mark for pixels without data, so nothing can be fitted.
+max_sfd_ebv=4.0
+
 # WEAVE fibre core diameter on sky, in arcsec — MOS and mIFU fibres are
 # the same physical size (1.3"); LIFU's own fibres are larger (2.6").
 # Sourced from the WEAVE survey-design paper (Jin et al., "The wide-field,

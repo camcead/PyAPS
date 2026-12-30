@@ -1,3 +1,4 @@
+from collections import Counter
 import os
 
 os.environ["OMP_NUM_THREADS"] = "1"
@@ -1567,6 +1568,7 @@ def workerPPXF_emi_mos(inQueue, outQueue):
                 emi_meta_failed['CNAME'] = info_tab['CNAME'][binid]
                 emi_meta_failed['Z'] = info_tab['Z'][binid]
                 emi_meta_failed['ZERR'] = info_tab['ZERR'][binid]
+                emi_meta_failed['FAILURE'] = str(e)
 
 
                 # Create failed result structure matching expected output format
@@ -2077,6 +2079,7 @@ def preparePPXF_emi_mos(index, info_tab, configs, outdir, config_dir, templates_
 
     except Exception as e:
         print(f"Error in preparePPXF_emi_mos for target {emi_meta['APS_ID']}: {str(e)}")
+        emi_meta['FAILURE'] = str(e)      # for the summary at the end of the stage
         # Return NaN values like PPXF stellar does
         LSF_Data = np.nan
         templates = np.nan
@@ -3232,17 +3235,17 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Templates, outdir, config
 
         ExGalutil.prettyOutput_Done("Running emi kinematics in serial mode (MOS)", progressbar=True)
     # Check for exceptions which occurred during the analysis
-    n_failed = 0
+    failures = Counter()
     for i in range(ntargets):
-        if isinstance(emi_result[i]["emi"], np.ndarray):
-            if np.isnan(emi_result[i]["emi"]).any():
-                n_failed += 1
-        else:
-            n_failed += 1
+        emi = emi_result[i].get("emi")
+        if not isinstance(emi, np.ndarray) or np.isnan(emi).any():
+            failures[(emi_metalist[i] or {}).get('FAILURE', 'no solution of the fit')] += 1
+    n_failed = sum(failures.values())
 
     if n_failed > 0:
-        ExGalutil.prettyOutput_Warning(f"emi kinematics analysis failed for {n_failed} targets")
-        logging.warning(f"emi kinematics analysis failed for {n_failed} targets")
+        why = "; ".join(f"{n} x {reason}" for reason, n in failures.most_common(5))
+        ExGalutil.prettyOutput_Warning(f"emi kinematics analysis failed for {n_failed} of {ntargets} targets: {why}")
+        logging.warning(f"emi kinematics analysis failed for {n_failed} of {ntargets} targets: {why}")
     else:
         print("             No problems in the emi kinematics analysis.")
         logging.info("No problems in the emi kinematics analysis.")

@@ -599,7 +599,8 @@ def ifu_ExGal_prepare(
         print(f"  Extinction (auto, whole-patch): field centre "
               f"RA={_patch_ra:.5f} Dec={_patch_dec:.5f} -> "
               f"E(B-V)_SFD={extinction_kwargs['extinction_ebv_fixed']:.4f}")
-        ExGalPrepare.record_sfd(configs, _patch_ra, _patch_dec, extinction_kwargs['extinction_ebv_fixed'])
+        extinction_kwargs['extinction_ebv_fixed'] = float(ExGalPrepare.record_sfd(
+            configs, _patch_ra, _patch_dec, extinction_kwargs['extinction_ebv_fixed'])[0])
 
     if not extinction_kwargs['extinction_corr']:
         configs['EBmV_APPLIED'] = 'OFF'
