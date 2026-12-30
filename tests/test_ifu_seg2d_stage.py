@@ -141,6 +141,24 @@ def test_parents_are_right_after_the_classification_renumbered_the_rows(tmp_path
     assert list(fits.getdata(tmp_path / "x_seg2d_candidates.fits", 1)["PARENT"]) == [galaxy[0], 0]
 
 
+def test_the_candidate_list_holds_the_parent_and_its_lines(tmp_path, capsys):
+    from astropy.wcs import WCS
+    wcs = WCS(naxis=2)
+    wcs.wcs.ctype, wcs.wcs.crval, wcs.wcs.cdelt = ["RA---TAN", "DEC--TAN"], [150.0, 30.0], [-0.5 / 3600, 0.5 / 3600]
+    table, region = patch_table([("T", 0, 0, 40, 30, 0, "")]), np.ones((5, 5), bool)
+    table["id"] = [7]
+    one = dict(x=5, y=6, a_arcsec=2.0, b_arcsec=2.0, angle=0.0, n_spaxels=12, wave=6600.5, sn=6.0, extended=False)
+    stage = prepare.ifu_seg2d.__new__(prepare.ifu_seg2d)
+    stage.outpath, stage.headname, stage.extc_wcs, stage.segment_info = tmp_path, "x", wcs, {}
+    stage.area_regions = [dict(region=region, aperture=pm.aperture_of(table[0]))]
+    stage.candidates = [dict(one, inside=region, own_line=6601.0, parent_lines=[[6601.0, 5], [5010.0, 3]]),
+                        dict(one, inside=None, own_line=None, parent_lines=[])]
+    stage._write_candidates(table)
+    rows = fits.getdata(tmp_path / "x_seg2d_candidates.fits", 1)
+    assert list(rows["PARENT"]) == [7, 0] and list(rows["PARENT_LINE"]) == [6601.0, 0.0]
+    assert list(rows["PARENT_LINES"]) == ["6601.0:5 5010.0:3", ""] and "1 of them inside" in capsys.readouterr().out
+
+
 def test_the_class_spectrum_is_taken_at_the_light_of_the_patch(tmp_path, monkeypatch):
     table = patch_table([("T", 0, 0, 40, 30, 0, ""), ("T", 20, 0, 6, 6, 0, "")])
     for name in ("Z", "ZERR", "ZWARN"):

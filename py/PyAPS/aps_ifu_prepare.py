@@ -1536,8 +1536,8 @@ class ifu_seg2d ():
 
     def _write_candidates(self, patch_table):
         """<head>_seg2d_candidates.fits: sources that only one emission line shows (seg2d_single_line_patches off). They
-        have no patch, so no spectrum, class or map is made of them. PARENT_LINES: the lines the object round it shows at
-        other places, as wavelength:places; PARENT_LINE: the one of them this source is at (0: none)"""
+        have no patch, so no spectrum, class or map is made of them. PARENT_LINES: the lines that object shows round the
+        source, as wavelength:directions of six; PARENT_LINE: the one of them this source is at (0: none)"""
         names = ('ID', 'RA_icrs', 'DEC_icrs', 'X', 'Y', 'A_arcsec', 'B_arcsec', 'ANGLE', 'NSPAX', 'WAVE', 'SNR',
                  'EXTENDED', 'PARENT', 'PARENT_LINE', 'PARENT_LINES')
         rows = []
@@ -1558,7 +1558,7 @@ class ifu_seg2d ():
             Path(self.outpath) / (self.headname + '_seg2d_candidates.fits'), overwrite=True, checksum=True)
         self.segment_info['candidates'], self.segment_info['n_candidates'] = self.candidates, len(rows)
         print("seg2d contrast: %d source(s) of a single emission line, not seen in white light: candidates without a "
-              "patch, %d of them inside an object" % (len(rows), sum(r[-1] > 0 for r in rows)))
+              "patch, %d of them inside an object" % (len(rows), sum(c['parent_id'] > 0 for c in self.candidates)))
 
     def _extended_sources(self, image, wcs, ext_thresh, minarea, psf_pix):
         """(segmap, labels of the extended sources) of an image with every star disc filled, without splitting"""
