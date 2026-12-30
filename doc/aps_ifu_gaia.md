@@ -32,7 +32,8 @@ ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
   The summary counts them as `n_core`.
 * **In a star cluster or a star field the stars are the targets** (`made_of_stars`): when the discs of three stars or
   more take over a quarter of an extended region, and the stars are not as many per area beside it, the region is made
-  of stars and none of them is excluded. A region over more than half of the field needs only the first.
+  of stars and none of them is excluded. When they take over half of it, or it covers over half of the field, the second is
+  not asked.
 * The detection, the sizes and the figure are then made from the image with the discs of the excluded stars filled.
   Every other star is left in the image and is a target like any source.
 * An excluded star gets a mask row (`type = M`, `flag = 4`). Its spaxels are in no spectrum: not in the class and

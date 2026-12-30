@@ -156,8 +156,8 @@ def overlapping(segmap, extended, masks, x, y, radii_pix):
 def made_of_stars(segmap, extended, masks, x, y, observed):
     """The labels of `extended` that are a crowd of stars and not an object behind stars: the discs of at least CROWD
     stars take more than AREA_CAP of it, and the stars are not the same crowd beside it (foreground stars do not
-    know of a galaxy: as many per area on it as next to it). A crowd that fills more than half of the field has no
-    'beside'. The stars of a crowd are the targets: none is cut from every spectrum."""
+    know of a galaxy: as many per area on it as next to it). When the discs take more than half of it there is no object
+    left to protect, and a crowd that fills more than half of the field has no 'beside'. The stars of a crowd are the targets: none is cut from every spectrum."""
     out = []
     inside = [(int(round(b)), int(round(a))) for a, b in zip(x, y)]
     on = np.array([0 <= r < segmap.shape[0] and 0 <= c < segmap.shape[1] and masks[i].any()
@@ -171,7 +171,7 @@ def made_of_stars(segmap, extended, masks, x, y, observed):
         if covered <= aps_ifu_gaia.AREA_CAP * region.sum():
             continue
         part = region.sum() / max((observed | region).sum(), 1)
-        if part > 0.5 or binom.sf(own.sum() - 1, on.sum(), part) < CHANCE:
+        if covered > 0.5 * region.sum() or part > 0.5 or binom.sf(own.sum() - 1, on.sum(), part) < CHANCE:
             out.append(k)
     return out
 

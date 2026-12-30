@@ -82,6 +82,7 @@ def test_a_star_on_an_extended_knot_is_left_in_the_object():
 
 @pytest.mark.parametrize("on, beside, radius, crowd", [
     (30, 6, 3.0, True),         # a cluster: its stars take much of it and are rare beside it
+    (60, 180, 5.0, True),       # a cluster that fills the field: nothing is left of the 'object' between its stars
     (30, 90, 3.0, False),       # a galaxy behind a rich field: as many stars beside it as on it
     (3, 0, 3.0, False),         # three stars on a galaxy take little of it
     (2, 0, 9.0, False),         # two bright stars: no crowd
