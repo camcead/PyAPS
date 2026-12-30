@@ -249,12 +249,12 @@ def test_a_failed_line_image_is_recorded_and_the_white_patches_stay(monkeypatch,
         raise ValueError("no spectra")
 
     monkeypatch.setattr(aps_ifu_linesearch, "detect_lines", broken)
-    objects, segmap, areas, info = segment(monkeypatch, F)
+    objects, segmap, areas, info = segment(monkeypatch, F, children=True)
     assert info["lines"]["error"] == "ValueError: no spectra" and "NO LINE IMAGE" in capsys.readouterr().out
     assert len(objects) == len(areas) >= 2 and sorted(a["rule"] for a in areas) == ["child"] * (len(areas) - 2) + ["nucleus", "parent"]
     assert areas[1]["parent"] == 0 and set(np.unique(segmap)) == set(range(len(areas) + 1))
-    alone = segment(monkeypatch, F, children=False)
-    assert [a["rule"] for a in alone[2]] == ["parent", "nucleus"]
+    alone = segment(monkeypatch, F)
+    assert [a["rule"] for a in alone[2]] == ["parent"]
 
 
 def test_no_patch_without_an_observed_spaxel():
@@ -310,10 +310,9 @@ def test_a_galaxy_always_has_a_patch_on_its_nucleus_and_its_spectrum_is_taken_th
         assert [a["rule"] for a in areas].count("parent") == 1
         galaxy = next(a for a in areas if a["rule"] == "parent")
         nucleus = [a for a in areas if a["rule"] == "nucleus"]
-        assert len(nucleus) == 1 and nucleus[0]["parent"] == areas.index(galaxy) or nucleus[0]["parent"] == 0
-        for area in (galaxy, nucleus[0]):
+        assert len(nucleus) == (1 if children else 0) and all(a["parent"] == 0 and a["region"][50, 35] for a in nucleus)
+        for area in (galaxy, *nucleus):
             assert np.hypot(area["spectrum_at"][0] - 35, area["spectrum_at"][1] - 50) <= 2.5
-        assert nucleus[0]["region"][50, 35]
         ys, xs = np.nonzero(galaxy["region"])
         assert abs(xs.mean() - 35) > 4                      # where the spectrum was taken before
 
@@ -480,6 +479,90 @@ def spot(x, y, r=4, **more):
     return dict(dict(x=x, y=y, sn=8.0, scale=0, mask=np.hypot(xx - x, yy - y) < r), **more)
 
 
+def test_a_galaxy_with_all_its_knots_is_one_patch_and_no_pixel_of_a_knot_is_lost(monkeypatch):
+    monkeypatch.setattr(aps_ifu_linesearch, "detect_lines", lambda *a, **k: ([], []))
+    F = field(galaxy, seed=1)
+    for x in (30.0, 72.0):
+        F.v = F.v + star(F, x, 50.0, 60.0)
+    parts = segment(monkeypatch, F.copy(v=F.v.copy()), children=True)[2]
+    _objects, segmap, areas, info = segment(monkeypatch, F)
+    assert len(parts) > 2 and [a["rule"] for a in areas] == ["parent"] and set(np.unique(segmap)) == {0, 1}
+    assert info["n_children"] == len(parts) - 1 == len(areas[0]["parts"])
+    for part in parts:
+        assert not (part["region"] & ~areas[0]["region"]).any()
+
+
+@pytest.mark.parametrize("x, light, shared, own", [
+    (84, "line", (2, 1), False), (84, "line", (1, 0), False), (84, "line", (0, None), False),   # its pixels reach the object
+    (86, "line", (2, 0), True), (60, "line", (2, 0), True),     # clearly another source, beside the object and on it
+    (98, "line", (1, 0), True), (98, "line", (1, 1), True),     # too far
+    (86, "both", (2, 1), True), (80, "both", (2, 1), False),    # seen in white light: its peak must be at the edge,
+    (86, "both", (2, 2), False), (86, "both", (1, 1), False), (98, "both", (2, 2), True)])   # or its lines are those of the object
+def test_a_knot_at_the_edge_belongs_to_the_object_unless_it_is_clearly_another_source(x, light, shared, own):
+    F = field()
+    big = spot(50, 50, 30, sn=9.0, scale=src.NSCALE)
+    found = src.assemble(F, ([spot(x, 50)] if light == "both" else [], [big]), ([spot(x, 50)], []), shared=lambda mask, q: shared)
+    knot = next(q for q in found if q["kind"] == "source" and not q.get("nucleus"))
+    assert knot["light"] == light and (knot["parent"] == -1) == own
+    assert own or found[0]["mask"][knot["mask"]].all()
+
+
+@pytest.mark.parametrize("seen, own", [(1, False), (0, True), (None, True)])
+def test_a_knot_in_the_ellipse_of_an_object_needs_a_line_of_it(seen, own):
+    F = field()
+    big = spot(50, 50, 30, sn=9.0, scale=src.NSCALE)
+    big["mask"][62:, 62:] = False                       # a bay in the outline, inside the ellipse
+    found = src.assemble(F, ([], [big]), ([spot(70, 70, 2)], []), shared=lambda mask, q: (1, seen))
+    assert (found[-1]["parent"] == -1) == own
+
+
+def test_what_is_linked_to_a_part_is_part_of_the_object():
+    """a chain of knots, each 2.6 beams from the last one: only the first is near the outline"""
+    F = field()
+    big = spot(30, 50, 25, sn=9.0, scale=src.NSCALE)
+    places = [30 + 25 + int(k * 2.6 * F.fwhm) for k in (1, 2, 3)]
+    for q in (lambda mask, q: (1, 1)), (lambda mask, q: (1, 0)):
+        found = src.assemble(F, ([], [dict(big)]), ([spot(x, 50, 2) for x in places[::-1]], []), shared=q)
+        knots = [p for p in found if p["kind"] == "source" and not p.get("nucleus")]
+        assert {p["parent"] for p in knots} == ({0} if q(None, None)[1] else {-1}) and len(knots) == 3
+        assert all(found[0]["mask"][50, x] == bool(q(None, None)[1]) for x in places)
+
+
+@pytest.mark.parametrize("waves, seen", [((640, 1200), 2), ((640, 1500), 1), ((900, 1500), 0)])
+def test_the_lines_that_a_source_shares_with_an_object(waves, seen):
+    """an object that turns, with lines at the channels 640 and 1200; the source at (60, 40) has two lines"""
+    F, rng, channel = field(), np.random.default_rng(6), np.arange(2000)
+    inside = np.hypot(*(np.indices(SHAPE) - 50)) < 40
+    rest = rng.normal(0, 1, (len(F.x), 2000))
+    for at in (640, 1200):
+        rest += 1.0 * np.exp(-0.5 * ((channel - (at + 0.3 * (F.x - 50))[:, None]) / 2.0) ** 2)
+    knot = np.exp(-0.5 * (np.hypot(F.x - 60, F.y - 40) / (F.fwhm / 2.355)) ** 2)
+    for at in waves:
+        rest += 30 * knot[:, None] * np.exp(-0.5 * ((channel - at) / 2.0) ** 2)
+    lines = [dict(arm=0, start=at - 4, stop=at + 5) for at in waves]
+    info = dict(arms=[dict(rest=rest, wave=5000.0 + 0.5 * channel, live=np.ones(2000, bool))], lines=lines, weight=np.ones(2),
+                noise=np.ones(2), values=np.stack([rest[:, q["start"]:q["stop"]].sum(1) for q in lines], 1))
+    source = dict(x=60, y=40, sn=30.0, scale=1)
+    assert aps_ifu_linesearch.lines_shared(F, info, inside, source) == (2, seen)
+    info.update(lines=lines[:1], weight=np.ones(1), noise=np.ones(1), values=info["values"][:, :1], parts={})
+    assert aps_ifu_linesearch.lines_shared(F, info, inside, source) == (1, min(seen, 1))
+    assert aps_ifu_linesearch.lines_shared(F, info, inside & False, source) == (1, None)
+
+
+@pytest.mark.parametrize("x, shared, own", [(84, (1, 0), False), (90, (3, 1), False), (90, (3, 0), True), (86, (3, 0), True)])
+def test_light_of_the_lines_beside_a_galaxy_is_part_of_it(x, shared, own):
+    F = field()
+    big, arm = spot(50, 50, 30, sn=9.0, scale=src.NSCALE), spot(x, 50, 6, scale=src.NSCALE)
+    single = spot(x, 50, 2, one_line=(5320.0, 0, 640))
+    apart = []
+    found = src.assemble(F, ([], [big]), ([spot(x, 53, 2), single], [arm]), candidates=apart,
+                         shared=lambda mask, q: shared if mask[50, 50] else (3, 3))
+    hosts = [q for q in found if q["kind"] == "host"]
+    assert len(hosts) == (2 if own else 1) and (hosts[0]["mask"] & arm["mask"]).any() == (not own)
+    knot = next(q for q in found if q["kind"] == "source" and q["light"] == "line")
+    assert found[knot["parent"]] is hosts[-1] and apart[0]["inside"] is hosts[-1]
+
+
 def test_two_pieces_of_a_knot_closer_than_the_beam_are_one_source_and_a_star_keeps_its_place():
     F = field()
     assert len(src.assemble(F, ([spot(40, 50, 2)], []), ([spot(44, 50, 2)], []))) == 1
@@ -520,3 +603,20 @@ def test_the_slope_beside_a_nucleus_does_not_hold_up_a_source_of_one_exposure():
     assert src.lowest_snr(F, F.v - src.light_round(F, x, y, tree, light), sigma, x, y, profile, tree) < src.LEVEL
     F.v = F.v + star(F, x, y, 400.0)                    # a source is there in every exposure
     assert src.lowest_snr(F, F.v - src.light_round(F, x, y, tree, light), sigma, x, y, profile, tree) > src.LEVEL
+
+
+@pytest.mark.parametrize("second, star, hole, parts", [(300.0, False, False, 2), (300.0, False, True, 2), (60.0, False, False, 1), (300.0, True, False, 1)])
+def test_two_galaxies_in_one_light_are_two_and_a_knot_or_a_star_is_none(second, star, hole, parts):
+    """`hole`: the middle of the second one is not in the extended light, most of it is"""
+    F, xx = field(seed=3), np.indices(SHAPE)[1]
+    for at, height in ((28, 400.0), (72, second)):
+        distance = np.hypot(F.x - at, F.y - 50)
+        F.v = F.v + height * np.exp(-distance / 5.0) + 8.0 * np.exp(-distance / 25.0)
+    host, other = spot(50, 50, 45, light="white"), spot(72, 50, 10, light="white")
+    whole = host["mask"]
+    if hole:
+        host["mask"] = whole & ~spot(72, 50, 5)["mask"]
+    found = src.galaxies_of(F, host, [spot(28, 50, light="white"), other], [(72, 50)] if star else [])
+    assert len(found) == parts and (sum(q["mask"].astype(int) for q in found) == whole).all()             # every pixel, once
+    for q in found if parts == 2 else []:               # each has its half of the common light
+        assert (np.abs(xx[q["mask"]] - q["x"]) <= np.abs(100 - q["x"] - xx[q["mask"]]) + 8).mean() > 0.9

@@ -26,6 +26,10 @@ SLIDE_ANGSTROM = 65.0       # more than a line is wide; no two strong lines are 
 NOISE_PEAKS = 1000          # highest peaks of a noise search that are tested: the tail is fitted to 200
 NEAR, FAR = 1.5, 4.0        # beams: round a knot, outside its own light, where the object moves as it does at the knot
 FOLLOWS = 0.95              # correlation of a line with the white light (lines of galaxies: 0.92 and less)
+LINES_OWN = 5.0             # sigma: a line that a source shows by itself
+PART_KMS = 500.0            # a source belongs to an object that shows light at one of its lines within this velocity,
+PART_SNR = 4.5              # this many times the scatter
+PART_BESIDE = 300.0         # of the spectrum within this many A
 SHARED = 3                  # places that shine at one wavelength: a line of the field, not a chance
 
 
@@ -577,21 +581,64 @@ def on_own_line(lines, arm, channel):
     return next((l for l in lines if l["n"] >= SHARED and l["arm"] == arm and l["low"] <= channel <= l["high"]), None)
 
 
+def lines_shared(F, info, mask, q):
+    """(number of lines that a source of the summed lines shows by themselves, above LINES_OWN sigma each, or 1, its strongest, when none is;
+    how many of them the object with these pixels shows as well, `shows_line`). None instead of the second where too little of the object is
+    left to tell"""
+    if q.get("single") is not None or not info.get("lines"):
+        return 0, None
+    light, noise = _light_of_lines(F, info, q), info["weight"] * info["noise"]
+    sn = q["sn"] * light / max(light.sum(), 1e-30) * np.sqrt((noise ** 2).sum()) / noise
+    own = [l for l, s in zip(info["lines"], sn) if s > LINES_OWN] or [info["lines"][int(np.argmax(sn))]]
+    fibres = fibres_of(F, mask, q["x"], q["y"])
+    return len(own), None if len(fibres) < 10 else sum(
+        shows_line(info["arms"][l["arm"]]["rest"], info["arms"][l["arm"]]["live"], info["arms"][l["arm"]]["wave"],
+                   (l["start"] + l["stop"]) // 2, fibres) for l in own)
+
+
+def fibres_of(F, region, x, y):
+    """numbers of the good fibres in a region, without those within a beam of a place"""
+    at = tuple(np.clip(np.round(q).astype(int), 0, n - 1) for q, n in ((F.y, F.shape[0]), (F.x, F.shape[1])))
+    return np.flatnonzero(F.use & region[at] & (np.hypot(F.x - x, F.y - y) > F.fwhm))
+
+
+def shows_line(rest, ok, wave, channel, fibres):
+    """whether the light of `fibres` (rows of `rest`, continuum off) has an emission line within PART_KMS of this channel: a peak
+    of their mean spectrum, or light in the whole range (an object that turns spreads its line over it), PART_SNR times the scatter of
+    the same measure in the channels beside it"""
+    step = abs(float(wave[1] - wave[0]))
+    reach = max(int(np.ceil(wave[channel] * PART_KMS / 299792.458 / step)), 2)
+    mean, channels = rest[fibres].mean(0), np.arange(len(wave))
+    away = ok & (np.abs(channels - channel) > 3 * reach) & (np.abs(channels - channel) <= PART_BESIDE / step)
+    if away.sum() < 50:
+        return False
+    peak, wide = ndimage.gaussian_filter1d(mean, WIDTHS[0] / src.SIGMA), ndimage.uniform_filter1d(mean, 2 * reach + 1)
+    for level, value in ((peak, peak[max(channel - reach, 0):channel + reach + 1].max()), (wide, wide[channel])):
+        middle = np.median(level[away])
+        if value - middle > PART_SNR * 1.4826 * np.median(np.abs(level[away] - middle)):
+            return True
+    return False
+
+
+def _light_of_lines(F, info, q):
+    """light of every line at the peak of a source, through the filter the source was found with"""
+    k, parts = q["scale"], info.setdefault("parts", {})
+    if k not in parts:
+        images = [src.on_pixels(F, info["values"][:, i] * w) for i, w in enumerate(info["weight"])]
+        ok = np.isfinite(images[0])
+        op = src.contrast(k, src.scales(F), ok) if k < src.NSCALE else (    # extended light: as aps_ifu_sources.cold sees it
+            lambda image: np.nan_to_num(src.smooth(image, 2 * F.fwhm / src.SIGMA, ok)))
+        parts[k] = np.array([op(np.where(ok, np.nan_to_num(image), 0)) for image in images])
+    return parts[k][:, q["y"], q["x"]]
+
+
 def lone_line(F, info, q):
     """(wavelength, arm, channel) of the line that a source of the summed lines rests on alone, else None. Alone: without that line (and
     what is within LINE_APART channels of it) less than LEVEL sigma of the source is left"""
     lines, weight = info["lines"], info["weight"]
     arm = np.array([l["arm"] for l in lines])
     channel = np.array([0.5 * (l["start"] + l["stop"]) for l in lines])
-    k = q["scale"]
-    parts = info.setdefault("parts", {})
-    if k not in parts:          # every line through the filter the source was found with
-        images = [src.on_pixels(F, info["values"][:, i] * w) for i, w in enumerate(weight)]
-        ok = np.isfinite(images[0])
-        op = src.contrast(k, src.scales(F), ok) if k < src.NSCALE else (    # extended light: as aps_ifu_sources.cold sees it
-            lambda image: np.nan_to_num(src.smooth(image, 2 * F.fwhm / src.SIGMA, ok)))
-        parts[k] = np.array([op(np.where(ok, np.nan_to_num(image), 0)) for image in images])
-    light = parts[k][:, q["y"], q["x"]]
+    light = _light_of_lines(F, info, q)
     if light.sum() <= 0:
         return None
     share, noise = light / light.sum(), (weight * info["noise"]) ** 2

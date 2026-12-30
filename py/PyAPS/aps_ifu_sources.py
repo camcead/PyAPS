@@ -17,6 +17,7 @@ Lengths are pixels of the cube grid unless a name says arcsec. References: undec
 (IEEE TIP 16, 297); two passes, Rix et al. 2004 (ApJS 152, 163) and Barden et al. 2012 (MNRAS 422, 449); significance
 of a split by the depth of the saddle, Rosolowsky et al. 2008 (ApJ 679, 1338) and Sousbie 2011 (MNRAS 414, 350).
 """
+import heapq
 import traceback
 
 import numpy as np
@@ -43,6 +44,9 @@ SIGMA = 2.3548          # FWHM / sigma of a Gaussian
 SLIT_NEAR = 20          # slit places: fibres further apart than this do not share a slit residual
 SLIT_WINDOW = 8         # half width of the window along the slit
 PIXSTACK, SUBOBJECTS = 3000000, 8192
+GALAXY_HEIGHT, GALAXY_DIP = 0.3, 3.0        # a second galaxy in the light of an object: this part of the height of the nucleus, and this many
+                        # times the light between the two (knots of a galaxy stand on its light)
+NEAR_BEAMS = 3.0        # a source that shows a line of an object belongs to it up to this many beams from its outline
 SPIKE, SPIKE_TOP = 5.0, 30.0    # sigma: a channel of a cosmic ray, and what its highest one has at least
 
 
@@ -834,7 +838,7 @@ def sky_level(F):
 
 
 # ---------------------------------------------------------------- one list of patches
-def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=False):
+def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=False, shared=None):
     """One list of dict(x, y, sn, mask, kind 'host' or 'source', light 'white', 'line' or 'both', parent (index or -1)).
 
     What overlaps of the extended light of the two images is one object. A line source and a white one are the same
@@ -843,7 +847,11 @@ def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=
     light has a source at its centre (`nucleus`). Position decides, never a redshift; only a catalogued moving
     star of `stars` [(x, y)] belongs to nothing. `candidates`: a list that takes what only the line image shows and only
     one line carries (`one_line`); it is no object then, and `inside` is the object it lies in. `lines_of(mask, x, y)`: the
-    lines that object shows elsewhere; with `own_line` a candidate at one of those is a source of the object."""
+    lines that object shows elsewhere; with `own_line` a candidate at one of those is a source of the object. What the line image
+    shows also belongs to an object when it lies within half a beam of it, a knot of its edge, or when it shows a line of it (two, or all it has, when it is
+    seen in white light too) in the ellipse round it or within NEAR_BEAMS of it; what is linked to a part is linked to the object. One of the line image alone that is clearly another source belongs
+    to none: it shows two lines or more, and the object none of them. Galaxies that share their light are taken apart (`galaxies_of`).
+    `shared(mask, source)`: (lines of the source, those of them that the object shows, None: not known)."""
     from PyAPS import aps_ifu_linesearch        # it imports this module
 
     (white_hot, white_cold), (line_hot, line_cold) = white, line
@@ -873,17 +881,76 @@ def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=
         return candidates is not None and q["light"] == "line" and q.get("one_line") is not None
     apart = [q for q in hosts + sources if alone(q)]
     hosts, sources = [q for q in hosts if not alone(q)], [q for q in sources if not alone(q)]
+    hosts = [part for p in hosts for part in galaxies_of(F, p, sources, stars)]
     # the largest object first, so that a parent comes before its children
     hosts.sort(key=lambda p: -p["mask"].sum())
+    grown = [p["mask"] for p in hosts]      # an object with the parts found so far
+    reach, round_ = [None] * len(hosts), [None] * len(hosts)
+
+    def measure(i):
+        away = ndimage.distance_transform_edt(~grown[i])
+        reach[i] = away <= F.fwhm / 2
+        round_[i] = (away <= NEAR_BEAMS * F.fwhm) | aps_ifu_segment.inside_ellipse(
+            F.shape, *aps_ifu_segment.enclosing_ellipse(grown[i], 1.0, 1e-3), 1.0)
+
+    def of_object(q, larger):
+        """numbers of those of the first `larger` objects that a source beside them belongs to"""
+        own = [i for i, p in enumerate(reach[:larger]) if i not in into and (
+            p[q["y"], q["x"]] if q["light"] == "both" else (p & q["mask"]).any())]
+        if shared is None:
+            return own
+        if own:
+            n, seen = shared(grown[own[0]], q) if q["light"] == "line" else (0, None)
+            return [] if n > 1 and seen == 0 else own
+
+        def shows(i):
+            n, seen = shared(grown[i], q)
+            return bool(seen) and (q["light"] == "line" or seen >= min(n, 2))
+        return [i for i, p in enumerate(round_[:larger]) if i not in into and p[q["y"], q["x"]] and shows(i)]
+
+    def join(i, mask):
+        grown[i] = grown[i] | mask
+        measure(i)
+
+    into = {}
+    for i in range(len(hosts)):
+        measure(i)
     for q in sources:
         own = [i for i, p in enumerate(hosts) if p["mask"][q["y"], q["x"]]
                or (p["mask"] & q["mask"]).sum() > 0.5 * q["mask"].sum()]
         q["star"] = any(np.hypot(q["x"] - x, q["y"] - y) <= F.fwhm / 2 for x, y in stars)
-        own = [] if q["star"] else own
-        q.update(kind="source", parent=min(own, key=lambda i: hosts[i]["mask"].sum()) if own else -1)
+        q["beside"] = q["light"] != "white" and not own and not q["star"]
+        if q["light"] == "line" and own and shared is not None:
+            n, seen = shared(hosts[own[0]]["mask"], q)
+            own = [] if n > 1 and seen == 0 else own
+        q.update(kind="source", parent=min(own, key=lambda i: hosts[i]["mask"].sum()) if own and not q["star"] else -1)
+        if q["parent"] >= 0 and (q["mask"] & ~grown[q["parent"]]).any():
+            join(q["parent"], q["mask"])
+    more = True
+    while more:                             # what joined an object may be what links the next piece to it
+        more = False
+        for i, p in enumerate(hosts):       # light of the lines alone beside a larger object
+            own = of_object(p, i) if p["light"] == "line" and i not in into else []
+            if own:
+                into[i], more = own[0], True
+                main = hosts[own[0]]
+                main.update(mask=main["mask"] | p["mask"], light="both" if main["light"] != "line" else "line")
+                join(own[0], grown[i])
+        for q in sources:
+            own = of_object(q, len(hosts)) if q["beside"] and q["parent"] < 0 else []
+            if own:
+                q["parent"], more = min(own, key=lambda i: hosts[i]["mask"].sum()), True
+                join(q["parent"], q["mask"])
+
+    def last(i):
+        while i in into:
+            i = into[i]
+        return i
+    for q in sources:
+        q["parent"] = last(q["parent"])
     for q in apart:
         own = [i for i, p in enumerate(hosts) if p["mask"][q["y"], q["x"]]]
-        host = min(own, key=lambda i: hosts[i]["mask"].sum()) if own else None
+        host = min((last(i) for i in own), key=lambda i: hosts[i]["mask"].sum()) if own else None
         shown = lines_of(hosts[host]["mask"], q["x"], q["y"]) if own and lines_of is not None else []
         match = aps_ifu_linesearch.on_own_line(shown, *q["one_line"][1:])
         if own_line and match is not None:
@@ -891,6 +958,10 @@ def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=
         else:
             candidates.append(dict(q, inside=hosts[host] if own else None, shown=shown,
                                    match=None if match is None else match["wave"]))
+    kept = [i for i in range(len(hosts)) if i not in into]
+    hosts = [hosts[i] for i in kept]
+    for q in sources:
+        q["parent"] = kept.index(q["parent"]) if q["parent"] >= 0 else -1
     image = on_pixels(F, F.v) if hosts else None
     if hosts and any(q["star"] for q in sources):       # what is left of a star is not the light of an object
         image = np.where(np.any([q["mask"] for q in sources if q["star"]], 0), np.nan, image)
@@ -902,6 +973,59 @@ def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=
         if q["parent"] >= 0:
             hosts[q["parent"]]["mask"] = hosts[q["parent"]]["mask"] | q["mask"]
     return hosts + sorted(sources, key=lambda q: -q["sn"])
+
+
+def galaxies_of(F, host, sources, stars=()):
+    """[host], or its parts when it is the common light of galaxies that lie close together. A source in it is a galaxy of its own when its light
+    over the sky, smoothed over a beam, has GALAXY_HEIGHT of that of the nucleus and GALAXY_DIP times that of the highest pass between them. Every
+    pixel goes to the peak that its steepest way up leads to"""
+    image = on_pixels(F, F.v) - getattr(F, "zero", 0.0)
+    place = centre_of(F, image, host["mask"]) if host["light"] != "line" else None
+    if place is None:
+        return [host]
+    # a compact galaxy beside a large one: its bright middle is not in the extended light, most of it is
+    inside = [q for q in sources if q["light"] != "line" and (
+        host["mask"][q["y"], q["x"]] or (host["mask"] & q["mask"]).sum() > 0.5 * q["mask"].sum())]
+    whole = np.any([host["mask"], *(q["mask"] for q in inside)], 0)
+    level = np.where(whole, np.nan_to_num(smooth(image, F.fwhm / SIGMA)), 0.0)
+
+    def pass_between(a, b):
+        low, high = 0.0, min(level[a], level[b])
+        for _ in range(12):
+            middle = 0.5 * (low + high)
+            label = ndimage.label(level > middle)[0]
+            low, high = (middle, high) if label[a] == label[b] else (low, middle)
+        return low
+    peaks = [place[::-1]]
+    for q in sorted(inside, key=lambda q: -level[q["y"], q["x"]]):
+        near = np.hypot(np.arange(F.shape[1]) - q["x"], np.arange(F.shape[0])[:, None] - q["y"]) <= F.fwhm / 2
+        at = np.unravel_index(np.argmax(np.where(near, level, -1.0)), F.shape)
+        if q.get("catalogued") or level[at] < GALAXY_HEIGHT * level[peaks[0]] \
+                or any(np.hypot(q["x"] - x, q["y"] - y) <= F.fwhm / 2 for x, y in stars) \
+                or any(np.hypot(at[0] - p[0], at[1] - p[1]) <= F.fwhm for p in peaks):
+            continue
+        dip = min(level[at] / max(pass_between(at, p), 1e-9) for p in peaks)
+        if dip >= GALAXY_DIP:
+            peaks.append(at)
+            print("INFO: seg2d contrast: a second galaxy in the light of an object, at (%d, %d): %.2f of the height of the nucleus, %.0f times the "
+                  "light between them" % (at[1], at[0], level[at] / level[peaks[0]], dip))
+    if len(peaks) == 1:
+        return [host]
+    label = np.where(whole, 0, -1)
+    heap = [(-level[at], *(int(v) for v in at)) for at in peaks]
+    heapq.heapify(heap)
+    seeds, queued = {tuple(int(v) for v in at): k + 1 for k, at in enumerate(peaks)}, {q[1:] for q in heap}
+    round_ = [(v, u, np.hypot(v, u)) for v in (-1, 0, 1) for u in (-1, 0, 1) if v or u]
+    while heap:                             # from the peaks down, the brightest pixel first: each follows its steepest way up
+        _depth, y, x = heapq.heappop(heap)
+        near = [(y + v, x + u, d) for v, u, d in round_ if 0 <= y + v < F.shape[0] and 0 <= x + u < F.shape[1]]
+        label[y, x] = seeds.get((y, x)) or max(((level[v, u] - level[y, x]) / d, label[v, u]) for v, u, d in near if label[v, u] > 0)[1]
+        for v, u, _ in near:
+            if label[v, u] == 0 and (v, u) not in queued:
+                queued.add((v, u))
+                heapq.heappush(heap, (-level[v, u], v, u))
+    label[label == 0] = 1                   # a piece apart stays with the nucleus
+    return [dict(host, x=int(x), y=int(y), mask=label == k + 1) for k, (y, x) in enumerate(peaks)]
 
 
 def centre_of(F, image, mask):
@@ -961,10 +1085,10 @@ def with_beam(F, found, observed, inside=None):
     return [dict(found[i], parent=new.get(found[i]["parent"], -1)) for i in keep]
 
 
-def segment(infiles, holes=(), children=True, observed=None, stars=(), cut=(), core=(), wings=(), single_line=False,
+def segment(infiles, holes=(), children=False, observed=None, stars=(), cut=(), core=(), wings=(), single_line=False,
             own_line=True, **apsob_flags):
-    """the patches of a field: (objects, segmap, areas, info), as aps_ifu_beam.segment gives them. `children`: rows for
-    the sources inside a whole object as well. `observed`: spaxels with data (default: where a fibre looked). `holes`:
+    """the patches of a field: (objects, segmap, areas, info), as aps_ifu_beam.segment gives them. `children` False: an
+    object is one patch with everything in it or linked to it; True: rows for the sources inside it as well. `observed`: spaxels with data (default: where a fibre looked). `holes`:
     (x, y, radius) of the stars that are cut out; `cut`: (x, y) of those on the field by the catalogue; `stars`: (x, y)
     of the moving stars that stay targets. All are fitted together: a blend is described only with all its members. A star
     that is cut out of its galaxy has a patch of its own, which belongs to nothing;
@@ -1028,7 +1152,8 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), cut=(), c
     observed = np.isfinite(image) if observed is None else observed & np.isfinite(image)
     apart = []
     found = assemble(bare, white, line, stars if fit is None else every, None if single_line else apart,
-                     lambda mask, x, y: aps_ifu_linesearch.object_lines(F, line_info, mask, x, y), own_line)
+                     lambda mask, x, y: aps_ifu_linesearch.object_lines(F, line_info, mask, x, y), own_line,
+                     lambda mask, q: aps_ifu_linesearch.lines_shared(F, line_info, mask, q))
     objects = {id(q): i for i, q in enumerate(found)}
     inside = [objects.get(id(q["inside"]), -1) for q in apart]
     found = with_beam(F, found, observed, inside)
@@ -1051,8 +1176,9 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), cut=(), c
     info["images"] = dict(WHITE=np.where(observed, white_info["image"] - zero[0], np.nan))
     if detection is not None:
         info["images"]["LINES"] = np.where(observed, detection - line_info["zero"][0], np.nan)
-    if not children:                    # an object keeps its nucleus
-        found = [q for q in found if q["parent"] < 0 or q.get("nucleus")]
+    parts = {i: [q["mask"] for q in found if q["parent"] == i] for i in range(len(found))}
+    if not children:                    # one patch for an object and all its parts; `parts` keeps where they are
+        found = [q for q in found if q["parent"] < 0]           # the objects come first: their numbers stay
     edge = observed & ~ndimage.binary_erosion(aps_ifu_segment.field_outline(observed), iterations=2)
     rows, areas, segmap = [], [], np.zeros(F.shape, np.int32)
     for i, q in enumerate(found):
@@ -1061,7 +1187,7 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), cut=(), c
         rule = "nucleus" if q.get("nucleus") else "child" if q["parent"] >= 0 else "parent"
         areas.append(dict(region=q["mask"], rule=rule, parent=q["parent"], spectrum_at=q.get("at", (q["x"], q["y"])),
                           truncated=bool((q["mask"] & edge).any()), blend=False, smooth=host, margin=0.0,
-                          light=q["light"], peaks=[(q["x"], q["y"])]))
+                          light=q["light"], peaks=[(q["x"], q["y"])], parts=parts[i] if host else []))
         segmap[q["mask"] & ((segmap == 0) | (not host))] = i + 1
     info["patches"] = [dict(x=q["x"], y=q["y"], sn=round(q["sn"], 1), light=q["light"], kind=q["kind"],
                             parent=q["parent"], line=q.get("single"), star=q.get("star", False), nucleus=q.get("nucleus", False),

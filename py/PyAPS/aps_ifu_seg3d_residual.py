@@ -603,9 +603,40 @@ def search_field(F, mode, sources, nslide=NSLIDE, lsf=None):
     return R, area, search(R, area, nslide)
 
 
-def run(infiles, headname, outpath, regions, stars=(), holes=0.0, **apsob_flags):
+def object_of(objects, x, y, reach):
+    """number of the smallest of the regions `objects` that has this place in it, else within `reach` pixels (half a beam), else in the ellipse
+    round it (what the stages extract) or within NEAR_BEAMS, else None"""
+    from PyAPS import aps_ifu_segment
+
+    at = int(round(y)), int(round(x))
+
+    def away(r):
+        return np.min(np.hypot(*(np.argwhere(r) - (y, x)).T))
+
+    def ellipse(r):
+        return aps_ifu_segment.inside_ellipse(r.shape, *aps_ifu_segment.enclosing_ellipse(r, 1.0, 1e-3), 1.0)
+    tests = (lambda r: r[at], lambda r: away(r) <= reach, lambda r: away(r) <= 2 * src.NEAR_BEAMS * reach or ellipse(r)[at])
+    for test in tests:
+        near = [i for i, r in enumerate(objects) if r.any() and test(r)]
+        if near:
+            return min(near, key=lambda i: objects[i].sum())
+    return None
+
+
+def is_part(R, source, region):
+    """whether a source inside an object belongs to it: the object shows one of its two best lines at the same wavelength, away from the
+    source. No redshift and no line list. Where too little of the object is left to tell, it does"""
+    fibres = ls.fibres_of(R.F, region, source["x"], source["y"])
+    arms = [(R.arms[q["arm"]], q) for q in source["lines"][:2]]
+    return len(fibres) < 10 or any(ls.shows_line(A["rest"], A["ok"], A["wave"], int(np.argmin(np.abs(A["wave"] - q["wave"]))), fibres)
+                                   for A, q in arms)
+
+
+def run(infiles, headname, outpath, regions, stars=(), holes=0.0, objects=(), **apsob_flags):
     """The step of the pipeline: writes <headname>_seg3d_residual.fits (table of the accepted sources, map of their
-    pixels, the area searched) and returns its path, or None when the field is not searched. It changes no patch"""
+    pixels, the area searched) and returns its path, or None when the field is not searched. It changes no patch.
+    `regions`: every source of seg2d, the parts of an object too (they are known: not searched). `objects`: the regions of the extended
+    objects. A source in one of them, or beside it (`object_of`), has its number, from 1, as PART when it belongs to it (`is_part`), else 0"""
     header = fits.getheader(infiles[0])
     if aps_cube_corrections.ifu_mode(header) == "MIFU" or holes > MAX_HOLES:
         print("INFO: seg3d: not searched (mIFU, or part of the field was not observed)")
@@ -624,14 +655,60 @@ def run(infiles, headname, outpath, regions, stars=(), holes=0.0, **apsob_flags)
     label = np.zeros(F.shape, np.int16)
     for n, q in enumerate(sources):
         label[region_of(R, q, area) & (label == 0)] = n + 1
+    whole, where, part, more = [np.array(o, bool) for o in objects], [None] * len(sources), np.zeros(len(sources), np.int16), True
+    while more:                             # a part may be what links the next source to the object
+        more = False
+        for n, q in enumerate(sources):
+            where[n] = where[n] if part[n] else object_of(whole, q["x"], q["y"], 0.5 * F.fwhm)
+            if not part[n] and where[n] is not None and is_part(R, q, whole[where[n]]):
+                part[n], more = where[n] + 1, True
+                whole[where[n]] |= label == n + 1
+    table["PART"] = part
     name = "%s/%s_seg3d_residual.fits" % (outpath, headname)
     fits.HDUList([fits.PrimaryHDU(), fits.table_to_hdu(table), fits.ImageHDU(label, wcs.to_header(), name="PATCH"),
                   fits.ImageHDU(area.astype(np.uint8), wcs.to_header(), name="SEARCHED")]).writeto(name, overwrite=True)
+    for row, i in zip(table, where):
+        if i is not None:
+            print("INFO: seg3d: source %d lies in or beside an extended object, which %s" % (row["id"], "shows its lines: a part of it, no patch"
+                  if row["PART"] else "shows neither of its lines (%.1f, %.1f A): another source" % (row["WAVE1"], row["WAVE2"])))
     print("INFO: seg3d: %d source(s) above S/N %.1f; turned spectra: %d place(s) with two lines, highest %.1f; "
           "shifted exposures: %.2f per copy, highest %.1f" % (
               len(sources), limit, len(result["flipped"]), table.meta["S3FLIPSN"], table.meta["S3SLID"],
               table.meta["S3SLIDSN"]))
     return name
+
+
+def join_parts(path, patch_table, areas):
+    """The sources of the list `path` that are PART of an object give it their pixels: its area and its row (the smallest ellipse round it)
+    grow where they stick out. Returns [(aperture before, aperture after)] of the rows that changed"""
+    from PyAPS import aps_ifu_patchmap, aps_ifu_segment
+
+    with fits.open(path) as hdus:
+        found, label, wcs = Table(hdus[1].data), np.asarray(hdus["PATCH"].data), WCS(hdus["PATCH"].header).celestial
+    pixscale, moved = float(wcs.proj_plane_pixel_scales()[0].to_value("arcsec")), []
+    whole = [a for a in areas if a.get("smooth") and a.get("region") is not None]
+    for row in found:
+        region = label == int(row["id"])
+        if "PART" not in found.colnames or not row["PART"] or not region.any():
+            continue
+        area = whole[int(row["PART"]) - 1]          # the objects that `run` was given
+        old = area["aperture"]
+        if not (region & ~area["region"]).any():
+            continue
+        k = next((k for k in range(len(patch_table)) if str(patch_table["type"][k]).strip() == "T"
+                  and aps_ifu_patchmap.same(old, aps_ifu_patchmap.aperture_of(patch_table[k]))), None)
+        if k is None:
+            continue
+        area["region"] = area["region"] | region
+        x, y, a, b, angle = aps_ifu_segment.enclosing_ellipse(area["region"], pixscale)
+        at = wcs.pixel_to_world(x, y).transform_to("icrs")
+        for name, value in zip(("RA_icrs", "DEC_icrs", "A_world", "B_world", "angle"),
+                               (at.ra.deg, at.dec.deg, a / 3600.0, b / 3600.0, angle)):
+            column = patch_table[name]
+            column[k] = value * column.unit if hasattr(column, "to_value") else value       # a quantity, or a plain column with a unit
+        area.update(spaxels=np.flatnonzero(area["region"]), aperture=aps_ifu_patchmap.aperture_of(patch_table[k]))
+        moved.append((old, area["aperture"]))
+    return moved
 
 
 def add_patches(path, patch_table, areas, class_ntop=1):
@@ -649,7 +726,7 @@ def add_patches(path, patch_table, areas, class_ntop=1):
     ellipses, new = [], []
     for row in found:
         region = label == int(row["id"])
-        if not region.any():
+        if not region.any() or ("PART" in found.colnames and row["PART"]):
             continue
         at = wcs.pixel_to_world(float(row["X"]), float(row["Y"])).transform_to("icrs")
         if earlier and aps_ifu_seg3d._on_a_patch(at.reshape(1), earlier, 0.5 * SEEING_MIN)[0]:

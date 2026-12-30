@@ -13,7 +13,7 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 **On by default**
 
 - **LIFU, seg2d:** sources are found by local contrast in white light and by their emission lines, from the fibres of the single exposures, with thresholds
-  from the measured noise. An object is one patch of its own shape; its knots are patches inside it. Moving Gaia stars are masked first
+  from the measured noise. An object is one patch of its own shape, with all its knots; separate galaxies and stars keep theirs. Moving Gaia stars are masked first
   (`seg2d_star_mask`). Before: one SEP pass on the white image, and ellipses. `doc/aps_ifu_contrast.md`, `doc/aps_ifu_gaia.md`
 - **LIFU, seg3d:** a new search for sources with two or more emission lines on the sky that no patch covers. Its finds are patches
   (`flag = 3`) with class, redshift and products like every other. It replaces the search on the binned cube.
@@ -32,14 +32,14 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 
 **Settings.** Every one is explained in `doc/CONFIGURATION.md`. The settings files of all modes have the same keys.
 
-- *Added:* `seg2d_star_mask`, `seg2d_line_children`, `seg2d_single_line_patches`, `seg2d_own_line_knots`, `cube_pm_fix`, `fibre_placement`, `BIAS_PPXF`,
+- *Added:* `seg2d_star_mask`, `seg2d_single_line_patches`, `cube_pm_fix`, `fibre_placement`, `BIAS_PPXF`,
   `EMI_TIE_MODE`, `TARGET_SNR_SCALE`, `EBmV_MAX` (settings files of the modes); `IFU_patch_workers`, `pca_grids_FR`, `regrid_FR`, `wd_nomask_FR` (script parameters).
 - *New meaning:* `seg3d` now switches the new search. In 2.0 it switched the search on the cube.
 - *Changed value:* LIFU `seg2d_white_src` `weave` -> `APS`, `seg3d` `True` (new meaning); mIFU `seg2d_extract` and `seg2d_exclude_ctarg` `False`;
   high resolution `LMAX_EMI` 6400 -> 8600.
 - *Removed:* every other `seg3d_*` key. What they set is switched in the code only (`aps_ifu_prepare.CUBE_SEG3D`, off).
 - *Named in the record below but in no release, and not settings any more:* `seg2d_region`, `seg2d_mode`, `seg2d_aps_thresh`, `seg2d_deblend_mode`,
-  `seg2d_deblend_params`, `seg2d_gaia_mode` and the other `seg2d_*` options, `patch_map`, `--exclusive_spaxels`, `seg3d_residual` (now `seg3d`), `rr_profile` and `APS_RR_PROFILE`.
+  `seg2d_deblend_params`, `seg2d_gaia_mode`, `seg2d_line_children`, `seg2d_own_line_knots` and the other `seg2d_*` options, `patch_map`, `--exclusive_spaxels`, `seg3d_residual` (now `seg3d`), `rr_profile` and `APS_RR_PROFILE`.
 - A removed key in an existing settings file, script parameters file or command is named in the log and ignored.
 
 **To do when updating:** products of LIFU fields, and all products with emission lines, made before must not be mixed with new ones. Bring the new keys into
@@ -64,6 +64,19 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - The smallest ellipse round a region is compiled, the noise maps and the shifted copies of `seg3d` use threads (`aps_ifu_threads`, up to `mp_prep`) and less memory.
 - The products do not change: images, pixels of the patches, classes and redshifts are identical bit by bit, ellipses to 1e-13. No new setting. The CPUs and the memory of the
   Slurm request are the same, and the time limit stays 6 h. Tests: `tests/test_ifu_prepare_speed.py`.
+
+### Changed (IFU: one patch for each object, 2026-12-30; doc/aps_ifu_contrast.md, step 8)
+
+- **A galaxy, nebula or shell with everything in it or linked to it is one patch.** Before, every knot and the nucleus had a patch of its own
+  inside it. The settings `seg2d_line_children` and `seg2d_own_line_knots` are gone; `aps_ifu_prepare.LINE_CHILDREN` (off) gives the former patches.
+- Knots beside the outline belong to it by their place (half a beam) or because the object shows their lines (in its ellipse or within three beams).
+  What is linked to a knot of the object is linked to the object.
+- Separate patches stay: catalogued stars, a line source of which the object shows no line, and galaxies that share their light, which are now taken
+  apart. In twelve LR and HR fields there are 140 patches instead of 294: a spiral that fills the field 1 (45), an inclined spiral with three catalogued stars
+  4 (26), a nebula with its stars 33 (59), a star field 43 (44). Three close pairs of galaxies are two patches each.
+- `seg3d` knows the knots of an object although they have no patch, and a source it finds in an object is a patch only when the object shows
+  neither of its two lines within 500 km/s; else it is part of the object (column `PART`).
+- Tests: `tests/test_ifu_sources.py`, `tests/test_ifu_seg3d_residual.py`.
 
 ### Fixed (IFU: a cosmic ray was a patch, 2026-12-30)
 

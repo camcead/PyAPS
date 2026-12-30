@@ -180,12 +180,8 @@ seg2d_exclude_ctarg: 'True'
 seg2d_mask_stars: 'False'
 # moving Gaia stars are masked before the detection (LIFU)
 seg2d_star_mask: 'True'
-# sources inside a galaxy or nebula get patches of their own
-seg2d_line_children: 'True'
-# a source that only one emission line shows is a patch ('True') or only listed in <head>_seg2d_candidates.fits ('False') ...
+# a source that only one emission line shows is a patch ('True') or only listed in <head>_seg2d_candidates.fits ('False')
 seg2d_single_line_patches: 'False'
-# ... but is a patch when it lies in a galaxy that shows the same line round it
-seg2d_own_line_knots: 'True'
 # used for the extent of galaxies when stars are masked, and for fields with holes, where one SEP pass finds the patches
 seg2d_ext_thresh: '2.5'
 seg2d_minarea: '300'

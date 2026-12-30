@@ -276,9 +276,7 @@ act only where the SEP pass with ellipses is used (see above); the local contras
 | `--seg2d_exclude_ctarg` | bool | `True` | Exclude the central WEAVE catalogue target from extraction to avoid double-counting. |
 | `--seg2d_mask_stars` | bool | `False` | Mask Gaia-identified stars. Only useful if `seg2d_search_gaia=True`. |
 | `--seg2d_star_mask` | bool | `True` | Mask moving Gaia stars before the detection; a star on an extended object is left out of its spectra (`flag = 4` rows). Without a Gaia service no star is masked and the log warns. |
-| `--seg2d_line_children` | bool | `True` | Knots inside an object are patches of their own. `False`: the object only. |
 | `--seg2d_single_line_patches` | bool | `False` | A source that only one emission line shows is a patch. `False`: it is listed in `<head>_seg2d_candidates.fits`. |
-| `--seg2d_own_line_knots` | bool | `True` | A single-line knot whose line is one of its own galaxy is a patch. |
 | `--seg3d` | bool | `True` | Look for emission-line sources on the sky that no patch covers and add them as patches (`flag = 3`). |
 | `--seg2d_ext_thresh` | float or `None` | `None` (all shipped `IFU_params` JSON configs) | Detection threshold in units of local RMS noise. Lower values detect fainter sources but increase false positives. **`None` auto-estimates it from the white-light image** -- see below. |
 | `--seg2d_minarea` | int or `None` | `None` (all shipped `IFU_params` JSON configs) | Minimum source area in pixels. Sources smaller than this are rejected as noise peaks or cosmic rays. **`None` auto-estimates it from the white-light image** -- see below. |
@@ -375,9 +373,7 @@ values without needing to change the command line:
     "seg2d_exclude_ctarg"    : "True",
     "seg2d_mask_stars"       : "False",
     "seg2d_star_mask"        : "True",
-    "seg2d_line_children"    : "True",
     "seg2d_single_line_patches" : "False",
-    "seg2d_own_line_knots"   : "True",
     "seg2d_ext_thresh"       : "None",
     "seg2d_minarea"          : "None",
     "seg2d_deblend_nthresh"  : "4",
@@ -452,7 +448,7 @@ believed, not to be complete, and most fields give nothing. Method, controls and
 
 - Each source becomes a patch: a `type = 'T'` row with `flag = 3`, the smallest ellipse round its pixels; the pixels themselves are
   in the patch map with `RULE = seg3d` and, in `PARENT`, the object whose faint light it lies in. It is classified and analysed as
-  every other patch.
+  every other patch. A source that belongs to a galaxy (the galaxy shows one of its lines) is no patch: the galaxy stays one patch.
 - `<headname>_seg3d_residual.fits` lists the sources with their lines and the numbers of the controls of the field.
 - LIFU fields with full dithering only (three exposures or more, at most 10% of the field never observed). Otherwise the log says
   `INFO: seg3d: not searched`. A failure of the search is a warning; the patches of `seg2d` stay.

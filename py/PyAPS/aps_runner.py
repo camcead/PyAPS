@@ -1477,9 +1477,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_mask_stars     = get_ifu_param(conf_json, conf, 'seg2d_mask_stars',     'False')
     # LIFU: the patches come from local contrast and emission lines (doc/aps_ifu_contrast.md); what follows is part of it
     seg2d_star_mask      = get_ifu_param(conf_json, conf, 'seg2d_star_mask',      'True')
-    seg2d_line_children = get_ifu_param(conf_json, conf, 'seg2d_line_children', 'True')
     seg2d_single_line_patches = get_ifu_param(conf_json, conf, 'seg2d_single_line_patches', 'False')
-    seg2d_own_line_knots = get_ifu_param(conf_json, conf, 'seg2d_own_line_knots', 'True')
     # ext_thresh/minarea: 'None' in the IFU_params JSON triggers automatic,
     # data-driven estimation (measured PSF size + purity-calibrated
     # threshold) instead of a fixed guess -- see
@@ -1537,9 +1535,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg2d_exclude_ctarg '    + seg2d_exclude_ctarg
         + ' --seg2d_mask_stars '       + seg2d_mask_stars
         + ' --seg2d_star_mask '        + seg2d_star_mask
-        + ' --seg2d_line_children ' + seg2d_line_children
         + ' --seg2d_single_line_patches ' + seg2d_single_line_patches
-        + ' --seg2d_own_line_knots ' + seg2d_own_line_knots
         + ' --seg2d_ext_thresh '       + seg2d_ext_thresh
         + ' --seg2d_minarea '          + seg2d_minarea
         + ' --seg2d_deblend_nthresh '  + seg2d_deblend_nthresh

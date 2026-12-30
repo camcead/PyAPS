@@ -268,6 +268,7 @@ Usage for interactive debugging
 
 # What 2.1 replaced stays in the code for comparisons. It is switched here and is no setting:
 SEG2D_REGION = "contrast"       # 'ellipse': one SEP pass, the method before; it still serves where contrast cannot be used (holes)
+LINE_CHILDREN = False           # True: the knots of an object are patches of their own as well (one patch for an object: the author's rule)
 CUBE_SEG3D = False              # the search for lines on the cube (aps_ifu_seg3d); `seg3d` is the search on what seg2d leaves
 
 
@@ -644,7 +645,7 @@ class ifu_seg2d ():
     star_places = ()    # (x, y) of the same stars by the catalogue, moved by one offset for the field
     keep_star_pixels = whole_field = False
     touching, touch_own, star_radius, lines = 'off', {}, 'catalog', False
-    exposure_scale, line_children, line_regions = False, True, ()
+    exposure_scale, line_children, line_regions = False, LINE_CHILDREN, ()
     single_line = False
     whole_field_share, whole_field_sources, holes, map_extra = 0.5, True, 0.0, None
 
@@ -653,7 +654,7 @@ class ifu_seg2d ():
                  margin=False, star_patches=False, children=False, holes=0.0, star_mask='auto',
                  keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True,
                  touching='off', star_radius='auto', lines=False,
-                 line_children=True, single_line=False, own_line=True):
+                 line_children=LINE_CHILDREN, single_line=False, own_line=True):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -1544,7 +1545,7 @@ class ifu_seg2d ():
             print("seg2d contrast: %d whole object(s); %d sources (%d in white light, %d in both, %d in emission lines "
                   "only), %d of them inside a whole object%s; %d line(s) found; thresholds %s; beam %.1f arcsec"
                   % (info['n_whole'], sum(n.values()), n['white'], n['both'], n['line'], info['n_children'],
-                     "" if self.line_children else " (no rows: seg2d_line_children off)", len(info['lines']['waves']),
+                     "" if self.line_children else " (parts of its patch)", len(info['lines']['waves']),
                      info['threshold'], info['psf_arcsec']))
             for c in info['candidates']:            # the region of the object stays the same through all later steps
                 c['inside'] = areas[c['inside']]['region'] if c['inside'] >= 0 else None
@@ -1786,7 +1787,7 @@ class ifu_seg2d ():
                 self.area_regions.remove(knots[k])
                 patch_table.remove_row(k)
         print("seg2d lines: %d knot(s) of a patch%s, %d patch(es) of their own" % (
-            len(links), "" if self.line_children else " (no rows: seg2d_line_children off)", len(knots) - len(links)))
+            len(links), "" if self.line_children else " (parts of its patch)", len(knots) - len(links)))
 
     def _detect(self, data, rms, mask, threshold, minarea, nthresh):
         """(objects, segmentation map) of the sources of the white image: the one place the detection is made. Stars,
@@ -2706,9 +2707,7 @@ def ifu_worker_prepare(
     seg2d_touching="off",
     seg2d_star_radius="auto",
     seg2d_lines=False,
-    seg2d_line_children=True,
     seg2d_single_line_patches=False,
-    seg2d_own_line_knots=True,
     seg2d_field_target="current",
     seg2d_galaxy_table=None,
     seg2d_star_chi2_margin=9.0,
@@ -3074,9 +3073,7 @@ def ifu_worker_prepare(
             touching=seg2d_touching,
             star_radius=seg2d_star_radius,
             lines=seg2d_lines,
-            line_children=seg2d_line_children,
             single_line=seg2d_single_line_patches,
-            own_line=seg2d_own_line_knots,
             field_target=seg2d_field_target,
             galaxy_table=seg2d_galaxy_table,
             star_chi2_margin=seg2d_star_chi2_margin,
@@ -3226,13 +3223,26 @@ def ifu_worker_prepare(
     if seg3d and contrast_done:
         try:
             residual_list = aps_ifu_seg3d_residual.run(
-                infiles, headname, outpath, [a["region"] for a in area_regions if a.get("region") is not None],
-                getattr(ifu_seg2d_out, "star_discs", ()), holes, sens_corr=sens_corr, mask_gaps=mask_gaps,
+                infiles, headname, outpath,
+                [r for a in area_regions if a.get("region") is not None for r in (a["region"], *a.get("parts", ()))],
+                getattr(ifu_seg2d_out, "star_discs", ()), holes,
+                objects=[a["region"] for a in area_regions if a.get("smooth") and a.get("region") is not None], sens_corr=sens_corr, mask_gaps=mask_gaps,
                 safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio)
             if residual_list is not None:
+                moved = aps_ifu_seg3d_residual.join_parts(residual_list, ifu_seg2d_out.patch_table, area_regions)
+
+                def now(aperture):          # an object that took a source in at its edge has another ellipse
+                    return next((new for old, new in moved if aperture is not None and aps_ifu_patchmap.same(aperture, old)), aperture)
+                class_at = [(now(aperture), *place) for aperture, *place in class_at]
+                parents = [(now(own), now(parent)) for own, parent in parents]
+                for area in area_regions if moved else ():
+                    if area.get("parent_aperture") is not None:
+                        area["parent_aperture"] = now(area["parent_aperture"])
+                if moved and field_rules is not None:
+                    field_rules.known_extended = [(now(aperture), v) for aperture, v in field_rules.known_extended]
                 table, new_areas = aps_ifu_seg3d_residual.add_patches(
                     residual_list, ifu_seg2d_out.patch_table, area_regions, class_ntop)
-                if new_areas:
+                if new_areas or moved:
                     fits.table_to_hdu(table).writeto(str(patch_file), overwrite=True, checksum=True)
                     ifu_seg2d_out.patch_table = table
                     area_regions = [*area_regions, *new_areas]
@@ -3460,14 +3470,9 @@ def ifu_runner(options=None):
             (("--seg2d_star_mask",), dict(type=lambda v: str(v).strip().lower() == "auto" or str2bool(v), default=True,
                 help="LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an extended source is "
                      "excluded from every spectrum (doc/aps_ifu_gaia.md)")),
-            (("--seg2d_line_children",), dict(type=str2bool, default=True,
-                help="a line knot of a galaxy also gets its own patch row, child of that patch")),
             (("--seg2d_single_line_patches",), dict(type=str2bool, default=False,
                 help="a source that only one emission line shows, and the white light does "
                      "not, is a patch (True) or an entry of <head>_seg2d_candidates.fits without a patch (False)")),
-            (("--seg2d_own_line_knots",), dict(type=str2bool, default=True,
-                help="a source of a single line inside an object that shows the same line at "
-                     "three other places or more is a patch, child of that object")),
             (("--seg2d_ext_thresh",), dict(type=none_or_str, default=2.5)),
             (("--seg2d_minarea",), dict(type=none_or_str, default=400.0)),
             (("--seg2d_deblend_nthresh",), dict(type=none_or_str, default=4)),
@@ -3552,9 +3557,7 @@ def ifu_runner(options=None):
         seg2d_exclude_ctarg=args.seg2d_exclude_ctarg,
         seg2d_mask_stars=args.seg2d_mask_stars,
         seg2d_star_mask=args.seg2d_star_mask,
-        seg2d_line_children=args.seg2d_line_children,
         seg2d_single_line_patches=args.seg2d_single_line_patches,
-        seg2d_own_line_knots=args.seg2d_own_line_knots,
         seg2d_ext_thresh=seg2d_ext_thresh_val,
         seg2d_minarea=seg2d_minarea_val,
         seg2d_deblend_nthresh=seg2d_deblend_nthresh_val,

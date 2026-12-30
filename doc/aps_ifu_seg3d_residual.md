@@ -150,3 +150,10 @@ numbers of the controls of this field (`S3LIMIT`, `S3FLIP`, `S3SLID`, ...). Each
 with `flag = 3`, the smallest ellipse round its pixels, and its pixels in the patch map (`RULE = seg3d`; `PARENT` is the object whose
 faint light it lies in). It then goes through classification, ExGal and Gal as every other patch. The redshift is that of the
 classification; the search itself gives none. A failure of the search is a warning in the log and changes no other patch.
+
+**Inside a galaxy.** The light of a galaxy between its knots is searched; the knots are known sources and are not, although they have no patch of
+their own. A source found inside an extended object, in the ellipse round it or within three beams, is part of that object when the object's own spectrum,
+without the fibres within a beam of the source, shows one of its two lines within 500 km/s (`is_part`; 4.5 times the scatter of the spectrum
+beside it). It then gets no patch, and the object takes in its pixels. When the object shows neither line, the source is something else and
+is a patch. No redshift and no line list is used. A part can be what links the
+next source to the object. The column `PART` of the list has the number of the object (from 1), 0 for a source of its own.

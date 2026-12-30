@@ -201,3 +201,77 @@ def test_an_empty_list_changes_nothing(tmp_path):
     before = _one_row_table(150.0, 20.0)
     table, new = X.add_patches(path, before, [])
     assert table is before and new == []
+
+
+@pytest.mark.parametrize("waves, part", [((4712.0, 5120.0), True), ((4712.0, 5000.0), True), ((4650.0, 5000.0), False)])
+def test_a_source_inside_an_object_is_a_part_of_it_when_the_object_shows_one_of_its_lines(waves, part):
+    F = made_up([(40, 42, [(4712.0, 14), (5120.0, 12)])])
+    shine = 1.5 * (np.hypot(F.x - 45, F.y - 45) < 35)
+    for wave in waves:                                  # an object that turns: 100 km/s from its middle to its edge
+        at = wave * (1 + (F.x - 40) / 35 * 100 / X.C_KMS)
+        F.arms[0][1][:] += (shine[:, None] * np.exp(-0.5 * ((WAVE - at[:, None]) / 0.85) ** 2)).astype("f4")
+    y, x = np.mgrid[:90, :90]
+    source = dict(x=40.0, y=42.0, lines=[dict(arm=0, wave=w, width=4.0) for w in (4712.0, 5120.0)])
+    assert X.is_part(X.Residual(F, "LOWRES"), source, np.hypot(x - 45, y - 45) < 35) == part
+    small = np.hypot(x - 40, y - 42) < 6
+    assert X.is_part(X.Residual(F, "LOWRES"), source, small)            # nothing of the object is left to look at
+
+
+def test_the_place_decides_which_object():
+    a, b = np.zeros((60, 60), bool), np.zeros((60, 60), bool)
+    a[5:45, 5:45], b[10:20, 10:20] = True, True
+    assert [X.object_of([a, b], *at, 2.0) for at in ((15, 15), (30, 30), (46, 30), (50, 30), (57, 30))] == [1, 0, 0, 0, None]      # the fourth in its ellipse
+
+
+def test_a_part_gives_its_pixels_to_its_object_and_is_no_patch(tmp_path):
+    from astropy.io import fits
+    from astropy.table import Table
+    from PyAPS import aps_ifu_patchmap, aps_ifu_segment
+
+    path, label, wcs = _list_on_disk(tmp_path, [(20, 25), (45, 45)])
+    with fits.open(path) as hdus:
+        table = Table(hdus[1].data)
+        table["PART"] = [1, 0]
+        fits.HDUList([hdus[0].copy(), fits.table_to_hdu(table), hdus["PATCH"].copy()]).writeto(path, overwrite=True)
+    row = _one_row_table(150.0, 20.0)
+    whole = np.zeros(label.shape, bool)
+    whole[20:40, 22:40] = True
+    before = aps_ifu_patchmap.aperture_of(row[0])
+    areas = [dict(region=whole, smooth=True, aperture=before)]
+    moved = X.join_parts(path, row, areas)
+    assert len(moved) == 1 and moved[0][0] == before and aps_ifu_patchmap.same(moved[0][1], aps_ifu_patchmap.aperture_of(row[0]))
+    assert (areas[0]["region"] == (whole | (label == 1))).all() and (areas[0]["spaxels"] == np.flatnonzero(areas[0]["region"])).all()
+    x, y = wcs.world_to_pixel_values(*moved[0][1][:2])
+    assert not (areas[0]["region"] & ~aps_ifu_segment.inside_ellipse(label.shape, x, y, *moved[0][1][2:], 0.5)).any()
+    grown, new = X.add_patches(path, row, areas, class_ntop=3)
+    assert len(grown) == 2 and len(new) == 1 and new[0]["parent_aperture"] is None
+    assert X.join_parts(path, row, areas) == []
+
+
+def test_the_list_that_is_written_says_which_sources_are_parts(tmp_path, monkeypatch):
+    """`run` writes what `join_parts` and `add_patches` read"""
+    from types import SimpleNamespace
+    from astropy.io import fits
+    from astropy.table import Table
+    from PyAPS import aps_ifu_patchmap
+
+    _path, label, wcs = _list_on_disk(tmp_path, [(20, 25)])
+    cube = tmp_path / "cube.fits"
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(label, wcs.to_header())]).writeto(cube)
+    line = dict(wave=5000.0, sn=9.0, low=6.0, fibre=6.0, arm=0)
+    sources = [dict(x=x, y=y, sn=12.0, lines=[line, dict(line, wave=6000.0)]) for x, y in ((20, 25), (22, 38), (55, 55))]
+    monkeypatch.setattr(X.src, "load_field", lambda *a, **k: SimpleNamespace(shape=label.shape, fwhm=4.0, seeing=1.0))
+    monkeypatch.setattr(X, "search_field", lambda *a: ("R", np.ones(label.shape, bool), dict(places=1, flipped=[], slid=[])))
+    monkeypatch.setattr(X, "accepted", lambda result: (sources, 8.0))
+    monkeypatch.setattr(X.aps_cube_corrections, "reference_cube", lambda files: files[0])
+    monkeypatch.setattr(X.aps_cube_corrections, "ifu_mode", lambda header: "LIFU")
+    monkeypatch.setattr(X, "region_of", lambda R, q, area: np.hypot(*(np.indices(label.shape) - np.array([q["y"], q["x"]])[:, None, None])) <= 4)
+    monkeypatch.setattr(X, "is_part", lambda R, q, region: q["y"] != 38)
+    galaxy = np.zeros(label.shape, bool)
+    galaxy[20:40, 18:40] = True
+    path = X.run([str(cube)], "f", str(tmp_path), [galaxy], objects=[galaxy])
+    found, row = Table.read(path, hdu=1), _one_row_table(150.0, 20.0)
+    assert list(found["PART"]) == [1, 0, 0]
+    areas = [dict(region=galaxy, smooth=True, aperture=aps_ifu_patchmap.aperture_of(row[0]))]
+    assert len(X.join_parts(path, row, areas)) == 1 and areas[0]["region"][25, 16]
+    assert [round(float(a["region"].nonzero()[0].mean())) for a in X.add_patches(path, row, areas)[1]] == [38, 55]
