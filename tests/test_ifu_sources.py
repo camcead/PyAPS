@@ -158,7 +158,7 @@ def test_one_line_seen_in_white_light_as_well_is_a_patch():
     apart = []
     found = src.assemble(F, ([spot(40, 50)], [big]), ([spot(40, 50, one_line=(5321.0, 0, 640)), spot(60, 50, one_line=(5321.0, 0, 640)),
                                                        spot(50, 65, one_line=None)], []), candidates=apart)
-    assert sorted((q["x"], q["y"]) for q in found if q["kind"] == "source") == [(40, 50), (50, 65)]
+    assert sorted((q["x"], q["y"]) for q in found if q["kind"] == "source" and not q.get("nucleus")) == [(40, 50), (50, 65)]
     assert [(q["x"], q["inside"] is found[0]) for q in apart] == [(60, True)]
 
 
@@ -335,3 +335,18 @@ def test_a_knot_on_the_line_of_its_own_object_is_a_patch_when_asked_for(own_line
     assert [q["x"] for q in apart] == ([90] if patch else [60, 90])
     if not patch:
         assert apart[0]["match"] == (5320.0 if channel == 640 else None) and apart[0]["shown"] == shown
+
+
+def test_the_nucleus_is_the_centre_of_the_light_and_not_a_bright_knot_or_a_shifted_ellipse():
+    yy, xx = np.indices(SHAPE)
+    F, mask = field(), np.hypot(xx - 50, yy - 50) < 45
+    galaxy = 60 * np.exp(-np.hypot(xx - 62, yy - 58) / 12)
+    knot = 90 * np.exp(-0.5 * np.hypot(xx - 30, yy - 45) ** 2 / (F.fwhm / src.SIGMA) ** 2)
+    x, y = src.centre_of(F, galaxy + knot, mask)
+    assert np.hypot(x - 62, y - 58) <= 2
+    bulge = dict(x=62, y=58, sn=50.0, scale=1, light="white", kind="source", parent=0, star=False,
+                 mask=np.hypot(xx - 62, yy - 58) < 6)
+    beside = dict(bulge, x=52, y=50, mask=np.hypot(xx - 52, yy - 50) < 4)
+    host = dict(x=48, y=48, sn=30.0, mask=mask)         # the peak of the wide light, once the bulge was filled
+    assert src.nucleus(F, 0, host, [beside, bulge], galaxy + knot) == []
+    assert bulge.get("nucleus") and not beside.get("nucleus") and np.hypot(host["at"][0] - 62, host["at"][1] - 58) <= 2

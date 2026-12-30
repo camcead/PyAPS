@@ -71,6 +71,14 @@ class Stars:
     def _distance(self, F, k, dx=0.0, dy=0.0):
         return np.hypot(F.x - self.x[k] - dx, F.y - self.y[k] - dy) * F.pixscale
 
+    def _round(self, F, k):
+        """whether every exposure has fibres on all sides of the star, out to one beam and a half: at the edge of the
+        field a width cannot be measured"""
+        angle, r = np.arctan2(F.y - self.y[k], F.x - self.x[k]), self._distance(F, k) / (F.fwhm * F.pixscale)
+        near = F.use & (r > 0.3) & (r < 1.5)
+        sector = np.floor(angle / (np.pi / 2)).astype(int) % 4
+        return all(len(np.unique(sector[near & (F.e == e)])) == 4 for e in self.width)
+
     def _light(self, F, k):
         r, out = self._distance(F, k), np.zeros(len(F.v))
         for e, table in self.tables.items():
@@ -90,7 +98,7 @@ class Stars:
             clear = [k for k in order if self.height[k] > 30 * self.error[k] and not any(
                 j != k and self.height[j] > 0.1 * self.height[k] and
                 np.hypot(self.x[j] - self.x[k], self.y[j] - self.y[k]) * F.pixscale < 2 * beam for j in order)]
-            clear = clear[:SHAPE_STARS]
+            clear = [k for k in clear if self._round(F, k)][:SHAPE_STARS]
             if not clear:
                 break
             self._shape(F, clear, sigma)

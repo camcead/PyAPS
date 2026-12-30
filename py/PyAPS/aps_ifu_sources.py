@@ -848,37 +848,49 @@ def assemble(F, white, line, stars=(), candidates=None, lines_of=None, own_line=
         else:
             candidates.append(dict(q, inside=hosts[host] if own else None, shown=shown,
                                    match=None if match is None else match["wave"]))
-    level = smooth(on_pixels(F, F.v), F.fwhm / SIGMA / 2) if hosts else None
+    image = on_pixels(F, F.v) if hosts else None
+    if hosts and any(q["star"] for q in sources):       # what is left of a star is not the light of an object
+        image = np.where(np.any([q["mask"] for q in sources if q["star"]], 0), np.nan, image)
     for i, p in enumerate(hosts):
         p.update(kind="host", parent=-1)
         if p["light"] != "line":
-            sources += nucleus(F, i, p, sources, level)
+            sources += nucleus(F, i, p, sources, image)
     for q in sources:
         if q["parent"] >= 0:
             hosts[q["parent"]]["mask"] = hosts[q["parent"]]["mask"] | q["mask"]
     return hosts + sorted(sources, key=lambda q: -q["sn"])
 
 
-def nucleus(F, i, host, sources, level):
-    """marks the source at the centre of object number `i` with nucleus=True, or gives a new one: [] or [source]. The
-    centre of the extended light is known to two beams (it was smoothed over that); the nucleus is the brightest white
-    source within them, else the highest place of the light `level` there, one beam wide."""
+def centre_of(F, image, mask):
+    """(x, y) of the nucleus of an object: the highest light through the widest filter, then the highest place within
+    that filter's width through the next narrower one, down to half a beam. A knot or a small companion that outshines the
+    nucleus in one beam does not win: it has little of the light through the wide filter. None without data."""
     yy, xx = np.indices(F.shape)
-    central = np.hypot(xx - host["x"], yy - host["y"]) <= 2 * F.fwhm
-    near = [q for q in sources if q["parent"] == i and q["light"] != "line" and not q["star"]
-            and central[q["y"], q["x"]]]
-    if near:
-        q = max(near, key=lambda q: np.nan_to_num(level[q["y"], q["x"]], nan=-np.inf))
-        q["nucleus"] = True
-        host.update(at=(q["x"], q["y"]))
+    near = mask & np.isfinite(image)
+    if not near.any():
+        return None
+    for s in scales(F)[::-1]:
+        level = np.where(near, np.nan_to_num(smooth(image, s), nan=-np.inf), -np.inf)
+        y, x = (int(v) for v in np.unravel_index(np.argmax(level), F.shape))
+        near = near & (np.hypot(xx - x, yy - y) <= s)
+    return x, y
+
+
+def nucleus(F, i, host, sources, image):
+    """marks the source on the nucleus (`centre_of`) of object number `i` with nucleus=True, or gives a new one, one beam
+    wide: [] or [source]"""
+    place = centre_of(F, image, host["mask"])
+    if place is None:
         return []
-    taken = np.any([q["mask"] for q in sources] + [np.zeros(F.shape, bool)], 0)
-    free = central & host["mask"] & np.isfinite(level)
-    free = free & ~taken if (free & ~taken).any() else free
-    if not free.any():
-        return []
-    y, x = (int(v) for v in np.unravel_index(np.argmax(np.where(free, level, -np.inf)), F.shape))
+    x, y = place
     host.update(at=(x, y))
+    on = [q for q in sources if q["parent"] == i and q["light"] != "line" and not q["star"]
+          and (q["mask"][y, x] or np.hypot(q["x"] - x, q["y"] - y) <= F.fwhm / 2)]
+    if on:
+        min(on, key=lambda q: np.hypot(q["x"] - x, q["y"] - y))["nucleus"] = True
+        return []
+    yy, xx = np.indices(F.shape)
+    taken = np.any([q["mask"] for q in sources] + [np.zeros(F.shape, bool)], 0)
     disc = np.hypot(xx - x, yy - y) <= F.fwhm / 2
     return [dict(x=x, y=y, sn=host["sn"], scale=0, light="white", kind="source", parent=i, star=False, nucleus=True,
                  mask=disc & host["mask"] & ~taken | (disc & (np.hypot(xx - x, yy - y) < 1)))]
@@ -990,7 +1002,8 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
                           light=q["light"], peaks=[(q["x"], q["y"])]))
         segmap[q["mask"] & ((segmap == 0) | (not host))] = i + 1
     info["patches"] = [dict(x=q["x"], y=q["y"], sn=round(q["sn"], 1), light=q["light"], kind=q["kind"],
-                            parent=q["parent"], line=q.get("single"), star=q.get("star", False), nucleus=q.get("nucleus", False)) for q in found]
+                            parent=q["parent"], line=q.get("single"), star=q.get("star", False), nucleus=q.get("nucleus", False),
+                            own_line=q.get("own_line")) for q in found]
     info["candidates"] = []
     for q, i in zip(apart, inside):
         if (q["mask"] & observed).any():
