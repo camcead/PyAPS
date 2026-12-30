@@ -496,7 +496,7 @@ Redrock use and are never set by APS. APS sets bit 2 itself in one case: togethe
 | 24 | 16777216 | APS_TARGETING_OVERRIDE | Class-mismatch trigger suppressed / ratio threshold widened because targeting corroborated the archetype's class over the coarse scan's |
 | 25 | 33554432 | APS_ARCHETYPE_Z_IMPROVED | Z-shift trigger suppressed, z_reference set to the archetype's own z, because its chi2 was at least as good as the coarse scan's own best |
 | 26 | 67108864 | APS_MINFIT_RELAXED | Fallback rank substitution found no same-class candidate passing the strict ZWARN<=2 filter, but found one whose only extra flag is BAD_MINFIT (bit 10) — used as a second-tier candidate rather than keeping a worse-chi2 wrong-class answer |
-| 27 | 134217728 | APS_DOUBTFUL | A check of APS (`--rr_swap_rule`, `--rr_gap_cut`, `--rr_conflict_cut`, `--rr_range_prior` or a class hint) finds the answer doubtful. Always set together with bit 2, so that every mask that already rejects SMALL_DELTA_CHI2 (`0x3FF`, `ZWARN == 0`) also rejects these; bit 27 tells them from Redrock's own bit 2 |
+| 27 | 134217728 | APS_DOUBTFUL | A check of APS (`--rr_swap_rule`, `--rr_gap_cut`, `--rr_conflict_cut`, `--rr_range_prior`, `--rr_dust` or a class hint) finds the answer doubtful. Always set together with bit 2, so that every mask that already rejects SMALL_DELTA_CHI2 (`0x3FF`, `ZWARN == 0`) also rejects these; bit 27 tells them from Redrock's own bit 2 |
 | 28 | 268435456 | APS_CLASS_HINT_USED | Rank 0 was chosen with a class hint (`choose`); information, not a warning |
 
 **Which bits mark a doubtful redshift:** bits 0-15 and 20. **Bit 21 does not** (28 December 2026): in tests on
@@ -1358,8 +1358,13 @@ The map value of the line of sight, M, enters as a prior on E whose cost is part
 
 **Where the map is wrong (mostly |b| < 5 deg).** There SFD can show dust that is not there. With the amount fixed at the map value
 (the first version) a map that was entirely wrong lost right answers for galaxies and QSOs; with the fitted amount it lost none in the test
-below. An answer that only the map decides has a DELTACHI2 below 6, so Redrock marks it (bit 2, set below 9). If the real dust is more
+below (map values 1 and 2). An answer that only the map decides has a DELTACHI2 below 6, so Redrock marks it (bit 2, set below 9). If the real dust is more
 than 1.5 M, right answers are still lost.
+
+**Behind M > 2 (5.5 mag in V)** a GALAXY or QSO could hardly be seen if the map were right, and the targets are stars. There E is not
+fitted for GALAXY and QSO but fixed at M, and every such answer is marked (bits 2 and 27). With a fitted amount 9 of 263 real stars
+became a GALAXY or QSO, some of them bright and with a large DELTACHI2. The price: a real galaxy or QSO in a place where the map
+shows more than 2 but the dust is not there can still be lost.
 
 The map, law and units are those of `extinction_corr` (SFD98 values, Fitzpatrick 1999, R_V = 3.1, with the 2011
 recalibration in the curve). Below E(B-V) = 0.05 the term is off: the arm slopes cover it. Without a map a warning is

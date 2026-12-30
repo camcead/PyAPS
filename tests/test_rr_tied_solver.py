@@ -296,6 +296,11 @@ class TestDust:
         if real == 0:
             assert -2 < chi2[0] - free < most + 0.1
 
+    def test_no_fitted_amount_for_galaxies_behind_opaque_dust(self):
+        arms, T, flux, weights = self.spectrum(0.7)
+        terms = aps_rr._LevelTerms(arms, [len(f) for f in flux], np.concatenate(weights), np.concatenate(flux))
+        assert terms.best_ebv(T, 2.5, "QSO", True) == 2.5 and abs(terms.best_ebv(T, 2.5, "STAR", True) - 0.7) < 0.1
+
     def test_prior(self):
         p = aps_rr._dust_penalty
         assert p(1.0, 1.0, "GALAXY") == 0 and p(0.0, 1.0, "STAR") == 0 and p(1.0, 1.0, "STAR") == 0
@@ -309,6 +314,12 @@ class TestDust:
         a, b = Arm("0", 2000, 3700, 5900), Arm("0", 2000, 4700, 5500)
         first, second = aps_rr._dust_curve(a), aps_rr._dust_curve(b)
         assert abs(first[0] - second[0]) > 0.3 and np.array_equal(aps_rr._dust_curve(a), first)
+
+    def test_galaxy_behind_opaque_dust_is_marked(self, monkeypatch):
+        from astropy.table import Table
+        t = Table(dict(APS_ID=[1, 1, 2, 3, 4], ZNUM=[0, 1, 0, 0, 0], CLASS=["QSO", "GALAXY", "GALAXY", "STAR", "GALAXY"], ZWARN=[0] * 5))
+        monkeypatch.setattr(aps_rr, "_DUST_MAP", {1: 4.6, 2: 1.9, 3: 6.0})
+        assert aps_rr._mark_behind_dust(t) == 1 and list(t["ZWARN"]) == [aps_rr._ZWARN_APS_WEAK, 0, 0, 0, 0]
 
     def test_missing_map_is_not_an_error(self, monkeypatch):
         class Target:

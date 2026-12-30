@@ -321,6 +321,9 @@ _DUST_GRID = 40         # and at most this many steps
 _DUST_SIGMA = 0.16      # error of a map value, as a fraction of it (Schlegel et al. 1998)
 _DUST_OUTLIER = 0.05    # chance that the map is simply wrong for this source; -2 ln of it (6.0) is the most that the map can cost
 _DUST_MAX = 1.5         # search up to this multiple of the map value
+_DUST_OPAQUE = 2.0      # map E(B-V) (A_V = 5.5) above which a GALAXY or QSO is only seen if the map is wrong. The amount is then not
+                        # fitted for them but the map value, or they would explain reddened stars; and such an answer is marked
+_DUST_MAP = {}          # APS_ID: map value, for the targets of the current run
 
 
 def _dust_penalty(ebv, ebv_map, class_name):
@@ -397,6 +400,16 @@ def _switch_cards():
             'RRGAPCUT': (float(_RR_GAP_CUT), 'chi2 gap mark cut (0 = off)'),
             'RRTCHINT': (_RR_CLASS_HINT, 'TARGCLASS hint'),
             'RRASHINT': (_RR_ASTROM_HINT, 'astrometry hint')}
+
+
+def _mark_behind_dust(zfitall):
+    """Mark (_ZWARN_APS_WEAK) each GALAXY or QSO in rank 0 behind more map dust than _DUST_OPAQUE."""
+    rows = [i for i in np.where(np.asarray(zfitall['ZNUM']) == 0)[0] if str(zfitall['CLASS'][i]).strip() != 'STAR'
+            and _DUST_MAP.get(int(zfitall['APS_ID'][i]), 0.0) > _DUST_OPAQUE]
+    for i in rows:
+        zfitall['ZWARN'][i] |= _ZWARN_APS_WEAK
+    print(f"  galaxies and QSOs behind E(B-V) > {_DUST_OPAQUE} on the map, marked: {len(rows)}")
+    return len(rows)
 
 
 def _mark_conflicts(zfitall, scandata, cut):
@@ -654,6 +667,8 @@ class _LevelTerms:
         """The E(B-V) with which the templates T of this class fit best, with its prior (_dust_penalty). The normal equations are summed in nbin
         wavelength bins per arm, in each of which the dust factor is taken as constant, so that a whole grid costs about
         one solve; the caller solves again at the answer without that approximation."""
+        if class_name != 'STAR' and ebv_map > _DUST_OPAQUE:
+            return ebv_map
         M, y, TN, curve = [], [], [], []
         for t, (s, sl) in zip(T, self.arms):
             size = -(-len(t) // nbin)
@@ -2375,6 +2390,9 @@ def _apply_archetype_fallback(zfitall, scandata, apsmeta,
     if _RR_GAP_CUT > 0:
         _mark_small_gap(zfitall, _RR_GAP_CUT)
 
+    if _DUST_MAP:
+        _mark_behind_dust(zfitall)
+
     if _RR_CONFLICT_CUT > 0:
         _mark_conflicts(zfitall, scandata, _RR_CONFLICT_CUT)
 
@@ -3340,8 +3358,9 @@ def rrweave_worker(infiles, templates, srvyconf=None, zbest_fname= None, zall_fn
             spaxel_weighted_lsf=spaxel_weighted_lsf, extinction_corr=extinction_corr,
             extinction_ebv_scale=extinction_ebv_scale, extinction_mapdir=extinction_mapdir)
 
+        _DUST_MAP.clear()
         if _RR_DUST != 'off' and _RR_SOLVER == 'tied':
-            _set_line_of_sight_dust(targets)
+            _DUST_MAP.update(zip([int(t.id) for t in targets], _set_line_of_sight_dust(targets)))
 
         if raise_errors and not any(np.any(sp.ivar > 0) for tg in targets for sp in tg.spectra):
             raise NoSpectraError("no valid pixel in the selected spectra")
