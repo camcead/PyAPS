@@ -33,6 +33,7 @@ exposures is several times the formal error, because calibration, sky residuals 
    from the light round it for the galaxy. A star on the brightest place of an extended object is taken for one only when the
    shape of the other stars fits and little wider light is under it; otherwise it is the middle of the object and stays.
    A wide source that hardly stands out from the light round it, and needs no star once wider light is allowed there, stays too.
+   Halos differ between fields (0.0002 to 0.0008 of the height of a star at 5 arcsec, falling as 1/r); that scatter counts as error of extended light.
 4. **Noise.** Each fibre minus the overlap-weighted fibres of the OTHER exposures. Its size follows
    `s0^2 + (c light)^2 + (h gradient)^2`, fitted per field, times a factor for fibres of a noisy part of the slit. A fibre
    that one exposure alone lifts is dropped. 200 noise fields with random signs and the measured tails go through the

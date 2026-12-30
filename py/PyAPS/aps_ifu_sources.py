@@ -716,13 +716,13 @@ def detect(F, zero=(0.0, 0.0), info=None):
 def take_off_stars(F, stars, zero=0.0, core=0):
     """aps_ifu_starfit.Stars of the catalogued stars [(x, y)] and the field without their light (None, F without any).
     The last `core` of them may be the middle of a galaxy: only those that look like the stars of the field are taken.
-    What the model misses of a bright star, a few per cent of its light, joins the noise of the fibres (F.extra) and the
-    error of extended light (F.left)"""
+    What the model misses of a bright star, a few per cent of its light, joins the noise of the fibres (F.extra) and,
+    with what is not known of the halos, the error of extended light (F.left)"""
     if not len(stars):
         return None, F
     law = noise_law(F, other_exposures(F, F.v), *light_maps(F)[::2])
     fit = aps_ifu_starfit.Stars(F, stars, np.full(len(F.v), law[0]), aps_ifu_starfit.smooth_level(F, 4 * F.fwhm), zero, core)
-    return fit, F.copy(v=F.v - fit.model, extra=fit.doubt, left=fit.doubt, ripple=None)
+    return fit, F.copy(v=F.v - fit.model, extra=fit.doubt, left=np.hypot(fit.doubt, fit.halo), ripple=None)
 
 
 def star_sources(F, fit, noise, limit, others):

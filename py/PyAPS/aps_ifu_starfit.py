@@ -23,6 +23,7 @@ POOR = 0.3                                      # of its light: a star the model
 WIDER = 1.5                                     # times the narrowest star of the field, fitted alike: no star
 NODES = 2.5 * np.r_[1.0, 2.0, 2.8, 4.0, 5.6, 8.0, 11.2, 16.0]      # arcsec: radii of the wing, which starts at the second
 HALO_MOST = 0.001                               # of the height, at the second: fields of many stars give 0.0002 to 0.0008
+HALO_SCATTER = 0.0003                           # and differ by this: what no fit in the light of one bright star can tell
 UNDER = (2.0, 4.0, 8.0)                         # times the width of a star: light that a star may have under it
 SHAPE_STARS = 6                                 # the shape comes from this many stars at most
 FRAME_STARS = 12                                # shifts and transmissions of the exposures: this many at most
@@ -90,6 +91,7 @@ def _linear(p, v, w):
 class Stars:
     """`x`, `y` pixels, `height` (light in a fibre centred on the star, mean of the exposures), `error`, `model` (light of all in every fibre),
     `each` {star: its light in every fibre}, `miss` (part of the light that the fit leaves, median of the bright stars), `doubt` (that light in every fibre),
+    `halo` (how much light the halos of the stars may have beyond the model: smooth, so it matters for extended light alone),
     `free` (False: the model misses more than POOR of it, and that part of its light is in `doubt`), `width`, `gain`
     (transmission), `star` (False: far wider than the stars of this field, or one of the last `core` places, which may be the middle of a
     galaxy, and not what a star looks like; it is not in the fit and its light stays) and `move` (dx, dy pixels) per exposure, `slope`, `law` (relative error of the model, error of the places in arcsec)"""
@@ -106,6 +108,7 @@ class Stars:
         self.width, self.slope = {int(e): F.seeing for e in np.unique(F.e)}, 3.0
         self.move, self.gain = {e: (0.0, 0.0) for e in self.width}, {e: 1.0 for e in self.width}
         self.law = (0.03, 0.0)
+        self.halo = np.zeros(len(F.v))
         self.under, self.hidden, self.rough = [], np.zeros(len(F.v)), np.zeros(len(F.v))
         self.sure, self.star = np.arange(n) < n - core, np.ones(n, bool)
         if n:
@@ -280,6 +283,10 @@ class Stars:
         self.doubt = np.sqrt((self.law[0] * self.model) ** 2 + (self.law[1] * self._steep(F, self.height > 0)) ** 2 + np.sum(
             [(self.misses[k] * v) ** 2 for k, v in light.items() if not self.free[k]] + [np.zeros(len(F.v))], 0)
             + np.sum([self.height[k] * self._light(F, k, factor=self.unsure) for k in light] + [np.zeros(len(F.v))], 0) ** 2)
+        self.halo = np.zeros(len(F.v))
+        for k in light:
+            r = np.maximum(self._distance(F, k), NODES[1])
+            self.halo += HALO_SCATTER * self.height[k] * np.where(r > NODES[1], NODES[1] / r, 0.0)
 
     def _wide(self, F, clear, sigma, usual=None, rough=True):
         """those of `clear` that fit a much wider profile than most of them do: no stars, whatever the catalogue
