@@ -37,21 +37,25 @@ def test_incomplete_mos_results_are_removed(tmp_path, monkeypatch):
     assert sorted(x.name for x in tmp_path.glob("head.*")) == ["head.mdl2", "head.nrd2", "head.opf2"]
 
 
-def test_time_limit_grows_with_the_grid(tmp_path, monkeypatch):
-    monkeypatch.delenv("PYAPS_FERRE_TIMEOUT", raising=False)
-    with open(tmp_path / "g.unf", "wb") as grid:
-        grid.truncate(10 * 10**9)                    # a sparse file: no space is used
-    (tmp_path / "s.vrd").write_text("1 0\n" * 24)
+def limit(tmp_path, spectra, pixels, ndim, size, name="g"):
+    with open(tmp_path / f"{name}.unf", "wb") as grid:
+        grid.truncate(int(size * 1e9))               # a sparse file: no space is used
+    (tmp_path / "s.vrd").write_text("1 0\n" * spectra)
+    (tmp_path / "s.frd").write_text(" ".join(["1"] * pixels) + "\n")
     nml = tmp_path / "input.nml_1"
-    nml.write_text("&LISTA\nSYNTHFILE(1)='g.hdr'\nPFILE='s.vrd'\n /\n")
-    assert aps_ferre.ferre_time_limit(str(nml)) == 600 + 10 * 120 + 24 * 60 * 3
+    nml.write_text(f"&LISTA\nNDIM={ndim}\nSYNTHFILE(1)='{name}.hdr'\nPFILE='s.vrd'\nFFILE='s.frd'\n /\n")
+    return aps_ferre.ferre_time_limit(str(nml))
 
 
-def test_time_limit_grows_with_the_spectra(tmp_path, monkeypatch):
-    _, nml = fake_bin(tmp_path)
+def test_time_limit(tmp_path, monkeypatch):
     monkeypatch.delenv("PYAPS_FERRE_TIMEOUT", raising=False)
-    (tmp_path / "bin0000.vrd").write_text("1 0\n2 0\n3 0\n")
-    assert aps_ferre.ferre_time_limit(str(nml)) == 600 + 3 * 60
+    assert limit(tmp_path, 3, 5000, 3, 0) == 600 + 3 * 120
+    assert limit(tmp_path, 24, 10000, 5, 10) == 600 + 10 * 120 + 24 * 120 * 2.5
+    # 60 HR spectra with a small 3D grid took more than 4261 s
+    assert limit(tmp_path, 60, 26800, 3, 0.2) > 4 * 4261
+    # a PCA file is small, but without --regrid its fits take as long as with the full grid (more than 5039 s for 40 HR stars)
+    full, pca = limit(tmp_path, 40, 26800, 5, 27), limit(tmp_path, 40, 26800, 5, 0.5, "p")
+    assert pca > 4 * 5039 and full - pca == 26.5 * 120
 
 
 def test_pixels_outside_the_grid_are_left_out(tmp_path):

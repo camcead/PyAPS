@@ -9,13 +9,29 @@ the observed pixels afterwards, so the files that the rest of the pipeline reads
 Flux: cubic (4 pixels), so little is smoothed; linear next to a masked pixel. A grid pixel is masked if one of its two
 neighbours is. Error: that of the neighbours times sqrt(observed step / grid step), which keeps the information
 content (sum of 1/sigma^2) when the two samplings differ.
+
+Continuum: ferre.x divides model and spectrum by their running mean over NCONT grid pixels, one number for both arms, so its
+width in Angstrom differs a little between arms and grids. The spectrum that goes to the products and into chi^2 is
+therefore divided by the same continuum, the one of its values on the grid, and not by one over NCONT observed pixels.
 """
 import os
 import re
 
 import numpy as np
+from scipy.interpolate import CubicSpline
 
 ENV = 'PYAPS_FERRE_REGRID'
+
+
+def used_range(wave, grid, edge):
+    """Shortest and longest wavelength of one arm that take part in the fit: the grid pixels inside the data without the
+    first and last ``edge`` of them on a side where the grid goes on beyond the data (see ``regrid``)."""
+    inside = np.flatnonzero((grid >= wave[0]) & (grid <= wave[-1]))
+    if not len(inside):
+        return np.inf, -np.inf
+    low = grid[min(inside[0] + edge, len(grid) - 1)] if edge and inside[0] > 0 else wave[0]
+    high = grid[max(inside[-1] - edge, 0)] if edge and inside[-1] < len(grid) - 1 else wave[-1]
+    return low, high
 
 
 def regrid(wave, flux, err, grid, large, edge=0):
@@ -59,11 +75,13 @@ def regrid_arms(wave, flux, err, sizes, grids, large, edge=0):
     return tuple(np.concatenate(p) for p in zip(*parts))
 
 
-def back(wave, values, sizes, grids):
-    """Model (or spectrum) of ferre.x, one row on the grid pixels, on the observed wavelengths."""
+def back(wave, values, sizes, grids, cubic=False):
+    """Values on the grid pixels, one row, on the observed wavelengths. ``cubic`` for a model: linear interpolation would
+    smooth its lines, and more so with a coarser grid."""
     edges, start, out = np.r_[0, np.cumsum(sizes)], 0, []
     for a, b, g in zip(edges[:-1], edges[1:], grids):
-        out.append(np.interp(wave[a:b], g, values[start:start + len(g)]))
+        part = values[start:start + len(g)]
+        out.append(CubicSpline(g, part)(np.clip(wave[a:b], g[0], g[-1])) if cubic else np.interp(wave[a:b], g, part))
         start += len(g)
     return np.concatenate(out)
 
@@ -94,8 +112,19 @@ def enable(value):
         os.environ[ENV] = 'True'
 
 
-def lchi_of_ferre(flux, err, model, nov):
-    """LOG(chi^2/dof) as ferre.x writes it, for a normalised spectrum, its error and the normalised model on the same pixels."""
+def lchi_of_ferre(flux, err, model, nov, used=None, large=np.inf):
+    """
+    LOG(chi^2/dof) as ferre.x writes it, for a normalised spectrum, its error and the normalised model on the same pixels.
+    ``used``: pixels that took part in the fit. Those left out are given the mean chi^2 of the others (pixels with an error
+    of ``large`` count as masked and stay at 0), so that grids with wider masked edges do not get a smaller chi^2 for it.
+    """
+    if used is not None:
+        valid = err < 0.01 * large
+        kept = valid & used
+        if not kept.any():
+            return 0.0
+        err = np.where(used, err, np.inf)
+        return lchi_of_ferre(flux, err, model, nov) + float(np.log10(valid.sum() / kept.sum()))
     n, positive = len(flux), flux > 0
     chi2 = np.sum(((flux - model)[positive] / err[positive]) ** 2) * n / max(positive.sum(), 1) / (n - nov + 1)
     return float(np.log10(chi2)) if chi2 > 0 else 0.0
@@ -112,9 +141,10 @@ def prepare(nml, root, k, ids, wave, flux, err, sizes, grids, large):
     """Change the control file ``nml`` of grid ``k`` to WINTER=0 and write its spectra. ``wave``, ``flux``, ``err``: one row
     per spectrum as in the .wav/.frd/.err files. Returns what ``finish`` needs."""
     job = dict(root=root, k=str(k), ids=[str(i) for i in ids], wave=np.atleast_2d(wave), flux=np.atleast_2d(flux), err=np.atleast_2d(err),
-               sizes=list(sizes), grids=grids, ncont=int(nml['NCONT']), nov=int(nml['NOV']))
-    ncont = ncont_on_grid(job['ncont'], job['wave'][0], sizes, grids)
-    rows = [regrid_arms(w, f, e, sizes, grids, large, edge=(ncont + 1) // 2) for w, f, e in zip(job['wave'], job['flux'], job['err'])]
+               sizes=list(sizes), grids=grids, nov=int(nml['NOV']), large=large)
+    ncont = job['ncont'] = ncont_on_grid(int(nml['NCONT']), job['wave'][0], sizes, grids)
+    edge = job['edge'] = (ncont + 1) // 2
+    rows = [regrid_arms(w, f, e, sizes, grids, large, edge=edge) for w, f, e in zip(job['wave'], job['flux'], job['err'])]
     for ext, i in (('frd', 0), ('err', 1)):
         _write_rows(f'{root}.{ext}g{k}', [r[i] for r in rows])
     nml.pop('WFILE', None)
@@ -131,15 +161,23 @@ def finish(job):
     with open(f'{root}.opf{k}') as f:
         lines = [x for x in f.read().split('\n') if x.strip()]
     row_of = {name: i for i, name in enumerate(job['ids'])}
+    if sorted(x.split()[0] for x in lines) != sorted(job['ids']):
+        raise RuntimeError(f'{root}.opf{k}: {len(lines)} results, not one for each of the {len(job["ids"])} spectra')
     models, spectra, out = [], [], []
+    grid_edges = np.r_[0, np.cumsum([len(g) for g in job['grids']])]
     with open(f'{root}.mdlg{k}') as f:
         for line, model in zip(lines, f):
             i = row_of[line.split()[0]]
             wave, flux, err = job['wave'][i], job['flux'][i], job['err'][i]
             edges = np.r_[0, np.cumsum(job['sizes'])]
-            cont = np.concatenate([running_mean(flux[a:b], job['ncont']) for a, b in zip(edges[:-1], edges[1:])])
+            arms = list(zip(edges[:-1], edges[1:], job['grids']))
+            given = regrid_arms(wave, flux, err, job['sizes'], job['grids'], job['large'])[0]        # what ferre.x was given
+            cont = back(wave, np.concatenate([running_mean(given[a:b], job['ncont']) for a, b in zip(grid_edges[:-1], grid_edges[1:])]),
+                        job['sizes'], job['grids'])
             cont = np.where(cont != 0, cont, 1.0)
-            model = back(wave, np.array(model.split(), dtype=float), job['sizes'], job['grids'])
+            limits = [used_range(wave[a:b], g, job['edge']) for a, b, g in arms]
+            used = np.concatenate([(wave[a:b] >= low) & (wave[a:b] <= high) for (a, b, _), (low, high) in zip(arms, limits)])
+            model = back(wave, np.array(model.split(), dtype=float), job['sizes'], job['grids'], cubic=True)
             models.append(model)
             spectra.append(flux / cont)
             # columns after the id: ndim parameters, ndim errors, cphot, median S/N, log chi^2, covariance
@@ -147,7 +185,7 @@ def finish(job):
             numbers = list(re.finditer(r'\S+', line))
             if float(numbers[1].group()) > -900 and len(numbers) > field:
                 m = numbers[field]
-                new = f"{lchi_of_ferre(flux / cont, err / np.abs(cont), model, job['nov']):.4E}"
+                new = f"{lchi_of_ferre(flux / cont, np.where(err < 0.01 * job['large'], err / np.abs(cont), job['large']), model, job['nov'], used, job['large']):.4E}"
                 line = line[:m.start()] + new.rjust(len(m.group())) + line[m.end():]
             out.append(line)
     if len(out) != len(lines):

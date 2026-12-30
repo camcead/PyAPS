@@ -15,12 +15,20 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
-### Fixed (FERRE: time limit with the 5D grids, 2026-12-30)
+### Fixed (FERRE: runs of ferre.x that do not finish, 2026-12-30)
 
-- MOS: when a `ferre.x` run was stopped at its time limit, its incomplete results stayed (the names were taken from the control
-  file, which is called differently in MOS runs) and were merged. The names are now read from the control file.
-- The time limit also grows with the size of the grid (120 s per GB, and more time per spectrum), because a normal run with
-  the largest 5D grids takes longer than 600 s + 60 s per spectrum on one thread.
+- **An older fault, in every version so far:** when a `ferre.x` died before its end (killed for memory, for example), the results
+  it had written were merged as if they were complete. The run counted as a success, stars without a result in one grid
+  silently got the parameters of another grid, and with several threads, whose rows are sorted only at the end, models and
+  parameters could go to the wrong star. Now a grid counts only if its three files have one complete row for every star, in the
+  order of the input, and `ferre.x` was not ended by a signal. Files of an earlier run are removed before the start.
+- `opfmerge` matches the rows of the grids by identifier, not by position, and leaves out a grid with missing rows.
+- A MOS run fails (exit code not 0, no product) if one of the requested grids has no complete result. Before, 2 of 9 grids were
+  enough for a product.
+- IFU: a bin gets no result if one of its grids failed; the patch fails if `ferre.x` was killed, as after a time-out. A grid
+  without template files no longer shifts the numbers of the grids after it.
+- The time limit of a `ferre.x` run was too short for HR and for 5D grids. It is now 600 s + 120 s per GB of the grid file + 120 s
+  per spectrum, times pixels / 10000 for spectra longer than that, times 2.5 for 5D. It does not depend on the size of a PCA file otherwise.
 
 ### Added (FERRE: PCA-compressed grids, 2026-12-29)
 
@@ -31,7 +39,9 @@ All notable changes to PyAPS are documented here. The format follows
   the observed pixels; much less CPU time with the same `ferre.x` (doc/aps_ferre.md, 4.5).
 - IFU: every bin is shifted to rest velocity before FERRE, as MOS spectra always were (doc/aps_ferre.md, 6.2). Before, a star
   with a radial velocity was fitted with its lines in the wrong place. The velocity is that of RVSpecFit for the bin, else the
-  redshift of the patch. `LAMBDA_FERRE` is then at rest. `FERRE_RESTVEL: 0` gives the former behaviour.
+  redshift of the patch. `LAMBDA_FERRE` is then at rest. `FERRE_RESTVEL: 0` gives the former behaviour. The new columns
+  `VREST_FERRE` and `VREST_SRC_FERRE` (`RVS`, `PATCH`, `NONE`, `OFF`) say for each bin which velocity was used; the log names bins
+  whose two velocities are more than 100 km/s apart.
 - FERRE on mIFU data uses the MOS grids when there is no mIFU grid, and says so in the log (4.6).
 
 ### Changed (explorer: speed, memory and plots, 2026-12-29; doc/aps_explorer.md)

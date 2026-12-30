@@ -22,6 +22,7 @@ from astropy.io import fits
 from astropy.table import Table
 from collections import OrderedDict
 import re
+import signal
 import subprocess
 import shutil
 import tempfile
@@ -474,7 +475,7 @@ def write_lsf_file(synthfiles, lsf, filename, name):
 
 
 class FerreTimeout(RuntimeError):
-    """ferre.x did not finish within its time limit"""
+    """ferre.x did not finish: stopped at its time limit, or killed from outside (memory, the queue)"""
 
 
 def _grid_file(ferre_templates, grid_prefix, grid_id, targs_mode, setup):
@@ -537,6 +538,10 @@ VRAD_ERR_LIMIT = 30.0          # km/s: about one LR pixel; a shift known no bett
 Z_LIMIT = 0.005                # patch redshift of a star (1500 km/s)
 
 
+VRAD_APART = 100.0        # km/s: RVS and patch redshift further apart than this are named in the log
+VREST_NAMES = {'RVS': 'RVS', 'patch redshift': 'PATCH', 'none': 'NONE', 'off': 'OFF'}
+
+
 def rest_velocities(bin_ids, rvs_file=None, z_patch=None):
     """
     Velocity (km/s) that takes every bin to the rest frame, and where it comes from. For each bin: VRAD of RVSpecFit for
@@ -557,6 +562,9 @@ def rest_velocities(bin_ids, rvs_file=None, z_patch=None):
         velocity, error = table.get(bin_id, (np.nan, np.nan))
         if abs(velocity) < VRAD_LIMIT and 0 < error < VRAD_ERR_LIMIT:
             out[bin_id] = (velocity, 'RVS')
+            if good_z and abs(velocity - CLIGHT * z_patch) > VRAD_APART:
+                print(f"    FERRE bin {bin_id}: WARNING: RVS velocity {velocity:.0f} km/s, redshift of the patch "
+                      f"{CLIGHT * z_patch:.0f} km/s; the RVS one is used")
             continue
         why = 'no RVS result' if bin_id not in table else f'RVS velocity {velocity:.0f} +- {error:.0f} km/s not usable'
         out[bin_id] = (CLIGHT * z_patch, 'patch redshift') if good_z else (0.0, 'none')
@@ -638,7 +646,7 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
             return None
     
     # Prepare FERRE control files for each grid
-    cmdstr_list = []
+    cmdstr_list, cmd_grids = [], []
     regrid_jobs = {}
     
     for grid_id in grid_ids:
@@ -702,6 +710,7 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
         writenml(nml, nmlfile=nmlfile, path=work_dir)
         
         # Add to command list
+        cmd_grids.append(grid_id)               # a grid without template files is not in the list: never by position in grid_ids
         cmdstr_list.append([os.path.join(work_dir, nmlfile), ferre_exe, False])
     
     if len(cmdstr_list) == 0:
@@ -714,19 +723,17 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
     successful_grids = []
     failed_grids = []
     
-    for i, cmdstr in enumerate(cmdstr_list):
-        grid_id = grid_ids[i] if i < len(grid_ids) else str(i)
-        
+    for grid_id, cmdstr in zip(cmd_grids, cmdstr_list):
         try:
             success, return_code, error_msg = ferre_exe_worker(cmdstr)
-            if return_code == FERRE_TIMEOUT_CODE:
-                # the same input goes to every grid: do not wait for each of them
+            if return_code in (FERRE_TIMEOUT_CODE, -signal.SIGKILL, -signal.SIGTERM):
+                # nothing to do with this bin: the patch fails, and the other grids and bins are not waited for
                 raise FerreTimeout(f"bin {bin_id}: {error_msg}")
 
             # Check if output files exist even if FERRE returned exit code 1
             # (IEEE underflow warnings cause exit code 1 but results are valid)
             opf_file = os.path.join(work_dir, f'{pixel}.opf{grid_id}')
-            if cmdstr[0] in regrid_jobs and os.path.exists(opf_file):
+            if cmdstr[0] in regrid_jobs and success:
                 aps_ferre_regrid.finish(regrid_jobs[cmdstr[0]])     # model and chi^2 back on the observed pixels
             
             if success or os.path.exists(opf_file):
@@ -744,8 +751,9 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
             failed_grids.append(grid_id)
             print(f"    Grid {grid_id} exception: {e}")
     
-    if len(successful_grids) == 0:
-        print(f"    Bin {bin_id}: All FERRE runs failed")
+    if failed_grids:
+        # the best of the grids that are left could be a wrong one: no result rather than that
+        print(f"    ERROR: bin {bin_id}: no result, FERRE failed for grid {', '.join(failed_grids)}")
         return None
     
     # Merge results from multiple grids using opfmerge
@@ -1080,12 +1088,14 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
                 factor = 1.0 + velocity / CLIGHT
                 lsf_this_bin = ((np.asarray(wave, dtype=float) / factor, np.asarray(lsf_this_bin, dtype=float) / factor)
                                 if aps_line_flux.switch_on(configs_gal, 'FERRE_LSF') else None)
+            source = velocities.get(int(bin_id), (0.0, 'off'))[1]
             ferre_result = run_ferre_on_bin(
                 bin_id, pixel, ferre_workpath, ferre_exe, ferre_templates,
                 ferre_grid_ids, ferre_grid_prefix, configs_gal, nthreads, lsf_this_bin
             )
             
             if ferre_result is not None:
+                ferre_result['VREST_FERRE'], ferre_result['VREST_SRC_FERRE'] = float(velocity), VREST_NAMES[source]
                 # Add metadata to results
                 for key, value in metadata.items():
                     if key not in ferre_result:
@@ -1173,7 +1183,8 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
         'ALPHA_FERRE': 'dex',
         'ALPHA_ERR_FERRE': 'dex',
         'MICRO_FERRE': 'dex',
-        'MICRO_ERR_FERRE': 'dex'
+        'MICRO_ERR_FERRE': 'dex',
+        'VREST_FERRE': 'km/s'
     }
     
     for col, unit in unit_map.items():
@@ -1202,13 +1213,13 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     # Create parameter-only table
     param_cols = ['BIN_ID', 'TEFF_FERRE', 'TEFF_ERR_FERRE', 'LOGG_FERRE', 'LOGG_ERR_FERRE',
                   'MH_FERRE', 'MH_ERR_FERRE', 'ALPHA_FERRE', 'ALPHA_ERR_FERRE',
-                  'MICRO_FERRE', 'MICRO_ERR_FERRE', 'SNR_FERRE', 'CHISQ_FERRE', 'FLAG_FERRE']
+                  'MICRO_FERRE', 'MICRO_ERR_FERRE', 'SNR_FERRE', 'CHISQ_FERRE', 'FLAG_FERRE', 'VREST_FERRE', 'VREST_SRC_FERRE']
     
     # Add optional columns if they exist
     optional_cols = ['APS_ID', 'TARGID', 'CNAME', 'X', 'Y', 'COVAR_FERRE']
     for col in optional_cols:
         if col in outtab.colnames and col not in param_cols:
-            param_cols.insert(1 if col in ['APS_ID', 'TARGID', 'CNAME'] else -3, col)
+            param_cols.insert(1 if col in ['APS_ID', 'TARGID', 'CNAME'] else -5, col)
     
     param_tab = outtab[[col for col in param_cols if col in outtab.colnames]]
     param_tab.meta = outtab.meta.copy()

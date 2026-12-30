@@ -188,8 +188,11 @@ the model is put back on the observed pixels, so the later steps find the usual 
   error, and tests with synthetic spectra that favour neither method show a smaller bias with this option.
 - **Edges.** Where the grid goes on beyond the data, the running mean (`NCONT`) of the model uses pixels that the data do
   not have. The outer `NCONT / 2` pixels of each arm are therefore masked (about 13 Angstrom in LR, 30 Angstrom in HR).
-- **Continuum.** `NCONT` is scaled so that it spans the same number of Angstrom on the grid.
-- **chi^2.** `LOG(chi^2)` in `.opf` is computed again on the observed pixels, so grids are compared as before.
+- **Continuum.** `NCONT` is scaled so that it spans the same number of Angstrom on the grid. It is one number for both arms, so
+  the true window differs from the usual one (by up to 30% in the HR grids 2-4). The spectrum in `FLUX_FR` and in chi^2 is
+  divided by the same continuum as the model: the running mean of its values on the grid.
+- **chi^2.** `LOG(chi^2)` in `.opf` is computed again on the observed pixels, without the masked edges and scaled to the number of
+  valid pixels, so that a grid with wider edges has no advantage. The model is put back with a cubic spline.
 
 ### 4.6 mIFU
 
@@ -283,7 +286,8 @@ are split; no pixel is interpolated for it. The velocity is, in this order:
 3. none: the bin is fitted as observed, with a warning.
 
 The log says for every bin without an RVS velocity what was used, and how many bins had which source. `LAMBDA_FERRE` is then in
-the rest frame of the bin, as in MOS (header keyword `FR_REST`). `FERRE_RESTVEL: 0` in the IFU configuration restores the old
+the rest frame of the bin, as in MOS (header keyword `FR_REST`). `VREST_FERRE` (km/s) and `VREST_SRC_FERRE` (`RVS`, `PATCH`, `NONE`, `OFF`)
+give velocity and source of each bin; the log warns if RVS and patch redshift are more than 100 km/s apart (the RVS one is used). `FERRE_RESTVEL: 0` in the IFU configuration restores the old
 behaviour.
 
 ### 6.3 IFU processing flow
@@ -382,9 +386,14 @@ excluded from the merge.
 
 **Minimum grid requirement**
 
-If fewer than `min_grids_required` grids produce valid output, `opfmerge` raises an
-error and the target/bin is marked as failed. This prevents a degenerate merge from
-a small number of grids biasing the results.
+A grid is used only if its three files have one complete row for every target of the input; the rows are matched by identifier.
+With fewer than `min_grids_required` such grids `opfmerge` raises an error. The stages ask for all the grids they started: the
+best of the grids that are left could be the wrong one for a star. A MOS run then ends with an error and without a product. In
+IFU mode the bin has no result, or the whole patch fails if `ferre.x` was stopped or killed from outside.
+
+A `ferre.x` run is accepted if it was not ended by a signal and its results are complete, whatever its exit code (it is 1 after
+harmless floating-point notes). It is stopped after 600 s + 120 s per GB of its grid file + 120 s per spectrum (more for spectra
+of over 10000 pixels, in proportion, and 2.5 times for 5D grids); `PYAPS_FERRE_TIMEOUT` sets the seconds by hand.
 
 **Grid selection per target**
 
@@ -609,7 +618,6 @@ FERRE parameters are set in the module config JSON file (for IFU) or in
 | `CONT_ORDER_FR` | 6 | Order of the running mean normalisation applied to both observed and synthetic spectra |
 | `NDIM_FR` | 3 | Number of fitted parameters (3=T_eff, log g, [M/H]; 5=adds α/Fe and micro) |
 | `GRID_FR` | see configs | List of grid names to use |
-| `MIN_GRIDS_FR` | 5 | Minimum grids required for opfmerge to succeed |
 | `MIN_SNR_FR` | 3.0 | Minimum SNR to attempt FERRE fit |
 | `NTHREADS_FR` | 4 | FERRE internal thread count |
 | `WAIT_FR` | 10 | Seconds between opfmerge file polls |

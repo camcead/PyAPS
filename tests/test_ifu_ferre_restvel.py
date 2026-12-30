@@ -21,7 +21,7 @@ def test_source_of_the_velocity(tmp_path, capsys):
     assert v[3] == (-212.5, 'RVS')
     assert all(v[b][1] == 'patch redshift' and v[b][0] == pytest.approx(C * 1e-4) for b in (4, 5, 6, 7, 8))
     log = capsys.readouterr().out
-    assert 'bin 3' not in log and 'bin 8: no RVS result' in log and log.count('redshift of the patch') == 5
+    assert 'bin 3: WARNING: RVS velocity -212 km/s' in log and 'bin 8: no RVS result' in log and log.count('with the redshift of the patch') == 5
     for z in (None, np.nan, 0.3):
         assert F.rest_velocities([8], path, z)[8] == (0.0, 'none')
         assert 'WARNING' in capsys.readouterr().out
@@ -71,3 +71,19 @@ def test_without_rvs_the_patch_redshift_is_used(tmp_path, monkeypatch):
     assert seen[1][0] == pytest.approx(5000.0, abs=0.01)
     seen = _run(tmp_path, monkeypatch, {}, rvs=None, z=None)[2]
     assert seen[1][0] == pytest.approx(5005.0, abs=0.02)
+
+
+def test_product_says_which_velocity_was_used(tmp_path, monkeypatch, capsys):
+    real = F.Table
+
+    def run(config, z):
+        _run(tmp_path, monkeypatch, config, rvs=((1, 300.0, 1.0),), z=z)
+        monkeypatch.setattr(F, 'run_ferre_on_bin', lambda bin_id, *a: {'BIN_ID': int(bin_id), 'TEFF_FERRE': 5000.0})
+        F.proc_ferre_ifu('x', str(tmp_path), str(tmp_path / 'ferre.x'), str(tmp_path), ['1'], 'n', dict(config, orig_wlranges=[[4900, 5100]], orig_setups=['GREENH11']),
+                         overwrite=True, outspec=False, rvs_file=str(tmp_path / 'rvs_x.fits'), z_patch=z)
+        table = real.read(tmp_path / 'ferre_x.fits')
+        return [(str(r['VREST_SRC_FERRE']).strip(), round(float(r['VREST_FERRE']))) for r in table]
+    assert run({}, 1e-4) == [('RVS', 300), ('PATCH', 30)]
+    assert 'bin 1: WARNING: RVS velocity 300 km/s, redshift of the patch 30 km/s' in capsys.readouterr().out
+    assert run({}, None) == [('RVS', 300), ('NONE', 0)]
+    assert run({'FERRE_RESTVEL': 'False'}, 1e-4) == [('OFF', 0), ('OFF', 0)]

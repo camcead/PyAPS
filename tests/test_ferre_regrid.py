@@ -86,7 +86,7 @@ def test_prepare_and_finish(tmp_path):
     R.finish(job)
     mdl, nrd = np.loadtxt(root + '.mdl1'), np.loadtxt(root + '.nrd1')
     assert mdl.shape == nrd.shape == (2, 3400)
-    np.testing.assert_allclose(nrd[0, :2000], flux[1, :2000] / R.running_mean(flux[1, :2000], 50), rtol=1e-5)    # row 0 is spectrum 22
+    np.testing.assert_allclose(nrd[0, 40:1960], flux[1, 40:1960] / R.running_mean(flux[1, :2000], 50)[40:1960], rtol=2e-2)    # row 0 is spectrum 22
     rows = [x.split() for x in open(root + '.opf1')]
     assert [r[0] for r in rows] == ['22', '11'] and rows[0][10] == '1.0E-02' and rows[0][2] == '5.0E+03'
     assert abs(float(rows[0][9])) < 0.03 and abs(float(rows[1][9])) < 0.03      # log chi^2 of a perfect model is about 0
@@ -112,3 +112,45 @@ def test_switch(monkeypatch):
     assert not R.enabled()
     R.enable('True')
     assert R.enabled()
+
+@pytest.mark.parametrize('ncont,step,steps', [(50, 0.5, (0.45, 0.62)), (600, 0.05, (0.0386, 0.063))])
+def test_model_and_spectrum_have_the_same_continuum(tmp_path, ncont, step, steps):
+    """One NCONT for two arms with different steps, as for the HR grids 2-4 (windows of 776 and 489 observed pixels for 600): a
+    noiseless star must still have chi^2 near 0, also in a broad line, and for every grid alike."""
+    root, n = str(tmp_path / 'c'), 5000
+    arms = [4100 + step * np.arange(n), 6200 + step * np.arange(n)]
+    star = lambda w, c: 100 * (1 + 1e-4 * (w - 5000)) * (1 - 0.7 / (1 + ((w - c) / (12 * step)) ** 2) - 0.4 * np.exp(-0.5 * ((w - c - 200 * step) / (3 * step)) ** 2))
+    centres = [a.mean() for a in arms]
+    grids = [np.arange(a[0] - 40 * step, a[-1] + 40 * step, s) for a, s in zip(arms, steps)]
+    wave, flux = np.concatenate(arms), np.concatenate([star(a, c) for a, c in zip(arms, centres)])
+    nml = dict(NOV=3, NCONT=ncont, WINTER=2)
+    job = R.prepare(nml, root, '1', [1], [wave], [flux], [np.full(2 * n, 1.0)], [n, n], grids, LARGE)          # S/N 100
+    R._write_rows(root + '.mdlg1', [np.concatenate([star(g, c) / R.running_mean(star(g, c), nml['NCONT']) for g, c in zip(grids, centres)])])
+    with open(root + '.opf1', 'w') as f:
+        f.write('1 0. 5000. 4. 0.1 50. 0.1 0. 100. 9.9 ' + ' '.join(['1.'] * 9) + '\n')
+    R.finish(job)
+    assert 10 ** float(open(root + '.opf1').read().split()[9]) < 0.01                                           # was 0.14 and 0.33
+    mdl, nrd = np.loadtxt(root + '.mdl1'), np.loadtxt(root + '.nrd1')
+    middle = np.r_[ncont:n - ncont, n + ncont:2 * n - ncont]
+    assert np.abs(mdl - nrd)[middle].max() < 0.001
+
+
+def test_masked_edges_do_not_lower_chi2():
+    rng = np.random.default_rng(6)
+    flux, err, model = 1 + rng.normal(0, 0.05, 4000), np.full(4000, 0.05), np.ones(4000)
+    err[1000:1400] = LARGE                                                                                      # masked in every grid
+    every = R.lchi_of_ferre(flux, err, model, 3)
+    for edge in (0, 100, 400):
+        used = np.r_[np.zeros(edge, bool), np.ones(4000 - 2 * edge, bool), np.zeros(edge, bool)]
+        assert R.lchi_of_ferre(flux, err, model, 3, used, LARGE) == pytest.approx(every, abs=0.012)
+    assert R.lchi_of_ferre(flux, np.where(used, err, LARGE), model, 3) < every - 0.08                           # without the correction
+
+
+def test_result_for_every_spectrum_or_none(tmp_path):
+    root, err = str(tmp_path / 'm'), np.full(W.size, 1.0)
+    job = R.prepare(dict(NOV=3, NCONT=50, WINTER=2), root, '1', [1, 2], [W, W], [_line(W)] * 2, [err] * 2, [W.size], [G], LARGE)
+    R._write_rows(root + '.mdlg1', [np.ones(G.size)])
+    open(root + '.opf1', 'w').write('1 0. 5000. 4. 0.1 50. 0.1 0. 100. 0.1 ' + ' '.join(['1.'] * 9) + '\n')
+    with pytest.raises(RuntimeError, match='not one for each'):
+        R.finish(job)
+    assert not os.path.exists(root + '.mdl1')
