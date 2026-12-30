@@ -27,7 +27,48 @@ def _hsv_color(i, n):
     return f"rgb({int(r*255)},{int(g*255)},{int(b*255)})"
 
 
-_MAX_CLOUD_FIBERS = 500
+_MAX_CLOUD_FIBERS = 1000  # a full MOS field (960 fibres) is shown complete
+_CLOUD_POINTS = 250  # at most, per background curve; the global and the highlighted one keep all their points
+_CLOUD_ERROR = 0.002  # of the range of the panel (half a pixel): how far a background curve may be from the full one
+
+
+def _knots(y, tolerance, most):
+    """The samples from which straight lines follow every row of `y` to within `tolerance`."""
+    known = np.isfinite(y).all(axis=1)
+    y = y[known] if known.any() else np.nan_to_num(y)
+    where = np.arange(y.shape[1])
+    knots = [0, len(where) - 1]
+    while len(knots) < min(most, len(where)):
+        right = np.clip(np.searchsorted(knots, where), 1, len(knots) - 1)
+        a, b = np.array(knots)[right - 1], np.array(knots)[right]
+        line = y[:, a] + (y[:, b] - y[:, a]) * ((where - a) / (b - a))
+        error = np.abs(line - y).max(axis=0)
+        # one new sample in every interval that is not good enough yet
+        new = {int(i) for lo, hi in zip(knots[:-1], knots[1:]) for i in [lo + int(np.argmax(error[lo:hi + 1]))] if error[i] > tolerance}
+        if not new:
+            break
+        knots = sorted(set(knots) | new)
+    return np.array(knots)
+
+
+def _cloud(wave, curves, max_curves):
+    """All background curves of one arm as a single line with gaps, instead of one trace per fibre (up to 1000 traces and 20 MB per
+    figure). Fibres that share one curve, as all spaxels of a stacked cube do, are drawn once. Returns x, y, the number of curves
+    drawn and the number of distinct ones."""
+    curves = list({id(c): c for c in curves if c is not None}.values())
+    if not curves:
+        return None, None, 0, 0
+    n_distinct = len(curves)
+    curves = curves[::max(1, -(-n_distinct // max_curves))]
+    step = max(1, len(wave) // _CLOUD_POINTS)
+    pick = np.unique(np.append(np.arange(0, len(wave), step), len(wave) - 1))
+    y = np.stack([np.asarray(c, dtype=np.float32)[pick] for c in curves])
+    keep = _knots(y, _CLOUD_ERROR * float(np.ptp(y[np.isfinite(y)])) if np.isfinite(y).any() else 0.0, _CLOUD_POINTS)
+    pick, y = pick[keep], y[:, keep]
+    gap = np.full((len(curves), 1), np.nan, dtype=np.float32)
+    y = np.hstack([y, gap]).ravel()
+    x = np.tile(np.append(np.asarray(wave, dtype=np.float32)[pick], np.nan), len(curves))
+    return x, y, len(curves), n_distinct
 
 
 def fwhm_overview_figure(arm_names, wavelength_grids, fiber_fwhm, global_fwhm,
@@ -52,8 +93,8 @@ def fwhm_overview_figure(arm_names, wavelength_grids, fiber_fwhm, global_fwhm,
         Fibre APS_IDs, in the same order used to colour-index
         `_hsv_color` (must be stable across calls for consistent colours).
     max_cloud_fibers : int
-        Caps how many individual fibres get their own translucent "cloud"
-        line — see the comment below for why this exists at all.
+        Caps how many distinct curves the background shows — see the
+        comment below for why this exists at all.
 
     Returns
     -------
@@ -63,42 +104,20 @@ def fwhm_overview_figure(arm_names, wavelength_grids, fiber_fwhm, global_fwhm,
     fig = make_subplots(rows=n_arms, cols=1, vertical_spacing=0.12)
     n_fibers = len(aps_ids)
 
-    # One Scattergl trace per fibre does not scale: a full LIFU cube can
-    # have 30,000+ spaxels (a real 164x188 dataset hit this) — at 1000
-    # points/trace and 2 arms that's 60,000+ traces and ~120M floats in a
-    # single Plotly figure, serializing to a JSON HTTP response close to a
-    # gigabyte. Sending that response over a single connection (an SSH
-    # port-forward, in the case that surfaced this) is exactly what
-    # crashed the whole Dash server mid-transfer (confirmed: the SSH
-    # tunnel log showed a huge sustained byte stream immediately followed
-    # by "Connection reset by peer" the moment this figure was rendered
-    # after loading that dataset) rather than a genuine memory shortage
-    # (this machine has hundreds of GB free) — building/serializing a
-    # response this large is itself the problem, independent of how much
-    # RAM is technically available. Past max_cloud_fibers, evenly
-    # subsample which fibres get their own "cloud" line — visually
-    # indistinguishable at these fibre counts (individual lines already
-    # blur into an overlapping density well before even a few hundred of
-    # them), and does not touch fiber_fwhm itself, so the global curve and
-    # (via the separate highlight block below) any single fibre's own
-    # detail curve are always drawn in full regardless of this cap.
-    cloud_aps_ids = aps_ids
-    if n_fibers > max_cloud_fibers:
-        # Ceiling division: floor division here can leave the subsample
-        # slightly *over* max_cloud_fibers (e.g. 30832 fibres, cap 500 ->
-        # floor gives stride 61 -> 506 fibres selected, still above cap).
-        stride = max(1, -(-n_fibers // max_cloud_fibers))
-        cloud_aps_ids = aps_ids[::stride]
-
+    # The number of curves is capped because a cube can have 30,000 spaxels with a curve each: that figure would be close to a
+    # gigabyte of JSON, which has broken connections and the server before. Curves shared by several fibres count once, so for a
+    # stacked cube nothing is left out. The highlighted fibre is drawn separately and never falls under the cap.
+    n_shown = n_fibers
     for row, arm in enumerate(arm_names, start=1):
         wave = wavelength_grids[row - 1]
-        for i, aps_id in enumerate(cloud_aps_ids):
-            vals = fiber_fwhm.get(aps_id)
-            if vals is None or vals[row - 1] is None:
-                continue
+        x, y, n_curves, n_distinct = _cloud(
+            wave, [fiber_fwhm[a][row - 1] for a in aps_ids if fiber_fwhm.get(a) is not None], max_cloud_fibers)
+        if n_curves < n_distinct:
+            n_shown = min(n_shown, n_curves)
+        if x is not None:
             fig.add_trace(go.Scattergl(
-                x=wave, y=vals[row - 1], mode="lines",
-                line=dict(color="rgba(100,100,100,0.12)", width=0.5),
+                x=x, y=y, mode="lines", connectgaps=False,
+                line=dict(color="rgba(100,100,100,0.25)", width=0.7),
                 showlegend=False, hoverinfo="skip",
             ), row=row, col=1)
 
@@ -141,8 +160,8 @@ def fwhm_overview_figure(arm_names, wavelength_grids, fiber_fwhm, global_fwhm,
     title = "FWHM Overview"
     if mode_label:
         title += f" — {mode_label}"
-    if len(cloud_aps_ids) < n_fibers:
-        title += f" — showing {len(cloud_aps_ids):,} of {n_fibers:,} fibres"
+    if n_shown < n_fibers:
+        title += f" — showing {n_shown:,} of {n_fibers:,} fibres"
     if highlighted_aps_id is not None:
         title += f" — Fibre {highlighted_aps_id} highlighted"
     fig.update_layout(

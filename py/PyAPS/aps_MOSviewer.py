@@ -40,6 +40,7 @@ from werkzeug.local import LocalProxy
 
 from PyAPS.aps_utils import aps_file_info, get_column_unit
 from PyAPS import aps_explorer_session as _sess
+from PyAPS.aps_explorer_data import SpectrumTable, read_rec, read_table, shared_product
 from PyAPS.apsPlot import redrock as _rr
 from PyAPS.apsPlot import rvs as _rvs
 from PyAPS.apsPlot import ferre as _ferre
@@ -47,6 +48,7 @@ from PyAPS.apsPlot import ppxf as _ppxf
 from PyAPS.apsPlot import emi as _emi
 from PyAPS.apsPlot import style
 from PyAPS.apsPlot.datatable_export import csv_export_row
+from PyAPS.apsPlot.live import live_figure, take_boxes
 
 C_KMS = 299792.458
 
@@ -120,7 +122,7 @@ def _load_l1_fibtable_coords(aps_file, header):
         if not l1_path.is_file():
             continue
         try:
-            fib = fits.getdata(l1_path, extname="FIBTABLE")
+            fib = read_rec(l1_path, "FIBTABLE")
         except Exception:
             continue
         return {int(fid): (float(ra), float(dec))
@@ -156,19 +158,22 @@ def _load_mos_fits(dirprefix):
     # Column, and apsPlot.redrock._rank_title's `.value.data` access is
     # written for a MaskedColumn — without this every rank panel's title
     # silently degrades to a bare "Rank N" (no crash, just lost detail).
-    st["class_table"] = Table(Table.read(aps_file, hdu="CLASS_TABLE"), masked=True)
-    st["class_spec"] = Table.read(aps_file, hdu="CLASS_SPEC")
+    # The chi2-against-redshift arrays (CZZ_*), four fifths of this table, are shown nowhere and are left in the file.
+    st["class_table"] = Table(read_table(aps_file, "CLASS_TABLE", skip=("CZZ_",)), masked=True)
+    # The *_SPEC extensions (GBs) stay on disk; a plot reads the one row it shows.
+    st["class_spec"] = SpectrumTable(aps_file, "CLASS_SPEC")
     st["class_pos"] = {int(a): i for i, a in enumerate(st["class_table"]["APS_ID"])}
     st["class_spec_pos"] = {int(a): i for i, a in enumerate(st["class_spec"]["APS_ID"])}
     st["arms"] = [c.split("_")[-1] for c in st["class_spec"].colnames if c.startswith("LAMBDA_RR_")]
 
-    hdul = fits.open(aps_file)
-    extnames = [h.name for h in hdul]
+    with fits.open(aps_file) as hdul:
+        extnames = [h.name for h in hdul]
+        header = hdul[0].header
 
     st["have_star"] = "STAR_TABLE" in extnames
     st["have_star_spec"] = "STAR_SPEC" in extnames
     if st["have_star"]:
-        star_table = fits.getdata(aps_file, extname="STAR_TABLE")
+        star_table = read_rec(aps_file, "STAR_TABLE")
         st["star_table"] = star_table
         st["star_pos"] = {int(a): i for i, a in enumerate(star_table.APS_ID)}
         st["rvs_available"] = "VRAD" in star_table.columns.names
@@ -176,14 +181,14 @@ def _load_mos_fits(dirprefix):
     else:
         st["rvs_available"] = st["ferre_available"] = False
     if st["have_star_spec"]:
-        star_spec = fits.getdata(aps_file, extname="STAR_SPEC")
+        star_spec = SpectrumTable(aps_file, "STAR_SPEC")
         st["star_spec"] = star_spec
         st["star_spec_pos"] = {int(a): i for i, a in enumerate(star_spec.APS_ID)}
 
     st["have_galaxy"] = "GALAXY_TABLE" in extnames
     st["have_galaxy_spec"] = "GALAXY_SPEC" in extnames
     if st["have_galaxy"]:
-        galaxy_table = fits.getdata(aps_file, extname="GALAXY_TABLE")
+        galaxy_table = read_rec(aps_file, "GALAXY_TABLE")
         st["galaxy_table"] = galaxy_table
         st["galaxy_pos"] = {int(a): i for i, a in enumerate(galaxy_table.APS_ID)}
         st["ppxf_available"] = "V" in galaxy_table.columns.names
@@ -196,8 +201,7 @@ def _load_mos_fits(dirprefix):
         st["ppxf_available"] = False
         st["line_names"] = []
     if st["have_galaxy_spec"]:
-        galaxy_spec = fits.getdata(aps_file, extname="GALAXY_SPEC")
-        st["galaxy_spec"] = galaxy_spec
+        st["galaxy_spec"] = SpectrumTable(aps_file, "GALAXY_SPEC")
 
     # Coordinates: CNAME-parsed always computed first (zero extra files,
     # the guaranteed fallback), then the L1-FIBTABLE join is attempted
@@ -216,7 +220,6 @@ def _load_mos_fits(dirprefix):
     st["dec"] = st["dec_cname"]
     st["coord_source"] = "cname"
 
-    header = fits.getheader(aps_file, 0)
     l1_coords = _load_l1_fibtable_coords(aps_file, header)
     if l1_coords:
         aps_ids = np.asarray(st["class_table"]["APS_ID"])
@@ -254,6 +257,26 @@ def _target_availability(st, aps_id):
                 if np.any(np.isfinite(emis)) and np.nanmax(np.abs(emis)) > 0:
                     avail["emi"] = True
     return avail
+
+
+def _availability_categories(st):
+    """The class of every target in the order of CLASS_TABLE ("both"/"gal"/"exgal"/"none", the keys of `_AVAIL_STYLE`): the same
+    answer as `_target_availability` target by target, from the parameter tables. Only a target without a PPXF velocity needs a
+    look at its emission-line model, i.e. a read from the spectra. Worked out once per dataset."""
+    if "_categories" not in st:
+        aps_ids = np.asarray(st["class_table"]["APS_ID"])
+        out = np.full(len(aps_ids), "none", dtype=object)
+        for i, aid in enumerate(aps_ids.tolist()):
+            spos = st.get("star_pos", {}).get(aid)
+            gpos = st.get("galaxy_pos", {}).get(aid)
+            gal = spos is not None and (
+                (st["rvs_available"] and np.isfinite(st["star_table"].VRAD[spos]))
+                or (st["ferre_available"] and np.isfinite(st["star_table"].TEFF[spos])))
+            exgal = gpos is not None and (
+                (st["ppxf_available"] and np.isfinite(st["galaxy_table"].V[gpos])) or _target_availability(st, aid)["emi"])
+            out[i] = "both" if gal and exgal else "gal" if gal else "exgal" if exgal else "none"
+        st["_categories"] = out
+    return st["_categories"]
 
 
 # --------------------------------------------------------------------------- #
@@ -311,14 +334,8 @@ def _color_by_values(st, column):
     if column not in ct.colnames:
         out = np.full(len(aps_ids), np.nan)
     else:
-        out = np.full(len(aps_ids), np.nan)
-        for i in range(len(aps_ids)):
-            val = ct[column][i]
-            arr = np.asarray(val)
-            try:
-                out[i] = float(arr[0]) if arr.ndim >= 1 else float(arr)
-            except (TypeError, ValueError):
-                pass
+        values = np.ma.filled(np.ma.asarray(ct[column], dtype=np.float64), np.nan)
+        out = values if values.ndim == 1 else values.reshape(len(aps_ids), -1)[:, 0].copy()
     st._color_by_cache[column] = out
     return out
 
@@ -334,12 +351,7 @@ def _build_source_map_figure(selected_aps_id=None):
 
     cos_dec = np.cos(np.radians(np.nanmean(dec[valid]))) if valid.any() else 1.0
 
-    category = np.full(len(aps_ids), "none", dtype=object)
-    for i, aid in enumerate(aps_ids):
-        av = _target_availability(st, int(aid))
-        has_gal = av["rvs"] or av["ferre"]
-        has_exgal = av["ppxf"] or av["emi"]
-        category[i] = "both" if (has_gal and has_exgal) else "gal" if has_gal else "exgal" if has_exgal else "none"
+    category = _availability_categories(st)
 
     fig = go.Figure()
     for key, (label, color) in _AVAIL_STYLE.items():
@@ -405,8 +417,8 @@ def _rank0_z(zbest, id_zbest):
 def _redrock_figure(aps_id):
     st = STATE.data
     id_zbest = st["class_pos"][aps_id]
-    i = st["class_spec_pos"][aps_id]
-    return _rr.build_figure(st["class_table"], st["class_spec"], st["arms"], i, id_zbest)
+    spec = st["class_spec"].row_table(st["class_spec_pos"][aps_id])
+    return _rr.build_figure(st["class_table"], spec, st["arms"], 0, id_zbest)
 
 
 def _rvs_figure(aps_id):
@@ -673,6 +685,7 @@ def _value_tables_panel():
 class AppState:
     def __init__(self):
         self.data = None
+        self._dataset = None  # keeps the shared dataset alive while this session shows it (aps_explorer_data.shared)
         self.selected_aps_id = None
         # What the Aladin catalog overlay is coloured by — "availability"
         # (the original, categorical Gal/ExGal/Both/None view) or a
@@ -697,7 +710,8 @@ class AppState:
 
     def load(self, outpath, headname):
         dirprefix = str(Path(outpath) / headname)
-        self.data = _load_mos_fits(dirprefix)
+        self._dataset = shared_product("mos", dirprefix, _load_mos_fits)
+        self.data = self._dataset.value
         self.selected_aps_id = int(self.data["class_table"]["APS_ID"][0])
         self.color_by = "availability"
         self.color_vmin = None
@@ -803,20 +817,11 @@ def _settings_row():
 
 
 def on_map_click(click_data):
-    """Resolve a source-map click to its APS_ID — unlike the IFU map, the
-    MOS/fibre-level map's customdata's own [0] entry already *is* the
-    APS_ID (one point per target, not per spaxel-within-a-bin), so no
-    extra lookup needed. customdata itself is `[index, ra, dec]` (see
-    apsPlot.source_map.source_map_figure's own docstring for why ra/dec
-    ride along too — the multi-panel L2 map feature's own cross-panel
-    selection sync needs them client-side)."""
+    """The target (APS_ID) under a click in one of the extra maps."""
     if not click_data or not STATE.loaded():
         return no_update
-    customdata = click_data["points"][0].get("customdata")
-    if customdata is None:
-        return no_update
-    aps_id = customdata[0] if isinstance(customdata, (list, tuple)) else customdata
-    return int(aps_id)
+    aps_id = click_data["points"][0].get("customdata")
+    return no_update if aps_id is None else int(np.ravel(aps_id)[0])
 
 
 _TAB_VIEWPORT_HEIGHT = "650px"
@@ -834,7 +839,7 @@ def _scrollable_graph(fig):
     and short figures
     (e.g. PPXF's single panel) just don't fill the scroll area.
 
-    `fill_container_width` clears the fixed pixel width these figures
+    `live_figure` clears the fixed pixel width these figures
     default to for their other life as static PNG pipeline-diagnostic
     exports (see its own docstring) — this is this app's own live view,
     so it should fill whatever width its tab actually has instead of
@@ -851,7 +856,7 @@ def _scrollable_graph(fig):
     autosize` truthy and *either* `layout.height` or `layout.width`
     unset as "fully responsive" — and unconditionally clears *both* on
     that path (`getLayoutOverride`'s `case true` branch), not just the
-    one that was actually unset. `fill_container_width` above sets
+    one that was actually unset. `live_figure` above sets
     `width=None` (by design, for the fill-the-tab-width behaviour) while
     leaving `height` genuinely set — but that's enough on its own to
     trigger the "fully responsive" path regardless, silently discarding
@@ -888,11 +893,12 @@ def _scrollable_graph(fig):
     — explicit user report: on some platforms the default overlay
     scrollbar is invisible except while actively scrolling, easy to miss
     entirely."""
-    fixed_fig = style.fill_container_width(fig)
-    real_height = fixed_fig.layout.height or 320
+    boxes = take_boxes(fig)
+    figure = live_figure(fig, fit_all=True)
     return html.Div(
-        dcc.Graph(figure=fixed_fig, config=_GRAPH_CONFIG,
-                  style={"height": f"{real_height}px"}),
+        [dcc.Graph(figure=figure, config=_GRAPH_CONFIG, style={"height": f"{figure['layout']['height']:.0f}px"})]
+        + ([html.Div([html.Pre(text, style={"fontSize": "11px", "margin": "0 40px 12px 12px"}) for text in boxes],
+                     style={"display": "flex", "flexWrap": "wrap"})] if boxes else []),
         className="pyaps-scrollbox",
         style={"height": _TAB_VIEWPORT_HEIGHT, "overflowY": "auto",
                "border": "1px solid #ddd", "borderRadius": "4px"},

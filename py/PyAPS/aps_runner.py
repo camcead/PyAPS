@@ -185,6 +185,12 @@ def cube_switches(conf_json, conf_yaml):
     return 'env ' + ' '.join(out) + ' ' if out else ''
 
 
+def rr_profile_option(conf):
+    """' --rr_profile X' when the optional YAML key rr_profile is set, else '' (the command is then unchanged)."""
+    name = str(conf.get('rr_profile') or 'None').strip()
+    return '' if name.lower() in ('none', '') else ' --rr_profile ' + name
+
+
 def get_ifu_param_allow_none(conf_json, conf_yaml, key, default):
     """
     Same JSON > YAML > hardcoded-default priority as get_ifu_param, EXCEPT
@@ -1011,7 +1017,7 @@ def mos_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     ## Generate REDROCK COMMAND
     command_dict['MOS_RR']=str(python_interp)+' '+str(Path(conf['PyAPS_DIR']).joinpath('aps_rr.py'))+' --infiles '+infiles_str+' --outpath '+f"{outpath}{os.sep}"+' --headname '+str(headname)+' --wlranges '+ str(wlranges_str)+' --aps_ids '+str(aps_ids_str)+' --targsrvy '+str(targsrvy_str)+' --targclass '+str(targclass_str)+' --mask_aps_ids '+str(mask_aps_ids_str)+' --area '+str(area_str) +' --mask_areas '+str(mask_areas_str)+' --ntop '+conf['ntop_RR']+ \
     ' --templates '+f"{Path(conf['templates_RR'])}{os.sep}"+' --srvyconf '+str(Path(conf['PyAPS_CONFIG']).joinpath(conf['config_RR']))+' --join_arms '+conf['join_arms_RR']+' --mp '+str(mp[0])+' --archetypes '+conf['templates_ARC_RR']+' --zall '+conf['zall_RR']+' --priors '+conf['priors_RR']+' --chi2_scan '+conf['chi2_scan_RR']+' --nminima '+conf['nminima_RR']+' --cache_Rcsr '+conf['cache_Rcsr_RR']+' --debug '+conf['debug_RR']+' --overwrite '+conf['overwrite_RR']+ \
-    ' --fig '+conf['fig_RR']+' --sens_corr '+conf['sens_corr_RR']+' --mask_gaps '+conf['mask_gaps_RR']+' --safe_mask_gaps '+conf['safe_mask_gaps_RR']+' --tellurics '+conf['tellurics_RR']+' --vacuum '+conf['vacuum_RR']+' --fill_gap '+conf['fill_gap_RR']+' --arms_ratio '+str(arms_ratio_str)+' --catdir '+conf['PyAPS_CAT']+' --caldir '+conf['PyAPS_CAL']+' --configdir '+conf['PyAPS_EXGALCONFIG']
+    ' --fig '+conf['fig_RR']+' --sens_corr '+conf['sens_corr_RR']+' --mask_gaps '+conf['mask_gaps_RR']+' --safe_mask_gaps '+conf['safe_mask_gaps_RR']+' --tellurics '+conf['tellurics_RR']+' --vacuum '+conf['vacuum_RR']+' --fill_gap '+conf['fill_gap_RR']+' --arms_ratio '+str(arms_ratio_str)+' --catdir '+conf['PyAPS_CAT']+' --caldir '+conf['PyAPS_CAL']+' --configdir '+conf['PyAPS_EXGALCONFIG']+rr_profile_option(conf)
 
     ## Generate RVSPECFIT COMMAND
     # --device: see aps_rvs.py's resolve_rvs_device()/--device help for the
@@ -1638,6 +1644,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg2d_fibre_noise '  + str(seg2d_fibre_noise)
         + ' --seg2d_beam '         + str(seg2d_beam)
         + ' --class_z_rad '            + class_z_rad
+        + rr_profile_option(conf)
         + ' --class_patch '            + conf['class_patch']
         + ' --class_templates '        + f"{Path(conf['IFU_templates_CLASS_PCA'])}{os.sep}"
         + ' --class_templates_ARC '    + f"{Path(conf['IFU_templates_CLASS_ARC'])}{os.sep}"

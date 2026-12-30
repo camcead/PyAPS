@@ -24,7 +24,7 @@ bidict==0.24.1
 black==26.10.0
 blinker==1.9.0
 capfit==2.7.1
-certifi==2026.7.22
+certifi==2026.11.20
 cffi==2.1.1
 cfgv==3.5.0
 charset-normalizer==3.5.2
@@ -101,7 +101,7 @@ pandas==3.0.6
 partd==1.4.2
 pathspec==1.1.1
 photutils==3.0.0
-pillow==12.3.0
+pillow==13.0.0
 PIMS==0.7
 platformdirs==4.12.3
 plotbin==3.2.0
