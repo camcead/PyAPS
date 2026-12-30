@@ -87,6 +87,19 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - A line source and a white one closer than one beam are one source (before: half a beam). Six fields compared: the false patch beside a nucleus
   is gone. The noise is measured without the hits, so sources near the threshold change too: 3 with S/N below 7 go and 7 come.
 
+### Changed (arm joining: only the bad part of a faulty arm is dropped, 2026-12-30; doc/aps_utils.md, step 17)
+
+- **Why:** where the levels of the two low-resolution arms differ by more than 50 % in their overlap, 5800-6800 A was dropped, with H-alpha and [N II]. Often only
+  the blue end of the red arm is bad and the arm is normal 50 to 400 A further on.
+- **Now** (`aps_utils.arm_fault_ranges`): each arm is dropped from the join to where it follows the continuum that fits both arms away from the join. If the
+  data do not show that (faint spectrum, wrong level of an arm, no end before 6400 A), 5800-6800 A is dropped as before.
+- **Effect:** in 13 LIFU fields 2.3 % of the spectra have a faulty arm with the wavelength ranges of the pipeline, and 10 % with the full arms; a fifth to a
+  quarter of these, the brighter ones, now lose 80 to 540 A instead of 1000 A. The others are mostly faint and lose the same as before. In 12 MOS fields it is 1.8 %
+  and a tenth. A field observed on two nights, one with faults: what is kept in the faulty spectra agrees with the other night within 5 % (median; 20 % for 95 % of
+  the 20 A bins), better than the spectra without a fault; H-alpha/H-beta of a galaxy beside its centre is 5.1 (before 5.8, other night 5.0).
+- IFU, and MOS ExGal, in low resolution; high-resolution arms do not overlap. Classes and redshifts do not change: Redrock is run on the separate arms.
+  Tests: `tests/test_arm_overlap.py`.
+
 ### Fixed (IFU: a spaxel without data no longer spoils its bin, 2026-12-30)
 
 - **Spatial and Voronoi bins, ExGal and Gal, since 2.0.** The errors of the spaxels of a bin were added in quadrature with the no-data error (1e18) of the masked

@@ -1234,7 +1234,7 @@ def arm_overlap_state(flux_b, ivar_b, flux_r, ivar_r, valid):
 
     All arrays are on the common overlap wavelength grid; `valid` marks the pixels where BOTH arms have data.
     Returns "ok" (average them), "step" (significant difference above bad_overlap_epsilon: do not average,
-    drop the overlap) or "fault" (above bad_overlap_fault_epsilon: drop bad_overlap_mask too).
+    drop the overlap) or "fault" (above bad_overlap_fault_epsilon: drop the faulty part too, see arm_fault_ranges).
     Noise alone must not give "step" or "fault": the difference has to exceed bad_overlap_nsigma times the
     uncertainty of its median, taken from the larger of the scatter of the differences and the pipeline errors.
     """
@@ -1260,6 +1260,113 @@ def arm_overlap_state(flux_b, ivar_b, flux_r, ivar_r, valid):
     if relative > aps_constants.bad_overlap_epsilon:
         return "step"
     return "ok"
+
+
+def _continuum_bins(wave, flux, ivar, start, stop):
+    """Centre, median flux and its error in bins of bad_overlap_bin from start to stop; NaN where a bin has little data."""
+    width = aps_constants.bad_overlap_bin
+    n = int((stop - start) / width + 1e-6)
+    good = (ivar > 0) & np.isfinite(flux)
+    wave, flux, ivar = wave[good], flux[good], ivar[good]
+    edges = np.searchsorted(wave, start + width * np.arange(n + 1))
+    level, error = np.full(n, np.nan), np.full(n, np.nan)
+    for i, (a, b) in enumerate(zip(edges[:-1], edges[1:])):
+        if b - a < 8:
+            continue
+        level[i] = np.median(flux[a:b])
+        scatter = max(1.4826 * np.median(np.abs(flux[a:b] - level[i])), np.median(1.0 / np.sqrt(ivar[a:b])))
+        # resampled pixels are correlated: 2.5 times the error of independent ones
+        error[i] = 2.5 * 1.2533 * scatter / np.sqrt(b - a)
+    return start + width * (np.arange(n) + 0.5), level, error
+
+
+def arm_fault_ranges(wave_b, flux_b, ivar_b, wave_r, flux_r, ivar_r):
+    """Which part of two arms is bad when they do not agree at their join ("fault" of arm_overlap_state)?
+
+    A parabola through both arms away from the join (bad_overlap_anchor_blue, bad_overlap_anchor_red) gives the continuum.
+    From the join outwards each arm is bad until bad_overlap_good_bins bins in a row follow that continuum within
+    bad_overlap_tolerance; one more bin is dropped as a margin. Returns the list of (start, stop) to drop beside the overlap.
+
+    The answer is all of bad_overlap_mask whenever the data do not show that the rest is good: too little data or signal, the
+    two arms do not lie on one continuum away from the join either (an arm is broken), or the bad part has no end before the
+    blue anchor or bad_overlap_red_limit (a fault that long cannot be told from a wrong level of the arm).
+    """
+    whole = [tuple(aps_constants.bad_overlap_mask)]
+    tolerance, run = aps_constants.bad_overlap_tolerance, aps_constants.bad_overlap_good_bins
+    width = aps_constants.bad_overlap_bin
+    if not ((ivar_b > 0).any() and (ivar_r > 0).any()):
+        return whole
+
+    anchors = [_continuum_bins(wave_b, flux_b, ivar_b, *r) for r in aps_constants.bad_overlap_anchor_blue]
+    n_blue = sum(a[0].size for a in anchors)
+    anchors += [_continuum_bins(wave_r, flux_r, ivar_r, *r) for r in aps_constants.bad_overlap_anchor_red]
+    wave, level, error = np.concatenate(anchors, axis=1)
+    red = np.arange(wave.size) >= n_blue
+    have = np.isfinite(level)
+    arms = (~red, red)
+    if any((have & arm).sum() < 0.6 * arm.sum() for arm in arms):
+        return whole
+
+    def continuum(w):
+        return np.polyval(coeff, (w - 6300.0) / 800.0)
+
+    # lines are clipped; both arms have the same weight
+    use = have.copy()
+    for _ in range(5):
+        weight = np.where(red, (use & red).sum(), (use & ~red).sum()) ** -0.5
+        coeff = np.polyfit((wave[use] - 6300.0) / 800.0, level[use], 2, w=weight[use])
+        residual = level - continuum(wave)
+        limit = 3.0 * np.maximum(1.4826 * np.median(np.abs(residual[use])), error)
+        new = have & (np.abs(residual) <= limit)
+        if (new == use).all() or any((new & arm).sum() < 0.5 * arm.sum() for arm in arms):
+            break
+        use = new
+
+    # one continuum for both arms: each arm has a measured level and follows it in both halves of its range
+    for arm in arms:
+        k = np.where(have & arm)[0]
+        mean_level = np.median(level[k])
+        if not mean_level > 5.0 * np.median(error[k]) / np.sqrt(k.size):
+            return whole
+        half = k.size // 2
+        offset = max(abs(np.median(residual[k[:half]])), abs(np.median(residual[k[half:]])))
+        if offset > aps_constants.bad_overlap_anchor_tolerance * mean_level:
+            return whole
+
+    def bad_length(wave_a, flux_a, ivar_a, join, limit):
+        """Length of the bad part from join towards limit; None if it has no end."""
+        n = int(abs(limit - join) / width)
+        end = join + np.sign(limit - join) * n * width
+        w, f, e = _continuum_bins(wave_a, flux_a, ivar_a, min(join, end), max(join, end))
+        c = continuum(w)
+        if n < run or not (c > 0).all():
+            return None
+        off, err = (f - c) / c, e / c
+        if limit < join:
+            off, err = off[::-1], err[::-1]
+        for i in range(n - run + 1):
+            o, s = off[i:i + run], err[i:i + run]
+            k = np.isfinite(o)
+            if k.sum() < run - 1:
+                continue
+            o, s = o[k], s[k]
+            # the level must be known well enough to say that it is right
+            if (np.sqrt(np.sum(s ** 2)) / k.sum() <= tolerance and abs(o.mean()) <= tolerance
+                    and (np.abs(o) <= np.maximum(tolerance, 2.0 * s)).all()):
+                return i * width
+        return None
+
+    start_red, end_blue = wave_r[ivar_r > 0].min(), wave_b[ivar_b > 0].max()
+    length_red = bad_length(wave_r, flux_r, ivar_r, start_red, aps_constants.bad_overlap_red_limit)
+    length_blue = bad_length(wave_b, flux_b, ivar_b, end_blue, aps_constants.bad_overlap_anchor_blue[0][0])
+    if length_red is None or length_blue is None or length_red + length_blue == 0:
+        return whole
+    ranges = []
+    if length_blue:
+        ranges.append((end_blue - length_blue - width, end_blue))
+    if length_red:
+        ranges.append((start_red, start_red + length_red + width))
+    return ranges
 
 
 def wave_interpol(wavelist):
@@ -2946,7 +3053,7 @@ class APSTARG(object):
                     ivar_BR_O[ivar_BR_O ==0] = 1.0 / (aps_constants.large_error**2)
                     flux_O = np.average(flux_BR_O, axis=0, weights=ivar_BR_O)
                     ivar_O = np.sum(ivar_BR_O, axis=0)
-                # only a faulty arm also drops the wider region (bad_overlap_mask, below)
+                # only a faulty arm also drops data beside the overlap (arm_fault_ranges, below)
                 bad_overlap = overlap_state == "fault"
 
             ## Check if two arms have overlap or not (NO CASE)
@@ -2965,10 +3072,10 @@ class APSTARG(object):
             flux_BOR = np.concatenate((fluxBB, flux_O, fluxRR), axis=0)
             ivar_BOR = np.concatenate((ivarBB, ivar_O, ivarRR), axis=0)
 
-            # in case bad_overlap is True and mask_bad_overlap is True, we set ivar_BOR to 0 where wave_BOR is the affecting region by bad overalap and cross-talk
+            # one arm is faulty: drop its bad part, or all of bad_overlap_mask when the data do not show which part that is
             if bad_overlap and self.mask_bad_overlap:
-                # Set ivar_BOR to 0 where wave_BOR is the affecting region by bad overalap and cross-talk (Update 11 Dec 2024)
-                ivar_BOR[(wave_BOR >= aps_constants.bad_overlap_mask[0]) & (wave_BOR <= aps_constants.bad_overlap_mask[1])] = 0.0
+                for start, stop in arm_fault_ranges(wave_B, flux_B, ivar_B, wave_R, flux_R, ivar_R):
+                    ivar_BOR[(wave_BOR >= start) & (wave_BOR <= stop)] = 0.0
 
             ## if user request to split arms, we first check if there is any overlap between each two arms.
             ## then, if overlap presents, we use the mean of overlap-wave as the cutting point
@@ -3752,7 +3859,7 @@ class APSOB:
     21- crr [Optional, default value: False]. If set, the code try to deal with cosmic rays using median filter. It will not modify the flux but replace the ivar for CR pixel with zero.
     All these values are available in the meta of the APSOB target.
 
-    22- mask_bad_overlap [Optional, default value: True]. If set, the code will mask the overlapped region between two arms, if one arm is faulty there (significant difference above bad_overlap_fault_epsilon; see arm_overlap_state).
+    22- mask_bad_overlap [Optional, default value: True]. If set, and one arm is faulty where the two overlap (significant difference above bad_overlap_fault_epsilon; see arm_overlap_state), the bad part of that arm is masked too, or 5800-6800 A if it cannot be found (see arm_fault_ranges).
 
     OUTPUTS:
 

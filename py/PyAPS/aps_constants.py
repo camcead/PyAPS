@@ -171,9 +171,21 @@ tellurics = [[8130.0,8350.0],[7160,7340],[6850.0,7000.0],[8940.0,9545.0]]
 bad_overlap_nsigma = 8.0
 ## relative difference above which the two arms are not averaged: the overlap alone is dropped
 bad_overlap_epsilon = 0.2
-## relative difference above which one arm is taken to be faulty: bad_overlap_mask is dropped as well
+## relative difference above which one arm is taken to be faulty: the faulty part is dropped as well (aps_utils.arm_fault_ranges)
 bad_overlap_fault_epsilon = 0.5
 ## fewer common pixels than this: no judgement, the arms are averaged
 bad_overlap_min_pixels = 20
-## Define the default bad overlap mask region in wavelenght
+## Region dropped when the faulty part of an arm cannot be told from the data
 bad_overlap_mask = [5800.0,6800.0]
+## The faulty part is where an arm leaves the continuum (a parabola) through these ranges of both arms, away from the join.
+## No telluric band, and most of it is data that a fault never masked.
+bad_overlap_anchor_blue = [[5570.0,5800.0]]
+bad_overlap_anchor_red = [[6500.0,6840.0],[7000.0,7160.0]]
+## An arm is good again after this many bins of this width (A) in a row that follow the continuum within this fraction
+bad_overlap_bin = 20.0
+bad_overlap_good_bins = 3
+bad_overlap_tolerance = 0.1
+## In both halves of its anchor each arm must follow the common continuum within this fraction, else the whole region is dropped
+bad_overlap_anchor_tolerance = 0.05
+## A bad part of the red arm that does not end before this wavelength: the whole region is dropped
+bad_overlap_red_limit = 6400.0

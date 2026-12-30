@@ -252,8 +252,17 @@ If `join_arms=True` and two input files are provided, the blue and red spectra a
    uncertainty, so noise never removes data. Then:
    * relative difference up to `bad_overlap_epsilon` (0.2), or not significant: the arms are averaged;
    * above 0.2 (a flux calibration step): they are not averaged, the overlap alone is zeroed in IVAR;
-   * above `bad_overlap_fault_epsilon` (0.5, a faulty arm): the overlap and, with `mask_bad_overlap`,
-     `bad_overlap_mask` (5800-6800 A) are zeroed in IVAR.
+   * above `bad_overlap_fault_epsilon` (0.5, a faulty arm): the overlap and, with `mask_bad_overlap`, the bad part of the
+     faulty arm (`arm_fault_ranges`) are zeroed in IVAR.
+
+   The bad part is found from the spectrum. A parabola through both arms away from the join (5570-5800 A of the blue arm,
+   6500-6840 and 7000-7160 A of the red one, lines clipped) is the expected continuum. From the join outwards an arm is bad
+   until three bins of 20 A in a row follow it within 10 % (`bad_overlap_tolerance`), and one more bin is dropped. All of
+   `bad_overlap_mask` (5800-6800 A) is dropped, as before December 2026, when the data do not show that the rest is good:
+   too little signal or data, no common continuum for the two arms (`bad_overlap_anchor_tolerance`, 5 %; an arm with a wrong
+   level), or a bad part that goes beyond `bad_overlap_red_limit` (6400 A). In faint spectra this is the usual case.
+   High-resolution arms do not overlap and are never tested. Redrock is run on the separate arms by default, so classes and
+   redshifts do not depend on this mask.
 4. Concatenates the non-overlapping blue section + overlap + non-overlapping red section
 5. Updates `fwhm` metadata using the joined-arms interpolator
 
@@ -315,7 +324,7 @@ These parameters are used by every pipeline module that calls APSOB. Understandi
 | `arms_ratio` | list of float or None | `None` | Flux scale factors per arm for the legacy normalisation approach. Example: `[1.0, 0.83]` scales the red arm by 0.83. Ignored when `normalize_ivar=True`. |
 | `join_arms` | bool | `False` | Stitch blue and red arms into a single spectrum. Requires two input files. IFU mode always forces `True`. |
 | `split_arms` | bool | `False` | After joining, re-split at the mean overlap wavelength. Used by some specific analysis modes. |
-| `mask_bad_overlap` | bool | `True` | If the overlap flux levels differ significantly between arms (flux calibration jump), zero the IVAR in the overlap region. |
+| `mask_bad_overlap` | bool | `True` | If one arm is faulty at the join (levels differ by more than 50 %), also zero the IVAR of its bad part beside the overlap, or of 5800-6800 A when that part cannot be found (step 17). |
 | `normalize_ivar` | bool | `True` | Normalise IVAR across arms by information content. Replaces the legacy `arms_ratio` correction. |
 | `ivar_normalization_mode` | str | `'balanced'` | Normalisation strategy: `'balanced'` (equal chi-square per arm), `'pixels'` (proportional to wavelength coverage), `'hybrid'` (geometric mean of both). |
 
