@@ -583,12 +583,13 @@ def lone_line(F, info, q):
     lines, weight = info["lines"], info["weight"]
     arm = np.array([l["arm"] for l in lines])
     channel = np.array([0.5 * (l["start"] + l["stop"]) for l in lines])
-    k = min(q["scale"], src.NSCALE - 1)
+    k = q["scale"]
     parts = info.setdefault("parts", {})
     if k not in parts:          # every line through the filter the source was found with
         images = [src.on_pixels(F, info["values"][:, i] * w) for i, w in enumerate(weight)]
         ok = np.isfinite(images[0])
-        op = src.contrast(k, src.scales(F), ok)
+        op = src.contrast(k, src.scales(F), ok) if k < src.NSCALE else (    # extended light: as aps_ifu_sources.cold sees it
+            lambda image: np.nan_to_num(src.smooth(image, 2 * F.fwhm / src.SIGMA, ok)))
         parts[k] = np.array([op(np.where(ok, np.nan_to_num(image), 0)) for image in images])
     light = parts[k][:, q["y"], q["x"]]
     if light.sum() <= 0:
