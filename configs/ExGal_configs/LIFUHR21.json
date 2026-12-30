@@ -45,7 +45,7 @@
     "SB_FILTER_DELTA": 2.0,
     "SB_FILTER_MIN_SPAXELS": 10,
     "MIN_SNR_GAL": 1.0,
-    "LMAX_EMI": 6400.0,
+    "LMAX_EMI": 8600.0,
     "LMIN_EMI": 2000.0,
     "EMI_MOM": 2,
     "EMI_TIE_MODE": "optimised",

@@ -119,6 +119,46 @@ def observed_lines(lines, lam_temp, velocity, sigma, lam, goodpixels, waves):
     return out
 
 
+# Lines that are not reported without their partner. The stronger line itself stands alone: [O III] 5007 is a measurement also
+# where 4959 is masked, H-alpha also where an [N II] line is
+H_ALPHA, N2_WEAK, N2_STRONG = 'Halpha_6562.80', '[NII]_6547.96', '[NII]_6583.34'
+STRONGER = {N2_WEAK: N2_STRONG, '[OIII]_4958.83': '[OIII]_5006.77', '[OI]_6363.67': '[OI]_6300.20'}      # doublets with a fixed ratio
+CLOSE_PAIRS = {}                                                                                         # each needs the other
+for _pair in (('[SII]_6716.31', '[SII]_6730.68'), ('[OII]_3726.03', '[OII]_3728.73'), ('[OII]_7319.46', '[OII]_7329.98'),
+              ('NIV_1483.00', 'NIV_1487.00'), ('SiIII_1883.00', 'SiIII_1892.00')):
+    CLOSE_PAIRS.update((_pair, _pair[::-1]))
+
+
+def lines_with_partners(seen, names, fluxes, sigma, waves):
+    """
+    `seen` without the lines whose partner is missing: the weaker line of a fixed doublet (STRONGER), a line of a close pair
+    (CLOSE_PAIRS), and the [N II] lines without H-alpha between them.
+    A partner is missing if it is not `seen`, or not among the fitted `names` although the line list `waves` (name:
+    wavelength) has it. The stronger line of a doublet is also missing if its flux is zero: the fit has failed. H-alpha with
+    zero flux is missing if the [N II] line is so wide (`sigma`, km/s) that the two profiles meet within 2 sigma of each
+    centre: then the [N II] lines have taken its flux. Otherwise zero flux is a measurement.
+    """
+    seen = np.array(seen, bool)
+    where = {name: j for j, name in enumerate(names)}
+    waves = waves or {}
+
+    def missing(partner, zero_counts=False):
+        if partner not in where:
+            return partner in waves
+        j = where[partner]
+        return not seen[j] or (zero_counts and not fluxes[j] > 1e-10)      # the tables hold NaN below this flux
+
+    def wide(name):
+        return H_ALPHA in waves and name in waves and 4.0 * sigma[where[name]] > C_KMS * abs(np.log(waves[name] / waves[H_ALPHA]))
+
+    lost = [name for name in (N2_STRONG, N2_WEAK) if name in where and missing(H_ALPHA, wide(name))]
+    lost += [name for name, other in CLOSE_PAIRS.items() if name in where and missing(other)]
+    seen[[where[name] for name in lost]] = False
+    lost = [name for name, stronger in STRONGER.items() if name in where and missing(stronger, True)]      # after the [N II] above
+    seen[[where[name] for name in lost]] = False
+    return seen
+
+
 def blank_lines(seen, fluxes, *results):
     """`fluxes` with NaN for the lines not `seen`; the same, in place, in every array per line of the dictionaries `results`"""
     seen = np.asarray(seen, bool)

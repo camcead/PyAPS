@@ -173,6 +173,24 @@ All notable changes to PyAPS are documented here. The format follows
 - `aps_ifu_exclusion.exclude_map`: the pixels the line search leaves alone, by geometry only: every detection ellipse
   with its margin, the star mask rows, and of the whole-field row only the pixels whose light is above the noise.
 
+### Fixed: H-alpha and [N II] in high-resolution products
+
+- `configs/ExGal_configs/*HR*.json` (LIFU, mIFU and MOS): `LMAX_EMI` 6400 -> 8600 A (rest), as in the low-resolution files.
+- IFU: the emission-line window is no longer cut 50 A before the ends of the spectrum (MOS never did this). At high resolution the
+  cut would have hidden [N II] 6583 from z = 0.022 and H-alpha from z = 0.025. In low resolution the window changes only where
+  8600 A (rest) is not covered (from z = 0.08), by the 50 A at each end. The window of the stellar fit is unchanged.
+- What this gives with the default wavelength ranges (IFU and MOS), when H-alpha is in the red arm: H-alpha is fitted up to
+  z of about 0.028 and [N II] 6548, 6583 up to about 0.025; [S II] 6716, 6731 only below about 0.003. The limit is not the end of the
+  spectrum at 6780 A but the mask from 6750 A (observed; `gap_bands`, used with `safe_mask_gaps`), which has not changed.
+- H-beta changes too, because it shares velocity and width with H-alpha, which is now in the fit: little where the lines are strong,
+  by a factor of a few where H-beta is at the noise.
+- A line is no longer reported without its partner (IFU and MOS, all resolutions; part of `EMI_UNOBSERVED_NAN`): [N II] 6548
+  without 6583, [O III] 4959 without 5007, [O I] 6364 without 6300, the [N II] lines without H-alpha, and one line of a close pair
+  ([S II], [O II], N IV, Si III) without the other. The stronger line of a doublet and H-alpha stay when only the weaker line is
+  missing. The first three are also NaN when the stronger line got zero flux, and the [N II] lines when they are so wide that they
+  took the flux of H-alpha.
+- High-resolution galaxy products made before this need a rerun to have these lines.
+
 ### Changed (explorer: speed, memory and plots, 2026-12-29; doc/aps_explorer.md)
 
 - The explorer reads from an `_APS.fits` product only the spectra of the selected target, not the whole file, and keeps one copy

@@ -83,6 +83,43 @@ def test_observed_lines_rule():
     assert not aps_line_flux.observed_lines(lines, lam_t, [0.] * 4, [60.] * 4, lam, good, waves)[0]
 
 
+HA, N2A, N2B = "Halpha_6562.80", "[NII]_6547.96", "[NII]_6583.34"
+LINES = {"Hbeta_4861.32": 4861.32, "[OIII]_4958.83": 4958.83, "[OIII]_5006.77": 5006.77, N2A: 6547.96, HA: 6562.80, N2B: 6583.34,
+         "[SII]_6716.31": 6716.31, "[SII]_6730.68": 6730.68}
+
+
+def _reported(masked=(), zero=(), sigma=60.0, fitted=None):
+    names = [n for n in LINES if fitted is None or n in fitted]
+    seen = aps_line_flux.lines_with_partners([n not in masked for n in names], names, [0.0 if n in zero else 1.0 for n in names],
+                                             [sigma] * len(names), LINES)
+    return {n for n, s in zip(names, seen) if s}
+
+
+def test_a_line_whose_partner_is_missing_is_not_reported():
+    everything = set(LINES)
+    assert _reported() == everything
+    assert _reported(masked=[HA, N2B]) == everything - {HA, N2A, N2B}                      # the end of HR at z = 0.026 less 50 A
+    assert _reported(masked=[HA]) == everything - {HA, N2A, N2B}
+    assert _reported(masked=[N2B]) == everything - {N2A, N2B}                              # H-alpha stands alone
+    assert _reported(masked=[N2A]) == everything - {N2A}                                   # and so does the stronger line
+    assert _reported(masked=["[OIII]_5006.77"]) == everything - {"[OIII]_4958.83", "[OIII]_5006.77"}
+    assert _reported(masked=["[OIII]_4958.83"]) == everything - {"[OIII]_4958.83"}
+    assert _reported(masked=["[SII]_6716.31"]) == everything - {"[SII]_6716.31", "[SII]_6730.68"}
+    assert _reported(fitted=[N2A, "Hbeta_4861.32"]) == {"Hbeta_4861.32"}                   # partner beyond the templates
+    assert aps_line_flux.lines_with_partners([True], [N2A], [1.0], [60.0], {N2A: 6547.96}).tolist() == [True]   # not in the line list
+
+
+def test_wide_nii_lines_that_took_the_flux_of_halpha_are_not_reported():
+    assert _reported(zero=[HA], sigma=350.0) == set(LINES) - {N2A, N2B}
+    assert _reported(zero=[HA], sigma=60.0) == set(LINES)                                  # narrow: H-alpha really is zero
+    assert _reported(zero=["[SII]_6716.31", "[OIII]_4958.83"], sigma=350.0) == set(LINES)  # noise, not a failed fit
+
+
+def test_the_weaker_line_of_a_doublet_needs_flux_in_the_stronger_one():
+    assert _reported(zero=[N2B], sigma=1.0) == set(LINES) - {N2A}
+    assert _reported(zero=["[OIII]_5006.77"]) == set(LINES) - {"[OIII]_4958.83"}
+
+
 def test_names_and_values_of_a_target_stay_together():
     mos = pytest.importorskip("PyAPS.MOSExGalEMIPPXF")
     npix = 5

@@ -23,7 +23,7 @@
     "NCHAIN": 1000,
     "EMI_FILE": "ppxf-emission-lines.yaml",
     "LS_FILE": "lsBands.config",
-    "LMAX_EMI": 6400.0,
+    "LMAX_EMI": 8600.0,
     "LMIN_EMI": 2000.0,
     "EMI_MOM": 2,
     "USE_STELLAR_CONTINUUM": "True",
