@@ -267,6 +267,192 @@ def test_many_small_datasets_and_tabs_that_go_on_asking(sessions):
     assert ["_held" in b.slots for b in tabs] == [False] * 3 + [True] * sessions.MAX_TABS
 
 
+@pytest.fixture
+def server(sessions, monkeypatch):
+    """A server with 30 GB whose datasets are only numbers. `open(person, tab, name, size)` is a load that takes twice the size."""
+    from PyAPS import aps_explorer_data as data
+
+    monkeypatch.setattr(data, "used_memory", lambda: 0)
+    monkeypatch.setattr(sessions, "SERVER_BYTES", 30e9)
+    monkeypatch.setattr(sessions, "_WAIT_SECONDS", 0)
+    monkeypatch.setattr(data, "memory_of", lambda value: value["size"])
+    data._datasets.clear()
+    sids = {}
+
+    def open_(person, tab, name, size, during=lambda: None):
+        bundle, sids[person], token = sessions.bind_request(sids.get(person), f"tab-{tab:08d}")
+        try:
+            before = bundle.slots.pop("_held", None)
+            dataset = data.shared(name, lambda: during() or {"size": size * 1e9}, 2 * size * 1e9)
+            del before
+            sessions.hold(bundle, dataset)
+        finally:
+            sessions.unbind_request(token)
+        return bundle
+
+    sessions.open = open_
+    yield sessions
+    del sessions.open
+    data._datasets.clear()
+
+
+def _is_open(bundle):
+    return "_held" in bundle.slots
+
+
+def _unused(bundle, seconds, hidden=False, silent=0):
+    bundle.note_use(seconds, hidden)
+    bundle.last_accessed -= silent
+
+
+def test_a_full_server_takes_datasets_out_of_sight_first_and_then_the_least_recently_used(server):
+    pages = [server.open(f"p{i}", 0, f"d{i}", 4) for i in range(5)]  # 22.5 GB; the next one needs 8
+    _unused(pages[0], 3000)  # in sight, not used for long
+    _unused(pages[1], 200, hidden=True)
+    _unused(pages[2], 600)
+    _unused(pages[3], 100, silent=300)  # closed without a word
+    _unused(pages[4], 5)
+    order = []
+    for i in range(4):
+        _unused(server.open(f"new{i}", 0, f"n{i}", 4), 0)
+        order += [k for k, b in enumerate(pages) if not _is_open(b) and k not in order]
+    assert order == [1, 3, 0, 2]
+    assert "not in use" in pages[1].slots["_closed"] and set(pages[1].slots) <= {"_closed", "log"}
+
+
+def test_a_dataset_somebody_works_with_is_never_closed_for_another_person(server):
+    from PyAPS.aps_explorer_data import ServerFull
+
+    pages = [server.open(f"p{i}", 0, f"d{i}", 4) for i in range(5)]
+    loaded = []
+    with pytest.raises(ServerFull, match="in a few minutes"):
+        server.open("late", 0, "one more", 4, during=lambda: loaded.append(1))
+    assert not loaded and all(_is_open(b) for b in pages)
+    _unused(pages[2], 200)
+    assert _is_open(server.open("late", 0, "one more", 4)) and [_is_open(b) for b in pages] == [True, True, False, True, True]
+
+
+def test_nothing_is_closed_when_that_would_not_be_enough(server):
+    from PyAPS.aps_explorer_data import ServerFull
+
+    pages = [server.open(f"p{i}", 0, f"d{i}", 4) for i in range(5)]
+    _unused(pages[0], 500)
+    with pytest.raises(ServerFull, match="in a few minutes"):
+        server.open("late", 0, "large", 10)
+    with pytest.raises(ServerFull, match="more than this server has"):
+        server.open("late", 0, "larger", 15)
+    assert all(_is_open(b) for b in pages)
+
+
+def test_a_dataset_that_is_open_already_needs_no_room(server):
+    pages = [server.open(f"p{i}", 0, f"d{i}", 4) for i in range(5)]
+    again = server.open("late", 0, "d3", 4)
+    assert again.slots["_held"][1] is pages[3].slots["_held"][1] and all(_is_open(b) for b in pages)
+
+
+def test_a_dataset_is_in_use_if_one_of_its_pages_is(server):
+    pages = [server.open(f"p{i}", 0, "same" if i < 2 else f"d{i}", 6) for i in range(4)]  # 20.3 GB
+    _unused(pages[0], 5000, hidden=True)
+    _unused(pages[2], 300)
+    server.open("late", 0, "one more", 6)
+    assert [_is_open(b) for b in pages] == [True, True, False, True]
+
+
+def test_one_person_who_opens_many_does_not_push_out_the_others(server):
+    others = [server.open(f"p{i}", 0, f"d{i}", 4) for i in range(3)]
+    for b in others:
+        _unused(b, 1000, hidden=True)
+    mine = [server.open("me", i, f"m{i}", 4) for i in range(4)]
+    assert all(_is_open(b) for b in others) and [_is_open(b) for b in mine] == [False, False, True, True]
+
+
+def test_loads_at_the_same_time_do_not_add_up_to_too_much(server, monkeypatch):
+    """Five persons click at once: each load alone would fit."""
+    monkeypatch.setattr(server, "_WAIT_SECONDS", 20)
+    running, highest, failed = [0], [0], []
+    lock = threading.Lock()
+
+    def during():
+        with lock:
+            running[0] += 1
+            highest[0] = max(highest[0], running[0])
+        time.sleep(0.2)
+        with lock:
+            running[0] -= 1
+
+    def person(i):
+        try:
+            server.open(f"p{i}", 0, f"d{i}", 5, during)
+        except Exception as e:
+            failed.append(e)
+
+    threads = [threading.Thread(target=person, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not failed and highest[0] == 2 and not server._loads
+
+
+def test_memory_that_nobody_counted_is_seen(server, monkeypatch):
+    from PyAPS import aps_explorer_data as data
+
+    monkeypatch.setattr(data, "used_memory", lambda: 25e9)
+    with pytest.raises(data.ServerFull):
+        server.open("a", 0, "d", 4)
+
+
+def test_a_failed_load_gives_its_room_back(server):
+    for _ in range(5):
+        with pytest.raises(ZeroDivisionError):
+            server.open("a", 0, "d", 10, during=lambda: 1 / 0)
+    assert not server._loads
+
+
+def test_no_limit_for_one_user_on_the_own_machine(server):
+    with server.room_for(1e15):
+        assert not server._loads
+
+
+def test_the_limit_of_the_container_is_found(tmp_path):
+    from PyAPS.aps_explorer_data import memory_limit, used_memory
+
+    def limit(groups, files):
+        root = tmp_path / str(len(list(tmp_path.iterdir())))
+        root.mkdir()
+        (root / "groups").write_text(groups)
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        return memory_limit(str(root), str(root / "groups"))
+
+    machine = limit("0::/\n", {})
+    assert machine > 1e8
+    assert limit("0::/\n", {"memory.max": "max\n"}) == machine
+    assert limit("0::/\n", {"memory.max": "3000000\n"}) == 3000000
+    assert limit("0::/a/b\n", {"a/memory.max": "2000000\n", "a/b/memory.max": "max\n"}) == 2000000
+    assert limit("5:cpu,memory:/x\n4:pids:/y\n", {"memory/x/memory.limit_in_bytes": "4000000\n", "memory/memory.limit_in_bytes": "9223372036854771712\n"}) == 4000000
+    assert limit("5:memory:/host/path\n", {"memory/memory.limit_in_bytes": "5000000\n"}) == 5000000
+    assert used_memory() > 1e7
+
+
+def test_a_full_server_is_explained_and_the_shown_dataset_stays(monkeypatch):
+    from PyAPS import aps_explorer as ex
+
+    bundle = ex._sess.SessionBundle()
+    bundle.slots["l1"] = "still there"
+    out = ex._reload_failed(bundle, ex.ServerFull("no room now"))
+    assert "no room now" in str(out[-1]) and bundle.slots["l1"] == "still there"
+
+
+def test_the_page_says_whether_it_is_used(sessions):
+    bundle, _ = _bind(sessions, None, "tab-aaaaaaaa")
+    now = time.time()
+    for idle, hidden, seconds in (("90", "1", 90), (None, None, 0), ("nonsense", None, 0), ("-5", None, 0), ("nan", None, 0)):
+        bundle.note_use(idle, hidden)
+        assert abs(now - seconds - bundle.last_used) < 5 and bundle.hidden is bool(hidden)
+
+
 def test_the_page_is_told_that_its_dataset_was_closed(monkeypatch):
     from PyAPS import aps_explorer as ex
 

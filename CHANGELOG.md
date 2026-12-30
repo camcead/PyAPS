@@ -40,6 +40,9 @@ All notable changes to PyAPS are documented here. The format follows
 - A product that is written over while somebody looks at it gives a message to open it again, not new spectra under old names; the
   surveys are checked again at every reload.
 - On a shared server one person can have 10 GB of datasets open (`PYAPS_EXPLORER_MAX_GB_PER_USER`); the ones opened first are closed.
+- All datasets and loads of a shared server together stay below 85 % of the memory of its container (`PYAPS_EXPLORER_MAX_GB_SERVER`).
+  When it is full, datasets nobody looks at are closed first, then the least recently used; a new load is refused rather than the
+  server killed.
 - Cube blocks at the edge of a field keep their brightness; the cube axes count from the field centre, so that spaxels are drawn
   with equal width.
 

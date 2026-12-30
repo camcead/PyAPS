@@ -425,6 +425,13 @@ def _files_of(args):
     return [f for f in files if os.path.isfile(f)]
 
 
+def _memory_needed(args):
+    """Bytes an L1 load takes at its highest point: half of every file stays, and the one just being read needs a bit more than its own
+    size. Measured from single fibre exposures to pairs of full LIFU cubes, and never found higher."""
+    sizes = [os.path.getsize(f) for f in _files_of(args)] or [0]
+    return 0.3e9 + 0.55 * sum(sizes) + 0.75 * max(sizes)
+
+
 def _dataset_key(args):
     """Identity of an L1 load: every option, and every file named by one as it is on disk now."""
     options = sorted((k, repr(v)) for k, v in vars(args).items() if k not in ("port", "debug"))
@@ -647,7 +654,7 @@ class AppState:
         self.color_vmax = None
         self.color_by = "flux"
         self.color_scale = "linear"
-        self._dataset = shared(_dataset_key(args), lambda: load_unchanged(_files_of(args), lambda: _build_dataset(args)))
+        self._dataset = shared(_dataset_key(args), lambda: load_unchanged(_files_of(args), lambda: _build_dataset(args)), _memory_needed(args))
         data = self._dataset.value
         self.targs = data["targs"]
         self.apsob = data["apsob"]

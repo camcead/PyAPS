@@ -36,6 +36,10 @@ _VARIABLE = re.compile(r"\d*([PQ])([BIJKED])")
 _ELEMENT = {"B": "u1", "I": ">i2", "J": ">i4", "K": ">i8", "E": ">f4", "D": ">f8"}
 
 
+class ServerFull(Exception):
+    """A dataset is not loaded, because the memory of the server does not allow it now."""
+
+
 class FileChanged(OSError):
     """The file is not the one that was loaded."""
 
@@ -302,9 +306,53 @@ def load_unchanged(files, load):
     return value
 
 
-def shared(key, load):
-    """The dataset `key`: the object other sessions already show, or `load()`. Two sessions asking at the same moment load it once.
-    The caller must keep the returned holder for as long as it uses `holder.value`."""
+def held_bytes():
+    """Memory of all datasets that are loaded now."""
+    with _lock:
+        return sum(d.size for d in list(_datasets.values()))
+
+
+def memory_limit(cgroup="/sys/fs/cgroup", proc="/proc/self/cgroup"):
+    """The bytes this process may use: the limit of its container (or the smallest one, if containers are nested), at most the
+    memory of the machine."""
+    limits = [os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")]
+    try:
+        with open(proc) as f:
+            groups = [line.strip().split(":", 2) for line in f if line.count(":") >= 2]
+    except OSError:
+        groups = []
+    for _, controllers, path in groups + [["0", "", "/"]]:
+        if controllers and "memory" not in controllers.split(","):
+            continue
+        base, name = (os.path.join(cgroup, "memory"), "memory.limit_in_bytes") if controllers else (cgroup, "memory.max")
+        parts = [p for p in path.split("/") if p not in ("", "..")]
+        for n in range(len(parts) + 1):  # inside a container the path may be that of the host; its own limit is at the top then
+            try:
+                with open(os.path.join(base, *parts[:n], name)) as f:
+                    limits.append(int(f.read()))
+            except (OSError, ValueError):
+                pass  # no such level, or "max"
+    return min(limits)
+
+
+def used_memory():
+    """Bytes of this process that the system cannot take back (files it has mapped are not counted); 0 where that is not known."""
+    try:
+        with open("/proc/self/status") as f:
+            return next(int(line.split()[1]) * 1024 for line in f if line.startswith("RssAnon:"))
+    except (OSError, StopIteration):
+        return 0
+
+
+# Around every load that needs `need` bytes for a while. A server with several users puts its own rule here, which makes room for them
+# or raises ServerFull (aps_explorer_session.room_for).
+room_for = contextlib.nullcontext
+
+
+def shared(key, load, need=0):
+    """The dataset `key`: the object other sessions already show, or `load()`, which takes up to `need` bytes while it runs. Two
+    sessions asking at the same moment load it once. The caller must keep the returned holder for as long as it uses
+    `holder.value`."""
     with _lock:
         held = _datasets.get(key)
         if held is not None:
@@ -316,9 +364,10 @@ def shared(key, load):
         if held is not None:
             return held
         try:
-            held = _Dataset(load())
-            with _lock:
-                _datasets[key] = held
+            with room_for(need):
+                held = _Dataset(load())
+                with _lock:
+                    _datasets[key] = held
             return held
         finally:
             with _lock:
@@ -330,7 +379,8 @@ def shared_product(kind, dirprefix, load):
     aps_file = dirprefix + "_APS.fits"
     if not os.path.isfile(aps_file):
         raise FileNotFoundError(f"No such file: {aps_file}")
-    return shared((kind, dirprefix, file_stamp(aps_file)), lambda: load_unchanged([aps_file], lambda: load(dirprefix)))
+    need = 0.3e9 + 0.2 * os.path.getsize(aps_file)  # the spectra stay in the file; measured: at most 0.1 of a large one
+    return shared((kind, dirprefix, file_stamp(aps_file)), lambda: load_unchanged([aps_file], lambda: load(dirprefix)), need)
 
 
 def few_memory_pools():

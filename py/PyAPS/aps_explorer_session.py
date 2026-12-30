@@ -67,6 +67,7 @@ they always see the one default bundle, matching today's exact
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import os
 import re
@@ -74,8 +75,10 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 
-from PyAPS.aps_explorer_data import release_memory
+from PyAPS import aps_explorer_data as _data
+from PyAPS.aps_explorer_data import ServerFull, release_memory
 
 
 def _env_flag(name, default=False):
@@ -212,13 +215,22 @@ class SessionBundle:
     *it*.
     """
 
-    __slots__ = ("slots", "last_accessed", "key", "_lock")
+    __slots__ = ("slots", "last_accessed", "last_used", "hidden", "key", "_lock")
 
     def __init__(self):
         self.slots = {}
         self.key = None  # what end_session() takes; None for the default bundle
-        self.last_accessed = time.time()
+        self.last_accessed = self.last_used = time.time()  # the last request of any kind; the last time a person did something
+        self.hidden = False  # the page is in a background tab
         self._lock = threading.Lock()
+
+    def note_use(self, idle=None, hidden=False):
+        """What the page says with a request: seconds since somebody used it, and whether it is out of sight."""
+        try:
+            idle = max(0.0, min(float(idle or 0), 1e6))
+        except ValueError:
+            idle = 0.0
+        self.last_used, self.hidden = time.time() - idle, bool(hidden)
 
     def get_or_create(self, key, factory):
         with self._lock:
@@ -358,25 +370,148 @@ def hold(bundle, dataset):
     the datasets opened first are closed; the new one always stays. A dataset in several tabs counts once."""
     bundle.slots.pop("_closed", None)
     bundle.slots["_held"] = (time.time(), dataset)
+    bundle.last_used = time.time()
     if bundle.key is None:  # one user on the own machine
         return
     with _sessions_lock:
         sid = bundle.key.partition("/")[0]
-        others = sorted((b for k, b in _sessions.items() if k.partition("/")[0] == sid and b is not bundle and "_held" in b.slots),
-                        key=lambda b: b.slots["_held"][0])
+        others = [(b.slots.get("_held"), b) for k, b in _sessions.items() if k.partition("/")[0] == sid and b is not bundle]
+        others = sorted(((*held, b) for held, b in others if held), key=lambda o: o[0])
 
         def size():
-            shown = [dataset] + [b.slots["_held"][1] for b in others]
-            return sum({id(d): d.size for d in shown}.values())
+            return sum({id(d): d.size for d in [dataset] + [o[1] for o in others]}.values())
 
         closed = False
         while others and (len(others) >= MAX_TABS or size() > MAX_BYTES):
-            old, closed = others.pop(0), True
-            old.slots = {k: v for k, v in old.slots.items() if k == "log"} | {"_closed": (
-                "This dataset was closed because you have opened more than the server keeps for one person. "
-                "Close a tab you do not need and open this dataset again with its link.")}
+            closed = True
+            _close_locked(others.pop(0)[2], "This dataset was closed because you have opened more than the server keeps for one person. "
+                                            "Close a tab you do not need and open this dataset again with its link.")
     if closed:
         _release_later()
+
+
+def _close_locked(bundle, why):
+    """Take the dataset and everything about it from a page; it shows `why` with its next request."""
+    held = bundle.slots.get("_held")
+    if held:
+        _closing.add(held[1])
+    bundle.slots = {k: v for k, v in bundle.slots.items() if k == "log"} | {"_closed": why}
+
+
+# --------------------------------------------------------------------------- #
+# The memory of the whole server
+# --------------------------------------------------------------------------- #
+
+# What the process may use, with all datasets and all loads that are running. The rest of the container is a reserve for what is not
+# counted: figures, and loads that need more than expected. One full LIFU field takes 4.6 GB, and 9 GB for a while when it is loaded.
+SERVER_BYTES = float(os.environ.get("PYAPS_EXPLORER_MAX_GB_SERVER") or 0) * 1e9 or 0.85 * _data.memory_limit()
+_PROGRAM_BYTES = 0.5e9  # the program without data
+_OVERHEAD = 1.1  # memory of a dataset for each byte of its arrays
+_GONE_SECONDS = 120  # a page that asked for nothing for so long is closed; in a background tab it still asks once a minute
+_IN_USE_SECONDS = 120  # a page in sight that somebody used so recently is never closed for others
+_WAIT_SECONDS = 90  # for other loads to end
+
+_loads = {}  # a key for every running load: the bytes it may need
+_room = threading.Condition()
+_closing = weakref.WeakSet()  # datasets taken from their pages, but still in use by a request
+
+
+def _used():
+    """Memory in use, and promised to running loads. What the system says is the lower limit: it also knows what nobody counted."""
+    return max(_PROGRAM_BYTES + _OVERHEAD * _data.held_bytes() + sum(_loads.values()), _data.used_memory())
+
+
+def _victims(bundle, need, short):
+    """The pages to close so that `short` bytes come free for a load of `need` bytes by `bundle`, or None if that is not possible.
+    First those of the same person that this load would close anyway (see hold), then datasets nobody has in sight, then those in
+    sight; each time the one that was not used for the longest time. Never one that is in use."""
+    now, sid = time.time(), bundle.key.partition("/")[0]
+    shown, mine = {}, []
+    for key, b in _sessions.items():
+        held = b.slots.get("_held")
+        if held and b is not bundle:
+            shown.setdefault(id(held[1]), (held[1], []))[1].append(b)
+            if key.partition("/")[0] == sid:
+                mine.append((held[0], id(held[1]), held[1].size))
+    mine = {k: size for _, k, size in sorted(mine)}
+    own = set()
+    while mine and (len(mine) >= MAX_TABS or sum(mine.values()) + need / 2 > MAX_BYTES):
+        k = next(iter(mine))
+        del mine[k]
+        if all((b.key or "").partition("/")[0] == sid for b in shown[k][1]):
+            own.add(k)
+    order = []
+    for k, (dataset, pages) in shown.items():
+        in_sight = any(not b.hidden and now - b.last_accessed < _GONE_SECONDS for b in pages)
+        used = max(b.last_used for b in pages)
+        if k in own or not (in_sight and now - used < _IN_USE_SECONDS):
+            order.append((k not in own, in_sight, used, k))
+    out = []
+    for *_, k in sorted(order):
+        if short <= 0:
+            break
+        out += shown[k][1]
+        short -= shown[k][0].size
+    return out if short <= 0 else None
+
+
+def _take_room(bundle, ticket, need):
+    until = time.time() + _WAIT_SECONDS
+    said = False
+    if _used() + need > SERVER_BYTES:
+        sweep(force=True)
+    if need > SERVER_BYTES - _PROGRAM_BYTES:
+        raise ServerFull(f"This dataset needs about {need / 1e9:.0f} GB of memory to open, which is more than this server has.")
+    with _room:
+        while True:
+            if _used() + need > SERVER_BYTES:
+                release_memory()  # of datasets closed a moment ago
+            short = _used() + need - SERVER_BYTES
+            if short <= 0:
+                _loads[ticket] = need
+                return
+            with _sessions_lock:
+                shown = {id(b.slots.get("_held", (0, None))[1]) for b in _sessions.values()}
+                short -= sum(d.size for d in _closing if id(d) not in shown)
+                pages = None
+                if short > 0:
+                    pages = _victims(bundle, need, short)
+                    for page in pages or ():
+                        _close_locked(page, "This dataset was closed because the server needed its memory for other people and this page "
+                                            "was not in use. Open it again with its link.")
+            if pages:
+                del page, pages
+                continue
+            if short > 0:
+                if not _loads or time.time() > until:
+                    raise ServerFull("The memory of the server is taken by datasets that other people are working with. "
+                                     "Please open this dataset again in a few minutes.")
+            elif time.time() > until:
+                raise ServerFull("The server is busy. Please open this dataset again in a few minutes.")
+            if not said:
+                said = True
+                print(">>> The memory of the server is in use. Waiting for other datasets to finish loading.")
+            _room.wait(3.0)
+
+
+@contextlib.contextmanager
+def room_for(need):
+    """Around a load that takes up to `need` bytes: closes datasets that are not in use if there is no room for it, waits for other
+    loads, or raises ServerFull. No limit for one user on the own machine."""
+    bundle, ticket = current_bundle(), object()
+    if bundle.key is None:
+        yield
+        return
+    _take_room(bundle, ticket, need)
+    try:
+        yield
+    finally:
+        with _room:
+            del _loads[ticket]
+            _room.notify_all()
+
+
+_data.room_for = room_for
 
 
 def bind_request(cookie_sid, tab=None):

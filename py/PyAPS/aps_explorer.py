@@ -91,7 +91,7 @@ from flask import request as flask_request, g as flask_g
 from werkzeug.local import LocalProxy
 
 from PyAPS import aps_constants
-from PyAPS.aps_explorer_data import FileChanged, FluxRows, load_unchanged
+from PyAPS.aps_explorer_data import FileChanged, FluxRows, ServerFull, load_unchanged
 from PyAPS.aps_utils import none_or_str, aps_file_info, l1_fileinfo
 from PyAPS import aps_l1_preview as l1_mod
 from PyAPS import aps_IFUviewer as ifu_mod
@@ -430,7 +430,7 @@ def _reload_failed(bundle, error):
     if isinstance(error, (_auth.Refused, FileChanged)):  # what was shown belongs to a file that is not there any more
         _forget_dataset(bundle, with_authorization=isinstance(error, _auth.Refused))
         shown = _main_panel_style(False)
-    else:
+    elif not isinstance(error, ServerFull):
         traceback.print_exc()
     return _load_panel_style(True), shown, no_update, no_update, _redact_paths(f"Load failed: {error}")
 
@@ -3636,6 +3636,10 @@ if _sess.MULTI_SESSION:
                         return b.toString(16).padStart(2, "0"); }).join("");
                     try { sessionStorage.setItem(KEY, id); } catch (e) { /* then every load is a new tab */ }
                 }
+                var lastUse = Date.now();  // the server closes the pages nobody uses first when its memory is full
+                ["mousemove", "keydown", "click", "scroll", "touchstart", "visibilitychange"].forEach(function(evt) {
+                    window.addEventListener(evt, function() { if (!document.hidden) { lastUse = Date.now(); } }, {passive: true, capture: true});
+                });
                 var plainFetch = window.fetch;
                 window.fetch = function(url, options) {
                     var address = String(url && url.url || url);
@@ -3645,6 +3649,8 @@ if _sess.MULTI_SESSION:
                     options = Object.assign({}, options);
                     options.headers = new Headers(options.headers || {});
                     options.headers.set("X-PyAPS-Tab", id);
+                    options.headers.set("X-PyAPS-Idle", Math.round((Date.now() - lastUse) / 1000));
+                    if (document.hidden) { options.headers.set("X-PyAPS-Hidden", "1"); }
                     if (address.indexOf("_dash-layout") !== -1) { options.headers.set("X-PyAPS-Search", search); }
                     return plainFetch.call(this, url, options);
                 };
@@ -3886,6 +3892,7 @@ def _bind_session():
     bundle, sid, token = _sess.bind_request(flask_request.cookies.get(_sess.SESSION_COOKIE_NAME),
                                             tab=flask_request.headers.get("X-PyAPS-Tab"))
     flask_g._pyaps_session_id = sid
+    bundle.note_use(flask_request.headers.get("X-PyAPS-Idle"), flask_request.headers.get("X-PyAPS-Hidden"))
     # Stashed here, read back by `_incoming_url_wants_different_dataset`
     # (called from `serve_layout()`) — see that function's own docstring
     # for why capturing it *here*, on the genuine page-navigation
@@ -4799,6 +4806,10 @@ def handle_url_handoff(search, version):
         except _auth.Refused as e:
             print(f">>> WeaveOR handoff rejected: {e}")
             _forget_dataset(bundle, with_authorization=True)
+            return _handoff_failed(str(e))
+        except ServerFull as e:
+            print(f">>> Not loaded: {e}")
+            _forget_dataset(bundle)
             return _handoff_failed(str(e))
         except Exception as e:
             print(f">>> Handoff load failed: {e}")
