@@ -81,25 +81,12 @@ def test_footprint_fill_tells_full_cubes_from_lattices():
     assert C.footprint_fill(np.zeros((5, 5))) == 0.0
 
 
-@pytest.mark.parametrize("value,expected", [("2.5", 2.5), ("3", 3.0), ("calibrate", None), ("Calibrate", None)])
-def test_aps_thresh_argument(value, expected):
-    from PyAPS.aps_ifu_prepare import _aps_thresh_arg
-    assert _aps_thresh_arg(value) == expected
-
-
-@pytest.mark.parametrize("value", ["0", "-1", "auto"])
-def test_aps_thresh_argument_rejects(value):
-    from PyAPS.aps_ifu_prepare import _aps_thresh_arg
-    with pytest.raises(ValueError):
-        _aps_thresh_arg(value)
-
-
 def test_shipped_lifu_configs_use_the_aps_image():
     root = pathlib.Path(__file__).resolve().parents[1] / "configs" / "ExGal_configs"
     for name in ("LR11", "LR21", "LR41", "HR11", "HR21", "HR41"):
         cfg = json.loads((root / f"LIFU{name}.json").read_text())
         flat = json.dumps(cfg)
-        assert '"seg2d_white_src": "APS"' in flat and '"seg2d_aps_thresh": "2.5"' in flat
+        assert '"seg2d_white_src": "APS"' in flat
 
 
 class _FakeSpectrum:

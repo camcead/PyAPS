@@ -112,7 +112,7 @@ from datetime import datetime
 
 import PyAPS
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool,l1_fileinfo, gen_targlist
-from PyAPS.aps_common_args import build_common_parser, resolve_common_args
+from PyAPS.aps_common_args import build_common_parser, resolve_common_args, without_removed_options
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS import aps_constants
 import warnings
@@ -495,8 +495,6 @@ def main(options=None, comm=None):
                 help="Only objects with probability >= PROB_CUT will be included in the catalogue")),
             (("--quiet",), dict(type=str2bool, default=False,
                 help="Do not print messages")),
-            (("--rr_profile",), dict(type=none_or_str, default=None,
-                                     help="Redrock settings profile (see aps_rr --rr_profile). Default: $APS_RR_PROFILE or measured; legacy: as before.")),
             (("--clean_dir",), dict(type=str2bool, default=True,
                 help="Clean the directory of intermediate files")),
         ],
@@ -506,7 +504,7 @@ def main(options=None, comm=None):
     ## Check if any command-line argument has been passed to the module. It counts the number of system arguments to check this.
     args = None
     if len(sys.argv) > 1:
-        args = parser.parse_args()
+        args = parser.parse_args(without_removed_options(sys.argv[1:]))
     else:
         print('---------------------------------------------------------------------------------')
         print('No command-line argument has been passed to this module. Running DEMO/DEBUG mode!')
@@ -720,8 +718,7 @@ def main(options=None, comm=None):
             wlranges=wlranges, sens_corr=args.sens_corr, mask_gaps=args.mask_gaps, vacuum=args.vacuum, tellurics=args.tellurics,
             fill_gap=args.fill_gap, arms_ratio=arms_ratio, join_arms=args.join_arms, ncpus= args.mp, comm=comm,
             comm_rank=comm_rank, comm_size=comm_size,nminima=args.nminima, archetypes=args.archetypes,cache_Rcsr=args.cache_Rcsr,
-            priors=priors, chi2_scan=args.chi2_scan, figdir=figdir, debug=args.debug, return_outputs=True, gpu=False, max_gpuprocs = None,
-            rr_profile=args.rr_profile)
+            priors=priors, chi2_scan=args.chi2_scan, figdir=figdir, debug=args.debug, return_outputs=True, gpu=False, max_gpuprocs = None)
 
         # here we format results according to the CS specifications
         # and save the catalogues

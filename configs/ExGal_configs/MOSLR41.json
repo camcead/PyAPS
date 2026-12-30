@@ -11,6 +11,7 @@
     "ADEG": -1,
     "MDEG": 4,
     "MC_PPXF": 10,
+    "BIAS_PPXF": "None",
     "FOR_ERRORS": 1,
     "REDDENING": [
         0.1,

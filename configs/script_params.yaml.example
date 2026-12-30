@@ -85,7 +85,6 @@ tellurics_RR: 'False'
 vacuum_RR: 'True'
 fill_gap_RR: 'False'
 ntop_RR: '3'
-# rr_profile: 'legacy'      # optional; Redrock settings of the MOS and IFU classification (default: measured, see doc/aps_rr.md)
 
 #RVS PARAMS
 join_arms_RVS: 'False'
@@ -164,73 +163,44 @@ IFU_vacuum: 'False'
 IFU_fill_gap: 'False'
 IFU_join_arms: 'True'
 IFU_fig: 'True'
-# IFU_patch_workers: 1     # optional. Patches of IFU_Gal / IFU_ExGal that run at the same time inside the CPUs of the job (--mp_Gal / --mp_ExGal).
-#                          # Not set (default) = the stage chooses from the patch sizes, largest first; 1 = one patch after the other (old behaviour); N = N at a time.
+# Patches of IFU_Gal / IFU_ExGal that run at the same time inside the CPUs of the job (--mp_Gal / --mp_ExGal). auto = the stage chooses from
+# the patch sizes, largest first; 1 = one patch after the other; N = N at a time.
+IFU_patch_workers: 'auto'
 IFU_Gal_run: 'True'
 IFU_ExGal_run: 'True'
 seg2d: 'True'
-seg2d_white_src: 'weave'
+# The seg2d_*, seg3d, class_z_rad, cube_pm_fix and fibre_placement keys below also stand in the settings file of the observing mode
+# (configs/ExGal_configs/LIFU*.json, MIFU*.json), which has priority. All are explained in doc/CONFIGURATION.md, section "IFU segmentation".
+# LIFU: patches by local contrast and emission lines, from the fibres of the single exposures (doc/aps_ifu_contrast.md; needs
+# seg2d_white_src APS). An mIFU bundle is one patch.
+seg2d_white_src: 'APS'
 seg2d_search_gaia: 'False'
 seg2d_extract: 'True'
 seg2d_exclude_ctarg: 'True'
 seg2d_mask_stars: 'False'
+# moving Gaia stars are masked before the detection (LIFU)
+seg2d_star_mask: 'True'
+# sources inside a galaxy or nebula get patches of their own
+seg2d_line_children: 'True'
+# a source that only one emission line shows is a patch ('True') or only listed in <head>_seg2d_candidates.fits ('False') ...
+seg2d_single_line_patches: 'False'
+# ... but is a patch when it lies in a galaxy that shows the same line round it
+seg2d_own_line_knots: 'True'
+# used for the extent of galaxies when stars are masked, and for fields with holes, where one SEP pass finds the patches
 seg2d_ext_thresh: '2.5'
 seg2d_minarea: '300'
 seg2d_deblend_nthresh: '4'
-# fixed = sep deblending only; auto = also split blends of point sources in a crowded field (doc/aps_ifu_seg2d_robust.md, section 7)
-seg2d_deblend_mode: 'auto'
-# thresholds of the auto mode that differ from the defaults, name=value,name=value (no spaces); 'none' = all defaults (doc section 7.3a)
-seg2d_deblend_params: 'none'
 seg2d_radii_factor: '8.0'
-# seg3d: optional 3D matched-filter emission-line detection, additive to seg2d
-# (see doc/aps_ifu_prepare.md). Both default False -- 2D SExtractor remains the
-# default/only detection method unless explicitly enabled here.
-seg3d: 'False'
-# seg3d_lmin/lmax: 'None' searches the whole range of every arm, each arm on its own wavelength grid
-# (ranges read from the data). A number clips the search, see doc/aps_ifu_prepare.md. An explicit "None" in the
-# IFU_params JSON wins over a number here.
-seg3d_lmin: 'None'
-seg3d_lmax: 'None'
-seg3d_threshold: '6.0'
-seg3d_spatial_bin: '4'
-seg3d_continuum_method: 'median'
-seg3d_ivar_calibration: 'per-wave'
-seg3d_fig: 'True'
-seg3d_min_npix: '3'
-# seg3d_merge: auto-merge 'obvious' (SNR >= seg3d_merge_min_snr) 3D-only
-# candidates into the real patch table (_targets.fits) as additional type='T'
-# targets, marked with flag=3 for provenance. Requires seg2d=True and seg3d=True.
-seg3d_merge: 'False'
-seg3d_merge_min_snr: '15.0'
-# seg3d_merge_group_*: an ADDITIONAL, independent path into seg3d_merge --
-# a candidate with >= seg3d_merge_group_min_lines OTHER no-continuum-
-# counterpart candidates at the exact same detection-grid pixel (different
-# wavelengths, i.e. plausibly several lines of one source) is merged if the
-# group's COMBINED significance (quadrature sum over every member's S/N,
-# not just its strongest) clears a field-calibrated threshold floored at
-# seg3d_merge_group_min_snr (see aps_ifu_seg3d.py's merge_into_patch_table
-# / resolve_group_min_snr and doc/aps_ifu_prepare.md). Does not check
-# redshift consistency -- that is left to the Redrock pass every merged
-# target already goes through. Set seg3d_merge_group_min_lines: 'None' to
-# disable this path.
-seg3d_merge_group_min_lines: '3'
-seg3d_merge_group_min_snr: '15.0'
-seg3d_merge_group_min_n_trust: '3'
-seg3d_group_radius_px: '0.0'
-seg3d_residual: 'False'        # sources with two emission lines on the sky no seg2d patch covers
-# seg3d_merge_extreme_safety_margin: THIRD independent seg3d_merge path,
-# for an extreme-S/N singleton neither the single-line ratio path nor the
-# multi-line grouping path can certify (e.g. a very high S/N candidate with
-# no corroborating line, at a field where the purity self-check never gets
-# measured with enough samples that high). Compares the candidate's S/N to
-# the single loudest fluctuation the full sign-flipped search ever produced
-# (aps_ifu_seg3d.loudest_event_snr / resolve_extreme_snr_min), requiring it
-# to clear that loudest event by this safety margin (10% by default). Set
-# to 'None' to disable this path.
-seg3d_merge_extreme_safety_margin: '1.2'
+# sources with two or more emission lines on the sky that no patch of seg2d covers become patches too (doc/aps_ifu_seg3d_residual.md).
+# LIFU with full dithering only; skipped with a line in the log otherwise
+seg3d: 'True'
 class_patch: 'True'
 class_z_rad: '2.5'
 class_ntop: '3'
+# 'True': move the position of a cube whose telescope pointing lacked the proper motion of the target (doc/aps_cube_corrections.md)
+cube_pm_fix: 'False'
+# fibres are placed on the cube by FIBRE (FIBRERA/FIBREDEC), TARG (TARGRA/TARGDEC) or auto (the pair the cube was built with)
+fibre_placement: 'FIBRE'
 user_patch: 'False'
 
 

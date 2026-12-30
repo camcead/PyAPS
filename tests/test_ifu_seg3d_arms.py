@@ -98,11 +98,6 @@ def test_merging_arms_keeps_the_stronger_measurement_and_other_lines():
     assert sorted((c.wave, c.snr) for c in kept) == [(5875, 8), (5877, 9), (5878, 6.5), (5900, 6)]
 
 
-@pytest.mark.parametrize("value, expected", [("None", None), ("none", None), ("3700.0", 3700.0)])
-def test_the_range_options_accept_none(value, expected):
-    assert aps_ifu_prepare._float_or_none(value) == expected
-
-
 def test_a_failure_of_the_search_fails_the_step_and_is_recorded(tmp_path, monkeypatch):
     def broken(*args, **kwargs):
         raise ValueError("no usable channel")
@@ -118,7 +113,7 @@ def test_a_failure_of_the_search_fails_the_step_and_is_recorded(tmp_path, monkey
     table.write(patch)
     with pytest.raises(RuntimeError, match="no usable channel"):
         aps_ifu_prepare.ifu_worker_prepare([str(tmp_path / "a.fit")], "x", str(tmp_path) + "/", str(patch),
-                                           IFU_params=str(params), seg3d=True, seg2d=False, class_patch=False)
+                                           IFU_params=str(params), cube_seg3d=True, seg2d=False, class_patch=False)
     assert "no usable channel" in fits.getheader(tmp_path / "x_seg3d_candidates.fits", 1)["SEG3DERR"]
 
 

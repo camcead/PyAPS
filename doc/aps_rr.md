@@ -1297,10 +1297,9 @@ then leaves those targets alone. It uses no redshift from any survey. Do not use
 ## Measured profile (the default since 30 December 2026)
 One switch for the settings found best on test sets with public redshifts. An option given explicitly wins over it.
 
-**Back to the old behaviour: `APS_RR_PROFILE=legacy`**, for every step at once. The same name can be given for one step with
-`--rr_profile legacy` (`aps_rr.py`, `aps_ifu_prepare.py`, `aps_squeze.py`), or as `rr_profile: legacy` in the script parameters file
-(MOS Redrock and IFU preparation steps). A command option wins over the environment. With `legacy` all values of the products are
-those of before, and the header key `RRPROF` says which profile was used.
+The settings of before version 2.1 are kept in the code under the name `legacy`, for comparisons only (`rrweave_worker(rr_profile="legacy")` or the constant
+`_RR_PROFILE` in `aps_rr.py`); no setting, command-line option or environment variable selects them. Single settings can still be given on
+the command line of `aps_rr.py` (`--rr_swap_rule`, `--rr_solver`, ...). The header key `RRPROF` says which profile was used.
 
 **Where it takes effect.** Everywhere Redrock runs in PyAPS, because all callers go through `rrweave_worker`:
 
@@ -1308,7 +1307,7 @@ those of before, and the header key `RRPROF` says which profile was used.
 |---|---|---|
 | MOS Redrock (`aps_rr.py`), LR and HR, stacks and single exposures | MOS column | LR stacks: held-back set below. HR: stars only. Single exposures: development data |
 | IFU preparation (`aps_ifu_prepare.py`), patches of LIFU and mIFU | IFU column: only the swap rule and the conflict mark change | development patches |
-| Classification inside `aps_ifu_Gal.py`, and `aps_ifu_v0.py` | IFU column; switch with the environment variable only | the same function as the preparation (Gal) |
+| Classification inside `aps_ifu_Gal.py`, and `aps_ifu_v0.py` | IFU column | the same function as the preparation (Gal) |
 | SQUEzE (`aps_squeze.py`), which gives Redrock its own redshift priors | MOS column | not tested: SQUEzE does not run with NumPy 1.24 or later (it uses `np.str` and `np.int`) and its data files were not installed on the test system |
 
 The observing mode is the header key `OBSMODE` of the first file: `MOS` is MOS, all others are IFU. The options of one call do not act

@@ -1,8 +1,8 @@
-# Layered 2D segmentation of IFU images (`aps_ifu_layered`, in development)
+# Layered 2D segmentation of IFU images (`aps_ifu_layered`, internal)
 
-One path for a field with one large galaxy and for a field with many objects. Switched on with
-`seg2d_mode = layered` (it needs `seg2d_white_src = APS`); the default stays today's single SEP pass until the
-layered path has passed its test.
+One path for a field with one large galaxy and for a field with many objects. It was replaced by the
+local contrast ([aps_ifu_contrast.md](aps_ifu_contrast.md)) in version 2.1 and has no setting; for comparisons it is reached from Python
+with `ifu_worker_prepare(seg2d_mode="layered", seg2d_region="ellipse", ...)`.
 
 Outputs beside the usual patch table (whose format does not change) and segmentation map:
 `<head>_seg2d_layers.fits` (per target: `kind` large or compact, isophotal radius, lower-limit flag, parent

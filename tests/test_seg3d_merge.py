@@ -59,7 +59,7 @@ def test_the_stage_gives_the_configured_minimum_number_of_lines_to_seg3d(tmp_pat
     with pytest.raises(RuntimeError, match="seen enough"):
         aps_ifu_prepare.ifu_worker_prepare([str(tmp_path / "a.fit")], "x", str(tmp_path) + "/",
                                            str(tmp_path / "x_targets.fits"), IFU_params=str(params), seg2d=False,
-                                           seg3d=True, class_patch=False, seg3d_merge_group_min_lines=lines)
+                                           cube_seg3d=True, class_patch=False, seg3d_merge_group_min_lines=lines)
     assert seen["group_min_lines"] == lines
 
 

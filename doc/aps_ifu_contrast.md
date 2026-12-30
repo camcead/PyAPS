@@ -1,6 +1,7 @@
-# Sources of a LIFU field: local contrast and emission lines (`seg2d_region = contrast`)
+# Sources of a LIFU field: local contrast and emission lines 
 
-`aps_ifu_sources.py` and `aps_ifu_linesearch.py`, used by `ifu_seg2d` with `--seg2d_region contrast` (off by default).
+`aps_ifu_sources.py` and `aps_ifu_linesearch.py`, used by `ifu_seg2d` in the preparation of every LIFU field (the
+default since version 2.1; `aps_ifu_prepare.SEG2D_REGION`). It needs `seg2d_white_src: APS`. An mIFU bundle is one patch.
 Detection only: no spectrum, no measured flux and no redshift is touched or used. SEP finds the pixels.
 
 ## Why one SEP pass misses what the eye sees

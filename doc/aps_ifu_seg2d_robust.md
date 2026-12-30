@@ -1,5 +1,8 @@
 # IFU seg2d: robust sky, calibrated threshold, patch reporting (2026-11-06)
 
+> Since version 2.1 LIFU fields are segmented by local contrast ([aps_ifu_contrast.md](aps_ifu_contrast.md)). What this page describes is the SEP pass
+> with ellipses, used for fields with missing dither steps and wherever the local contrast is not possible.
+
 What changed in IFU_PR (`aps_ifu_prepare.py`, `aps_ifu_seg3d.py`) and in IFU_ExGal / IFU_Gal after **OB 26133** (night 20261104, LIFU low-res, one 900 s exposure) produced **226 patch products from one super-bright central source** and took 8.4 h, while every job said COMPLETED.
 
 ## 1. What went wrong
@@ -21,7 +24,7 @@ Same estimator on the other LIFU OBs of the night (before the fix): 24311 (138 p
 | F1 | One **robust sky** for all seg2d steps: iterative 3-sigma clipping of the finite pixels gives the level and the noise; for a sparse fibre mosaic (< 90% finite pixels) the sky is that constant, for a well populated image (e.g. PS1) a `sep.Background` mesh built from the surviving pixels, used only if it agrees with the clipped level. The PSF estimate, the purity calibration, the final extraction (`object_extract`) and `sep_catalog` (seg3d) all use it, so the calibrated threshold is applied to the image it was calibrated on. | `aps_ifu_seg3d.robust_background`, `prepare_white`; `aps_ifu_prepare.object_extract` |
 | F2 | **Guards on the calibration**: grid extended to 5, 6, 8 sigma; a threshold is accepted only if purity >= 0.9 **and** at least 3 more positive than negative detections; when none is accepted the calibration is reported as FAILED (`calibration_ok = false`, a WARNING, the largest threshold is used) instead of falling back silently. | `calibrate_sep_purity_ex`, `SEG2D_THRESH_GRID`, `SEG2D_MIN_EXCESS` |
 | F3 | **Fibre-footprint floor** for `minarea`: on a fibre mosaic (>= 100 footprints, median <= 200 px) `minarea >= 0.5 x footprint` (11 px for the 22 px LIFU footprint), because the "PSF" measured on such an image is one footprint. Other images keep the PSF-derived value. | `fibre_footprint_px`, `estimate_seg2d_params`, `SEG2D_FIBRE_MIN_FRAC` |
-| F4 | **Cap and summary**: new option `--seg2d_max_targets` (default 150, 0 = off): above it the brightest detections (by flux) are kept and a WARNING says so (the largest genuine count seen is 121, OB 24311). IFU_PR prints one `SEG2D_SUMMARY {...}` line and writes `<headname>_seg2d_summary.json` (thresholds, sky, plain-sep sky, calibration_ok, detections kept/dropped). This is a cap with a warning, not a stop of the OB: a hard stop before IFU_ExGal/IFU_Gal would turn an unusual field into a failed OB. | `ifu_seg2d.object_extract` |
+| F4 | **Cap and summary**: new argument `seg2d_max_targets` (default 150, 0 = off): above it the brightest detections (by flux) are kept and a WARNING says so (the largest genuine count seen is 121, OB 24311). IFU_PR prints one `SEG2D_SUMMARY {...}` line and writes `<headname>_seg2d_summary.json` (thresholds, sky, plain-sep sky, calibration_ok, detections kept/dropped). This is a cap with a warning, not a stop of the OB: a hard stop before IFU_ExGal/IFU_Gal would turn an unusual field into a failed OB. | `ifu_seg2d.object_extract` |
 | F5 | **Patch reporting** in IFU_ExGal and IFU_Gal: every run prints `IFU_PATCH_SUMMARY {"attempted":..,"written":..,"no_valid_spaxels":..,"failed":..}`, writes `<headname>_<stage>_patches.json`, warns when less than half of the attempted patches produced a product, and **fails the job** when at least 10 patches were attempted and none produced a product. | `aps_ifu_patch_report.py`, `aps_ifu_ExGal.py`, `aps_ifu_Gal.py` |
 | F6 | **Class-split rows: not changed.** `update_patch_table` splitting a source into one GALAXY/QSO row and one STAR/WD row (`class_ntop = 3`) is by design (PyAPS RASTI paper, Table 5): the same object is analysed under both hypotheses. After F1 to F4 it multiplies at most a handful of real sources. A rule such as "require a minimum Redrock significance before splitting" changes science output and needs the survey scientists' decision. | - |
 
@@ -57,7 +60,7 @@ SEG2D_SUMMARY {"calibration_ok": true, "ext_thresh": 5.0, "minarea": 11, "n_dete
 ## 5. Settings and compatibility
 
 * `--seg2d_ext_thresh` / `--seg2d_minarea` explicit numbers still win; `None` (shipped default) = auto as above. Explicit thresholds are in units of the **robust noise** (clipped std), no longer of `sep.Background.globalrms`: an old explicit value now corresponds to a lower absolute threshold on images where the plain rms was too small, and the same on images where it was fine.
-* `--seg2d_max_targets` (default 150) is a command-line option of `aps_ifu_prepare.py`; the runner does not pass it, so the default applies in production.
+* `seg2d_max_targets` (default 150) is an argument of `aps_ifu_prepare.ifu_worker_prepare`; it is not a setting.
 * Existing runs are not changed; only new IFU_PR runs use the new code. To redo an OB: retract and reprocess it with the usual tools.
 * Roll back: the previous behaviour is the commit before this change (`git revert`); nothing in the data model changed.
 
@@ -78,7 +81,7 @@ OB 14699 (night 20260315, globular cluster M3, white-light image 185 x 171 px at
 | `fixed` | exactly the code before this change: `sep.extract` with `seg2d_deblend_nthresh`. Nothing else runs. |
 | `auto` (default) | the same extraction first (its detections are the *parents*); then, **only if the field passes the crowding gate**, a fine pass finds the children of each parent and a parent is replaced by its children **only if every rule of section 7.3 holds**. Everything else is kept exactly as sep returned it. When no parent is split the arrays are returned untouched, so the result is bit for bit the `fixed` result. |
 
-`seg2d_deblend_nthresh` keeps its meaning (the coarse pass; `None` = 4). Where to set it: `--seg2d_deblend_mode fixed|auto` of `aps_ifu_prepare.py`; `"seg2d_deblend_mode"` in the `IFU_params` JSON (all shipped IFU configs say `"auto"`) or `seg2d_deblend_mode:` in `script_params.yaml`; the runner passes it on (JSON > YAML > default `auto`). **To turn it off: `"seg2d_deblend_mode": "fixed"`** (per survey in the JSON, or `--seg2d_deblend_mode fixed`). An unknown value is an error, not a silent default.
+`seg2d_deblend_nthresh` keeps its meaning (the coarse pass; `None` = 4). Since version 2.1 it is an argument of `aps_ifu_prepare.ifu_worker_prepare` (default `auto`) and no longer a setting. An unknown value is an error.
 
 ### 7.3 The rules (all must hold; constants are in `aps_ifu_deblend.AUTO_PARAMS`)
 
@@ -93,14 +96,14 @@ Children are measured from their own pixels with the formulas of sep (checked ag
 
 ### 7.3a Changing a threshold: `seg2d_deblend_params`
 
-Every constant of section 7.3 can be set from the configuration, without a code change: `"seg2d_deblend_params": "gate_min_compact=8,min_separation=1.2"` in the `IFU_params` JSON, `seg2d_deblend_params:` in `script_params.yaml`, or `--seg2d_deblend_params` of `aps_ifu_prepare.py` (JSON > YAML > default `none` = all defaults). The value is `name=value` pairs separated by commas (no spaces); the names are the keys of `aps_ifu_deblend.AUTO_PARAMS` (`gate_min_compact`, `gate_compact_size`, `child_min_flux_frac`, `child_min_prominence`, `child_min_prom_sigma`, `min_separation`, `max_diffuse`, `extended_diffuse`, `extended_n_fine`, `touch_px`, `child_max_size`, `dominant_flux_frac`, `min_bins_saved`, `min_saving`, `psf_*`, `fine_nthresh`, `fine_cont`, ...). A name that does not exist or a value that is not a number stops IFU_PR with the list of valid names (a typo never leaves the old threshold in force unnoticed). The overrides are written to the segmentation summary (`deblend_auto.params_overridden`) so a product always says which thresholds made it. Loosening the rules splits more blends and also risks tearing a galaxy: section 7.4 gives the measured cost of the loosest setting that was tried (3 more fields changed, all with galaxy groups).
+The constants of section 7.3 are the keys of `aps_ifu_deblend.AUTO_PARAMS`; the argument `seg2d_deblend_params` of
+`ifu_worker_prepare` takes `name=value` pairs separated by commas. It is not a setting. An unknown name or a bad value is an error.
 
 ### 7.4 Galaxies, knots and why the rules look as they do
 
 * A **large galaxy** has smooth light: the fine pass breaks it into dozens of noise fragments (28 to 115 pieces in the real fields that were checked) and most of its flux is in none of them. Rule 3 keeps it whole and **also protects whatever touches it**: the knots and cores of a galaxy are separate detections of the coarse pass that touch the galaxy's envelope.
 * **Star-forming knots** inside a galaxy are unresolved at 2.6 arcsec, so a compact galaxy with two knots looks like two stars. Nothing in the collapsed image tells them apart for certain. The defence is the combination of rules 1, 2 and 5: crowded field, peaks at least 4.6 arcsec apart and at least 6 sigma above their saddle, no dominant child, and a clear saving. In the real data this combination left every galaxy field unchanged (section 7.6); relaxing it (peaks >= 3 arcsec apart, 3 sigma, 5 bins) changes 3 more fields (OB 16231, 26125, 16940, all with galaxy groups or extended galaxies in them) and saves only 9 more bins on OB 14699.
 * A blend of stars next to a galaxy, in a crowded field, is split if it passes the rules and the galaxy stays one detection (test `test_crowded_field_with_a_big_galaxy_splits_the_stars_and_keeps_the_galaxy`).
-* If you work on a survey of **galaxies only** and want the old behaviour guaranteed, set `fixed` in that survey's `IFU_params`.
 
 ### 7.5 Cap, summary and log
 

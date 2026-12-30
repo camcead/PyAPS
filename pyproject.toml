@@ -1,4 +1,4 @@
-# PyAPS 2.0 - packaging metadata (version is read from version.txt)
+# PyAPS 2.1 - packaging metadata (version is read from version.txt)
 
 [build-system]
 requires = [

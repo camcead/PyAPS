@@ -21,22 +21,20 @@ SOURCE = Path(PyAPS.__file__).parent
 
 # ---------------------------------------------------------------- settings
 def test_every_seg2d_switch_of_the_stage_is_passed_by_the_runner():
-    flags = set(re.findall(r'"(--(?:seg2d|patch_map|class_z)[a-z0-9_]*)"', (SOURCE / "aps_ifu_prepare.py").read_text()))
+    flags = set(re.findall(r'"(--(?:seg2d|seg3d|class_z)[a-z0-9_]*)"', (SOURCE / "aps_ifu_prepare.py").read_text()))
     runner = (SOURCE / "aps_runner.py").read_text()
-    missing = {f for f in flags if f"' {f} '" not in runner} - {"--seg2d_max_targets"}      # not a setting before
-    assert "--seg2d_exposure_scale" in flags and not missing
+    missing = {f for f in flags if f"' {f} '" not in runner}
+    assert "--seg2d_star_mask" in flags and not missing
 
 
-def test_the_new_steps_are_off_by_default_in_the_stage_and_in_the_runner():
+def test_what_is_replaced_or_not_used_is_off_in_the_stage():
     import inspect
     off = dict(seg2d_exposure_scale=False, seg2d_whole_field=False, seg2d_touching="off", seg2d_lines=False,
-               seg2d_star_mask="auto", seg2d_star_radius="auto", seg2d_region="ellipse", patch_map=False,
+               seg2d_star_radius="auto", seg2d_region=None, patch_map=False, cube_seg3d=None, seg3d_merge=False,
                seg2d_margin=False, seg2d_children=False, seg2d_star_patches=False, seg2d_keep_star_pixels=False)
     stage = inspect.signature(prepare.ifu_worker_prepare).parameters
-    runner = (SOURCE / "aps_runner.py").read_text()
-    for name, value in off.items():
-        assert stage[name].default == value, name
-        assert re.search(r"'%s', +'%s'" % (name, value), runner), name
+    assert {name: stage[name].default for name in off} == off
+    assert prepare.SEG2D_REGION == "contrast" and prepare.CUBE_SEG3D is False
 
 
 def test_the_cube_switches_go_before_every_command_only_when_asked_for():

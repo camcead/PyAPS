@@ -1,6 +1,6 @@
 # PyAPS IFU Pipeline — Data Preparation and Analysis Guide
 
-**PyAPS version:** 1.7+
+**PyAPS version:** 2.1
 **WEAVE Data Model:** 8.0 / 9.0
 **Applies to:** WEAVE LIFU and MIFU observations
 **Modes:** ExGal (galaxies, QSOs) and Gal (stars)
@@ -39,7 +39,8 @@ The workflow has three stages:
 ┌─────────────────────────────────────────────────────┐
 │  STAGE 1 — aps_ifu_prepare.py                       │
 │                                                     │
-│  • 2D source detection on the white-light image     │
+│  • 2D sources: white light and emission lines       │
+│  • Emission-line sources on the rest of the field   │
 │  • Elliptical aperture fitting per source           │
 │  • Star / contaminant identification (optional)     │
 │  • Redrock redshift fitting per source aperture     │
@@ -200,9 +201,18 @@ standalone, all equivalent parameters are passed as command-line arguments.
 
 ## 6. Step 1 — Target Preparation and Segmentation
 
-**Holes first (LIFU).** When up to 10% of the field was never observed, seg2d and seg3d run; a seg3d candidate next to
-a gap inside the field is dropped. Above 10%, seg3d is off and seg2d uses the interpolated APS white image, splitting
-nothing (`aps_ifu_collapse.hole_fraction`, `interpolate_white`, `near_hole`).
+**How a LIFU field is segmented.** Three steps, all on with the shipped settings:
+
+1. `seg2d` finds the objects by local contrast and by emission lines, from the fibres of the single exposures
+   ([aps_ifu_contrast.md](aps_ifu_contrast.md)). An object is one patch; its knots are patches inside it.
+2. Moving Gaia stars are masked before anything is sized ([aps_ifu_gaia.md](aps_ifu_gaia.md)).
+3. `seg3d` looks on the sky that no patch covers for sources with two or more emission lines, and adds them as patches
+   ([aps_ifu_seg3d_residual.md](aps_ifu_seg3d_residual.md)).
+
+**Fields where this is not possible.** More than 10% of the field never observed (missing dither steps), an mIFU bundle, or
+fibres that cannot be read: `seg2d` uses one SEP pass and ellipses, as in version 2.0, and `seg3d` is skipped. The log says so
+(`INFO: seg2d: ...`, `INFO: seg3d: not searched ...`). With more than 10% missing, the SEP pass runs on the interpolated
+white image and splits nothing (`aps_ifu_collapse.hole_fraction`, `interpolate_white`).
 
 `aps_ifu_prepare.py` is the entry point for the full pipeline. It performs
 source detection, aperture fitting, star masking, and Redrock classification
@@ -233,15 +243,17 @@ python aps_ifu_prepare.py \
     --arms_ratio 1.0,1.0 \
     --sens_corr True --mask_gaps True --safe_mask_gaps True \
     --tellurics True --join_arms True \
-    --seg2d_white_src     weave \
+    --seg2d_white_src     APS \
     --seg2d_search_gaia   False \
     --seg2d_extract       True \
     --seg2d_exclude_ctarg True \
     --seg2d_mask_stars    False \
-    --seg2d_ext_thresh    2.5 \
-    --seg2d_minarea       300 \
+    --seg2d_star_mask     True \
+    --seg2d_ext_thresh    None \
+    --seg2d_minarea       None \
     --seg2d_deblend_nthresh 4 \
     --seg2d_radii_factor  8.0 \
+    --seg3d               True \
     --class_patch         True \
     --class_templates     <PYAPS_DIR>/PyAPS_templates/templates_RR_PCA/ \
     --class_templates_ARC <PYAPS_DIR>/PyAPS_templates/templates_RR_ARC/ \
@@ -252,24 +264,26 @@ python aps_ifu_prepare.py \
 
 ### Segmentation parameters explained
 
-These control how sources are detected in the white-light image.
+Every one is also a key of the settings files and of the script parameters file ([CONFIGURATION.md](CONFIGURATION.md), section
+"IFU segmentation"). The options `--seg2d_ext_thresh`, `--seg2d_minarea`, `--seg2d_deblend_nthresh` and `--seg2d_radii_factor`
+act only where the SEP pass with ellipses is used (see above); the local contrast sets its thresholds from the noise of the field.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `--seg2d_white_src` | str | `weave` | Source of white-light image. `weave` collapses the IFU cube. `hst` uses an external HST image if available. |
+| `--seg2d_white_src` | str | `APS` | White-light image. `APS`: made by PyAPS from the calibrated spectra ([aps_ifu_seg2d_aps.md](aps_ifu_seg2d_aps.md)); the local contrast needs it. `weave`: the collapsed image of the L1 file, with ellipses. |
 | `--seg2d_search_gaia` | bool | `False` | Cross-match with Gaia DR3 to identify stars. Requires internet access or a local Gaia catalogue. |
 | `--seg2d_extract` | bool | `True` | Run source extraction. Set `False` for MIFU mode (single target, no surrounding field). |
 | `--seg2d_exclude_ctarg` | bool | `True` | Exclude the central WEAVE catalogue target from extraction to avoid double-counting. |
 | `--seg2d_mask_stars` | bool | `False` | Mask Gaia-identified stars. Only useful if `seg2d_search_gaia=True`. |
+| `--seg2d_star_mask` | bool | `True` | Mask moving Gaia stars before the detection; a star on an extended object is left out of its spectra (`flag = 4` rows). Without a Gaia service no star is masked and the log warns. |
+| `--seg2d_line_children` | bool | `True` | Knots inside an object are patches of their own. `False`: the object only. |
+| `--seg2d_single_line_patches` | bool | `False` | A source that only one emission line shows is a patch. `False`: it is listed in `<head>_seg2d_candidates.fits`. |
+| `--seg2d_own_line_knots` | bool | `True` | A single-line knot whose line is one of its own galaxy is a patch. |
+| `--seg3d` | bool | `True` | Look for emission-line sources on the sky that no patch covers and add them as patches (`flag = 3`). |
 | `--seg2d_ext_thresh` | float or `None` | `None` (all shipped `IFU_params` JSON configs) | Detection threshold in units of local RMS noise. Lower values detect fainter sources but increase false positives. **`None` auto-estimates it from the white-light image** -- see below. |
 | `--seg2d_minarea` | int or `None` | `None` (all shipped `IFU_params` JSON configs) | Minimum source area in pixels. Sources smaller than this are rejected as noise peaks or cosmic rays. **`None` auto-estimates it from the white-light image** -- see below. |
 | `--seg2d_deblend_nthresh` | int or `None` | `4` | Number of deblending sub-thresholds. Higher values separate close pairs more aggressively. `None` is accepted for consistency but simply resolves to the fixed default `4` -- **not** data-driven, deliberately (this parameter is left alone rather than auto-tuned). |
-| `--seg2d_deblend_mode` | `fixed` / `auto` | `auto` | `fixed` = `sep` deblending with `seg2d_deblend_nthresh` only (the behaviour before 2026-11-13). `auto` = the same, then, in a crowded field only, blends of point sources are split into their stars; a sparse field, a galaxy or any parent that fails a safety rule is returned exactly as with `fixed`. Set `fixed` to turn it off. See [aps_ifu_seg2d_robust.md](aps_ifu_seg2d_robust.md) section 7. |
 | `--seg2d_radii_factor` | float | `8.0` | Kron radius scale factor. Multiplied by the fitted Kron radius to define the aperture boundary. Larger values capture more outer flux at the cost of more contamination. |
-| `--seg2d_max_targets` | int | `150` | Safety cap on the number of 2D detections kept (0 = off). Above it the brightest detections (by flux) are kept and a WARNING is printed; see [aps_ifu_seg2d_robust.md](aps_ifu_seg2d_robust.md). Command-line only (the runner does not pass it). |
-| `--seg2d_aps_thresh` | number / `calibrate` | `2.5` | threshold on the APS white image of a full-coverage cube when `--seg2d_ext_thresh` is `None`; see aps_ifu_seg2d_aps.md |
-| `--seg2d_mode` | `sep` | `sep`: one SEP pass. `layered`: large objects first, compact ones on the rest (APS image only; `doc/aps_ifu_seg2d_layered.md`) |
-| `--seg2d_false_rate` | `0.5` | layered mode: the threshold is set for this many false detections per field on the field's noise images; `off` uses `--seg2d_aps_thresh` |
 
 > **MIFU mode:** an mIFU bundle is one patch. The MIFU settings files (`MIFU*.json`) set `seg2d_extract` and
 > `seg2d_exclude_ctarg` to `False`; the patch is the ellipse through the corners of the cube and is classified and
@@ -290,7 +304,7 @@ When either parameter resolves to `None` (from the CLI, or from
 `IFU_params` JSON -- see [Per-survey configuration via
 JSON](#per-survey-configuration-via-json)), `ifu_seg2d` calls
 `aps_ifu_seg3d.estimate_seg2d_params()` on the white-light image before
-running sep:
+running sep (on the APS image of a field without holes the threshold is 2.5):
 
 0. **Sky and noise** (since 2026-11-06, [aps_ifu_seg2d_robust.md](aps_ifu_seg2d_robust.md)): every step below, and the final extraction, uses one robust sky: iterative 3-sigma clipping of the finite pixels (level and noise), a constant sky for a sparse fibre-footprint image, a `sep.Background` mesh built from the surviving pixels for a well populated one. Plain `sep.Background` was biased by very bright sources (OB 26133) and put the threshold 0.37 sigma above the true sky.
 1. **minarea** is derived from the image's OWN PSF size: a permissive
@@ -306,8 +320,7 @@ running sep:
    grid of trial thresholds (1.0 ... 8.0), and the smallest (most
    complete/permissive) threshold whose purity (`1 - n_neg/n_pos`) clears
    0.9 **and** that leaves at least 3 more positive than negative detections
-   is chosen -- the same sign-flip philosophy `post_veto_purity_scan` uses
-   for seg3d, applied here to plain 2D extraction. If no threshold is
+   is chosen. If no threshold is
    accepted the calibration is reported as FAILED (a WARNING, the largest
    threshold is used, `calibration_ok: false` in the summary).
 
@@ -330,7 +343,6 @@ instead of `"None"`.
 | `--class_templates_ARC` | str | — | Path to Redrock archetype template directory. Used for the fine-fitting fallback after PCA classification. |
 | `--class_z_rad` | float | `2.5` | Search radius in arcsec for a catalogue redshift prior. A prior within this radius seeds the Redrock fit. |
 | `--class_ntop` | int | `3` | Number of top Redrock solutions to store per source. |
-| `--rr_profile` | str | `measured` | Redrock settings profile; `legacy` is the old behaviour (see `aps_rr.md`). |
 
 ### Spectral processing flags
 
@@ -357,43 +369,27 @@ values without needing to change the command line:
 
 ```json
 {
-    "seg2d_white_src"        : "weave",
+    "seg2d_white_src"        : "APS",
     "seg2d_search_gaia"      : "False",
     "seg2d_extract"          : "True",
     "seg2d_exclude_ctarg"    : "True",
     "seg2d_mask_stars"       : "False",
-    "seg2d_ext_thresh"       : "2.5",
-    "seg2d_minarea"          : "300",
+    "seg2d_star_mask"        : "True",
+    "seg2d_line_children"    : "True",
+    "seg2d_single_line_patches" : "False",
+    "seg2d_own_line_knots"   : "True",
+    "seg2d_ext_thresh"       : "None",
+    "seg2d_minarea"          : "None",
     "seg2d_deblend_nthresh"  : "4",
-    "seg2d_deblend_mode"     : "auto",
     "seg2d_radii_factor"     : "8.0",
-    "seg3d"                  : "False",
-    "seg3d_merge"            : "False",
-    "seg3d_lmin"             : "None",
-    "seg3d_lmax"             : "None",
-    "seg3d_threshold"        : "6.0",
-    "seg3d_spatial_bin"      : "4",
-    "seg3d_continuum_method" : "median",
-    "seg3d_ivar_calibration" : "per-wave",
-    "seg3d_min_npix"         : "3",
-    "seg3d_merge_min_snr"    : "10.0",
-    "seg3d_merge_min_purity" : "0.9",
-    "seg3d_merge_aperture_arcsec" : "2.0",
-    "seg3d_merge_group_min_lines" : "2",
-    "seg3d_merge_group_min_snr"   : "10.0",
-    "seg3d_merge_group_min_n_trust" : "3",
-    "seg3d_group_radius_px"       : "0.0",
-    "seg3d_merge_extreme_safety_margin" : "1.1",
+    "seg3d"                  : "True",
     "class_patch"            : "True",
     "class_z_rad"            : "2.5"
 }
 ```
 
-Unlike `seg2d` (a YAML-only switch), **`seg3d` and `seg3d_merge` themselves
-are also JSON-configurable**, per-survey, exactly like every other
-`seg3d_*` parameter above — both still default to `'False'` in the YAML
-`script_params` file, so nothing changes unless a survey's JSON explicitly
-turns them on.
+`seg2d` itself is a key of the script parameters file only. A settings file or script parameters file that still has keys of an
+earlier version works: they are named in the log and ignored ([CONFIGURATION.md](CONFIGURATION.md), "Settings removed in 2.1").
 
 Priority order: **CLI argument > IFU_params JSON > hardcoded default**.
 
@@ -443,433 +439,30 @@ exposure and 5 are suspect; of 59 high-resolution ones none fails and 19 are sus
 `<head>_skyqc.json`. Nothing is removed or changed, and the stage does not stop.
 
 The flag travels with the products in the header card `APSSKYQC` (`ok`, `suspect`, `failed`, `unknown`): in the
-table header of `<head>_targets.fits`, `<head>_targets_mod.fits` and `<head>_seg3d_candidates.fits`, and in the
+table header of `<head>_targets.fits`, `<head>_targets_mod.fits`, and in the
 primary header of the IFU L2 files (`aps_L2merge`, which reads `<head>_skyqc.json` in the output folder). No card
 means the check did not run.
 
-### Optional: 3D Matched-Filter Emission-Line Detection (seg3d)
+### Emission-line sources outside the patches (seg3d)
 
-`seg2d` collapses the cube to a single white-light image before running
-SExtractor, which is the right tool for continuum sources but structurally
-cannot find a source whose signal is concentrated in only a few spectral
-channels (e.g. an isolated emission line): summing over the full bandpass
-dilutes such a feature by roughly `sqrt(n_channels)` while adding
-`n_channels` worth of noise, so an 8-sigma detection in 5 channels can be
-a ~1-sigma bump in a 4000-channel collapse.
+After `seg2d`, `seg3d` searches the fibre spectra of the single exposures on the sky that no patch covers. A source needs two or
+more emission lines at one place, each seen in more than one exposure; no line list or redshift is used. It is made to be
+believed, not to be complete, and most fields give nothing. Method, controls and measured reliability:
+[aps_ifu_seg3d_residual.md](aps_ifu_seg3d_residual.md).
 
-`seg3d` is an **optional, additive** companion detection pass using a
-3D matched filter (continuum removal → ivar noise recalibration → a bank
-of Gaussian spatial-PSF × spectral-line-profile matched filters →
-3D connected-component candidate extraction → an artifact-veto chain →
-an empirical purity self-check via the sign-flipped cube). It is **off
-by default** (`--seg3d False`) and never modifies `seg2d`'s output, the
-patch file, or classification — it writes its own candidate table and a
-comparison figure alongside whatever `seg2d` already produces, and a
-seg3d failure cannot break a preparation run (caught and logged as a
-warning).
+- Each source becomes a patch: a `type = 'T'` row with `flag = 3`, the smallest ellipse round its pixels; the pixels themselves are
+  in the patch map with `RULE = seg3d` and, in `PARENT`, the object whose faint light it lies in. It is classified and analysed as
+  every other patch.
+- `<headname>_seg3d_residual.fits` lists the sources with their lines and the numbers of the controls of the field.
+- LIFU fields with full dithering only (three exposures or more, at most 10% of the field never observed). Otherwise the log says
+  `INFO: seg3d: not searched`. A failure of the search is a warning; the patches of `seg2d` stay.
+- `seg3d: "False"` switches it off.
 
-Cube loading (`aps_ifu_seg3d.load_wavelength_range`) is built directly on
-`aps_utils.APSOB` — the same established, tested L1-reading pipeline every
-other `aps_ifu_*.py` script uses — rather than a parallel hand-rolled FITS
-reader. This is why `--sens_corr`/`--mask_gaps`/`--safe_mask_gaps`/
-`--tellurics`/`--vacuum` (already-existing flags shared with the rest of
-the pipeline, see [Spectral processing
-flags](#spectral-processing-flags)) now also govern seg3d's input data:
-sensitivity-corrected flux, CCD-gap masking (both the basic and the
-per-camera-lookup-table "safe" version), and telluric masking are all
-applied before detection, exactly as they would be for a normal spectral
-extraction. `join_arms` is enabled automatically whenever seg3d's
-requested wavelength range spans more than one arm's file among
-`--infiles`, and APSOB's own arm-overlap handling (comparing/normalizing
-each arm's statistical weight where they physically overlap) applies —
-not a seg3d-specific rule.
+**The `flag` column** says where a row comes from: `3.0` a source of `seg3d`, `4.0` a star mask (`type = 'M'`,
+[aps_ifu_gaia.md](aps_ifu_gaia.md)), else `0.0`. The extraction flags of `sep` are in the log only.
 
-> **Status: experimental / diagnostic.** Always check the purity-vs-
-> threshold panel in the comparison figure and treat the candidate list as
-> a starting point for visual inspection, not a final catalogue. See
-> `aps_ifu_seg3d.py`'s module docstring for the method and the real-data
-> findings baked into its defaults (ivar noise recalibration, PCA/
-> eigenspectrum continuum subtraction). The specific purity numbers quoted
-> during this module's development were measured before it was switched
-> to APSOB-based loading (i.e. before sensitivity correction and real gap
-> masking were applied) and should not be treated as current — re-run the
-> purity self-check on your own field rather than trusting a historical
-> number from the docstring/commit history.
-
-#### Running seg3d
-
-```bash
-python aps_ifu_prepare.py \
-    --infiles $PYAPS_DATA/L1/20240808/stackcube_3071431.fit \
-              $PYAPS_DATA/L1/20240808/stackcube_3071430.fit \
-    --headname stackcube_3071431__stackcube_3071430 \
-    --outpath  $PYAPS_DATA/L2/20240808/11182/ \
-    --IFU_config_dir <PYAPS_DIR>/configs/ExGal_configs/ \
-    --IFU_params     <PYAPS_DIR>/configs/ExGal_configs/LIFULR11.json \
-    --wlranges 3800.0,5950.0  5900.0,9280.0 \
-    --arms_ratio 1.0,1.0 \
-    --sens_corr True --mask_gaps True --safe_mask_gaps True \
-    --seg2d      True  \
-    ... (all the usual Stage 1 arguments) \
-    --seg3d                  True \
-    --seg3d_lmin              None \
-    --seg3d_lmax              None \
-    --seg3d_threshold         6.0 \
-    --seg3d_spatial_bin       4 \
-    --seg3d_continuum_method  median \
-    --seg3d_ivar_calibration  per-wave
-```
-
-#### seg3d parameters explained
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `--seg3d` | bool | `False` | Enable the 3D matched-filter detection pass. |
-| `--seg3d_lmin`, `--seg3d_lmax` | float or `None` | `None`, `None` | Clip of the searched range in Angstrom. `None`: the whole range of every arm. Each arm is loaded and searched on its own wavelength grid, so the gap between the arms of a high-resolution setting is never filled, and every arm is searched (for example 3985-4680 A with its red arm). A line seen by both low-resolution arms in their overlap is one candidate. High-resolution results are a candidate list only: the purity of the automatic merge is not established there. In the runner an explicit `"None"` in the `IFU_params` JSON (as in the shipped LIFU and mIFU files) means this too: a number in `script_params.yaml` then does not apply. The YAML value is used when the JSON has no such key. |
-| `--seg3d_threshold` | float | `6.0` | Matched-filter SNR threshold for the primary candidate list. |
-| `--seg3d_spatial_bin` | int | `4` | Spatial rebinning factor before detection (`4` with native 0.5" pixels ≈ 2" bins). A bin with at least a quarter of its spaxels valid is scaled to the full area. A position is searched when at least half of the search template has data (there is no separate veto at the field edge); a cube with no such position fails the step. The filtered values are divided by their scatter measured on spaxels without sources. Mainly a speed lever (~16x fewer spaxels at the default, ~10x faster end to end) but also reduces the effect of correlated noise on an oversampled/drizzled cube. |
-| `--seg3d_sky_mask_min_A` | float | `None` | Mask everything redward of this wavelength (OH airglow forest) — relevant whenever `seg3d_lmax` reaches into the red arm, which the LOWRES **default now does** (unlike the previous BLUE-only default). **Not yet wired into any `IFU_params` JSON or `script_params_*.yaml`** (unlike every other `seg3d_*` parameter — see [Per-survey configuration via JSON](#per-survey-configuration-via-json)), and no empirical OH-forest cutoff has been measured for this pipeline the way `k_global`/`k_wave` are for the ivar calibration; `None` (no masking) is applied by default even though the default window now spans well into the red arm's airglow-affected region. Treat this as an open follow-up, not a validated default — pass an explicit value (e.g. `7500`) for any LOWRES field where red-arm OH residuals are a concern until it is measured and wired through like the other parameters. |
-| (no option) | | | Every candidate is measured in the single exposures behind the cube: it is kept only if it stays at 3 sigma or more without the strongest exposure (column `exposure_snr`). The position (within 1 arcsec) and the line width are first chosen from all exposures together. A cosmic ray is in one exposure only. The sign-flipped detections take the same test (their strongest exposure is the most negative one), and the purity scans count, for both signs, only what passes it. |
-| (no option) | | | Line templates per arm: the instrumental width (R 2500 low, 20000 high resolution) alone and combined with 50, 200 and 500 km/s (FWHM; a width within 25 % of the one below is left out, so low resolution has no 50 km/s). |
-| `--seg3d_continuum_method` | str | `median` | `median`: running median of 300 A per spaxel over valid channels, repeated with the lines of the first pass left out; same input, same output. `pca`, `robust`, `mean` remain selectable. |
-| `--seg3d_ivar_calibration` | str | `per-wave` | `global` / `per-wave`. Corrects the ivar cube's measured noise-underestimation — this is the single most important seg3d step; do not disable. |
-| `--seg3d_min_npix` | int | `3` | Minimum voxel count of a candidate's thresholded 3D blob (paired with the existing `max_npix=5000` internal ceiling). A 1-2 voxel blob is narrower than the matched-filter kernel's own support and cannot be a genuine resolved detection of that template — almost always a single anomalously-weighted pixel. See [Avoiding single-spaxel detections](#avoiding-single-spaxel-detections-min_npix) below. |
-| `--seg3d_fig` | bool | `True` | Write the 2D-vs-3D comparison figure. |
-
-Every parameter above, **including the `seg3d`/`seg3d_merge` on/off
-switches themselves**, follows the same JSON > YAML > hardcoded-default
-priority as the `seg2d_*` family (see [Per-survey configuration via
-JSON](#per-survey-configuration-via-json)) — set them per-survey in
-`IFU_params` JSON rather than only in the shared `script_params` YAML.
-`--sens_corr`/`--mask_gaps`/`--safe_mask_gaps`/`--tellurics`/`--vacuum`
-are NOT seg3d-specific — they're the same shared flags used by the rest
-of the pipeline (see [Spectral processing
-flags](#spectral-processing-flags)), now also consumed by seg3d's cube
-loading rather than silently ignored by it.
-
-#### Avoiding single-spaxel detections (min_npix)
-
-Real WEAVE data showed the opposite failure mode from the edge artifacts
-above: some candidates surviving every other veto were literally 1 voxel
-in size — smaller than the matched-filter template's own kernel support,
-which cannot happen for a genuinely resolved detection of that template.
-`spatial_extent_veto` now enforces both a floor (`min_npix`, default `3`)
-and the existing ceiling (`max_npix`, default `5000`) — the floor is
-conservative (well below the ~28-voxel median blob size on the validated
-test cube) so it only removes the most degenerate 1-2 voxel cases, not
-real compact sources.
-
-#### Edge-of-field artifacts (min_edge_dist_px)
-
-Also confirmed on real data: 42/128 candidates (33%) in one test field sat
-within 2 binned pixels of the spatial coverage-mask boundary, and two of
-the three highest-SNR "candidates" were exactly 1 pixel from the edge —
-the spatial matched-filter kernel there has necessarily lost real support
-on one side, which `min_coverage_frac` inside `matched_filter_snr` did not
-always catch cleanly by itself. Two changes address this:
-
-- `edge_distance_veto` rejects any candidate within `min_edge_dist_px`
-  (default `3.0`, sized to the kernel's own ~2-pixel radius at this
-  module's default spatial binning) of the nearest edge of the coverage
-  mask. Not exposed as a separate CLI flag (its 3px default tracks the
-  kernel's own footprint rather than being a free-standing survey-level
-  choice) — pass `min_edge_dist_px` to `aps_ifu_seg3d.run_seg3d()`
-  directly for a different bin factor/PSF.
-- `bin_cube_spatial`'s partial-coverage acceptance threshold
-  (`min_valid_frac`) was raised from 0.5 to 0.8, so a boundary bin that
-  was only marginally covered gets excluded from the detection grid
-  entirely, rather than kept in with reduced but nonzero weight.
-
-#### Known limitations
-
-- Does not attempt the multi-EXPOSURE reprojection/mosaicking
-  `ifu_seg2d.create_white_image` does for its white-light image (multiple
-  exposures of the SAME arm) — APSOB keeps only the first file it finds
-  per arm. Multi-ARM combination (e.g. blue+red for the same pointing) is
-  fully supported, generic over however many arms are present, not a
-  separate limitation.
-- Only the sub-flags listed above are exposed on the CLI; the remaining
-  tunables (PCA rank, resolvedness/coincidence thresholds, bright-source
-  mask radius, merge purity_target/min_n_trust, ...) use their validated
-  defaults in `aps_ifu_seg3d.run_seg3d()` / `merge_into_patch_table()` —
-  call those functions directly from Python for finer control.
-- No dedicated **spectral-edge veto** exists yet (unlike the spatial
-  `edge_distance_veto`) — a candidate whose line sits within ~20-30Å of
-  `seg3d_lmin`/`seg3d_lmax` can be a matched-filter-kernel edge-support
-  systematic rather than real flux, and nothing in the veto chain catches
-  this specifically (checked empirically on a real field: the last 30Å of
-  the window had an 11.0% candidate rate vs 5.9% in the sign-flipped cube
-  at the same band — an asymmetry the purity self-check does not resolve,
-  since it tests coincidence/grouping rates, not this spectral-selection
-  effect). Treat any candidate that close to either edge with extra
-  scrutiny; a proper fix (or re-running with `lmin`/`lmax` pulled back
-  further) is still open follow-up work.
-- `seg3d_sky_mask_min_A` (OH-airglow-forest masking) is not wired into any
-  `IFU_params` JSON or `script_params_*.yaml` and has no empirically
-  measured default — see its row in [seg3d parameters
-  explained](#seg3d-parameters-explained). This matters more than it used
-  to now that the default range reaches well into the red
-  arm's airglow-affected region (see below).
-
-#### Failure
-
-If seg3d fails, the preparation writes its patch files as usual, writes the candidate file with no rows and the reason in its header (`SEG3DERR`), and then ends with an error, so the step is seen to fail.
-
-#### Output
-
-```
-<headname>_seg3d_candidates.fits
-figs/<headname>_seg3d_compare.pdf
-```
-
-`<headname>_seg3d_candidates.fits` — one row per surviving candidate,
-sorted by SNR descending:
-
-| Column | Format | Description |
-|---|---|---|
-| `id` | int | Candidate ID |
-| `ix`, `iy` | int | Pixel position on the (spatially binned) detection grid |
-| `RA_icrs`, `DEC_icrs` | float | Sky position (degrees, ICRS) |
-| `wave_A` | float | Wavelength of the detection peak (Angstrom) |
-| `snr` | float | Matched-filter signal-to-noise |
-| `npix` | int | Voxel count of the thresholded 3D blob |
-| `fwhm_template_pix` | float | Spectral-width template (from the bank) that produced this detection |
-| `no_continuum_counterpart` | bool | `True` if no seg3d-internal sep continuum source lies within 4 pixels — i.e. a genuine "line-only" candidate |
-| `group_id` | int | Spatial group index from `group_multiline_candidates` (0-indexed; shared by candidates at the same detection-grid pixel, regardless of wavelength — see [Multi-line grouping](#multi-line-grouping-seg3d_merge_group_) below) |
-| `n_group_lines` | int | Total candidate count sharing this `group_id` (`1` for an isolated single-line detection) |
-
-#### Merging RELIABLE candidates into the real patch table (seg3d_merge)
-
-**Off in every shipped survey setting (28 December 2026):** seg3d lists candidates and makes no patches. A cautious choice:
-how reliable the line-only patches at low resolution are is still being measured. What follows describes the merge for when it is turned on.
-
-`seg3d` alone only ever writes its own side files (above) — it never
-touches `_targets.fits`. Setting **`--seg3d_merge True`** (also opt-in,
-also default `False`, requires `--seg2d True` as well since there must be
-an existing patch table to merge into) additionally promotes seg3d
-candidates that are both (a) genuinely reliable and (b) have weak/no
-continuum — i.e. exactly the sources `seg2d` structurally cannot see —
-into real auxiliary targets in the patch table, so they get processed by
-Redrock classification and the same ExGal/Gal extraction as any
-2D-detected source. The design goal is a **short, trustworthy** list, not
-maximum recall — see below for why a fixed SNR cut alone was not enough.
-
-**Why the threshold is data-driven, not a fixed number.** An earlier
-version simply required `snr >= 10`. Digging into the purity self-check
-(`post_veto_purity_scan`) on real data showed this was not safe to trust
-blindly: at a dense threshold grid, purity swung noisily between ~0.25 and
-~0.91 above SNR~10, purely because the candidate count (`n_pos`) had
-dropped into the single-to-low-double digits there — a ratio computed from
-4-5 candidates is not a measurement, however good it looks. `merge_into_patch_table`
-now calls `resolve_merge_min_snr`, which:
-
-1. Only considers scanned thresholds with **`n_pos >= min_n_trust`**
-   (default `15`) candidates — too few to trust are excluded from
-   consideration entirely, regardless of their purity ratio.
-2. Among the remaining, sufficiently-sampled thresholds, picks the
-   smallest one whose purity `1 - n_neg/n_pos` still clears
-   **`purity_target`** (default `0.8`) — the same "most permissive
-   threshold that still clears the bar" principle
-   `aps_ifu_seg3d.calibrate_sep_purity` already uses for seg2d's
-   ext_thresh, applied here to the merge decision.
-3. The final effective threshold is `max(seg3d_merge_min_snr, that
-   calibrated value)` — `seg3d_merge_min_snr` is a **floor**, not the
-   value actually used; the calibration can only raise it.
-4. If no threshold in the scan is both well-sampled and clears the purity
-   bar, **merging is disabled for that field entirely** (0 targets added)
-   rather than falling back to an uncalibrated guess. This is a legitimate,
-   expected outcome for a field with few real line-only emitters — not a
-   bug.
-
-A candidate is merged only if it additionally has no continuum counterpart
-(the entire point of `seg3d_merge`) and is not already within 3″ of an
-existing target (avoids duplicating a source `seg2d` already found).
-
-```bash
---seg3d        True \
---seg3d_merge  True \
---seg3d_merge_min_snr 10.0   # floor only -- the effective threshold used
-                              # may be higher, per-field, see above
-```
-
-**Provenance and safety:**
-- Merged rows use `type='T'` (indistinguishable from a normal target to
-  every downstream consumer) but are marked with **`flag=3.0`** — the
-  `flag` column holds provenance only: `3.0` a target added by seg3d,
-  `4.0` a star mask (`type='M'`, [aps_ifu_gaia.md](aps_ifu_gaia.md)), else
-  `0.0`. The extraction flags of `sep` (1 merged, 2 truncated, together 3)
-  are not written to the table; the preparation log lists them. So a merged
-  target can always be identified later with `patch_table['flag'] == 3.0`,
-  e.g. to bulk-remove them if a field turns out to be too contaminated.
-- Merged targets get a fixed 2″-radius circular aperture centred on the
-  candidate position.
-- Even a purity-calibrated threshold is a *field-level* statistic, not a
-  per-candidate guarantee — always check the seg3d comparison figure's
-  purity panel, and treat `flag == 3.0` targets as a flag for extra
-  scrutiny in any downstream inspection, not as equivalent-confidence to a
-  seg2d detection.
-- `resolve_merge_min_snr`'s `min_n_trust` (single-line path, default `15`)
-  is not yet exposed as its own CLI flag (only reachable by calling
-  `aps_ifu_seg3d.merge_into_patch_table()` directly) — `purity_target`
-  (`--seg3d_merge_min_purity`) is shared between the single-line path here
-  and the multi-line path below, and the multi-line path's own
-  `group_min_n_trust` *is* exposed (`--seg3d_merge_group_min_n_trust`, see
-  below).
-- A seg3d/merge failure is caught and logged as a warning — it can never
-  break the seg2d/classification pipeline that already ran.
-
-#### Multi-line grouping (`seg3d_merge_group_*`)
-
-The SNR/purity path above treats every candidate as an independent
-detection — but a real emitter with several detected lines (e.g.
-[OIII]4959/5007 + Hβ, or a pair of lines either side of a masked gap) shows
-up as *multiple* rows at the *same sky position*, each individually
-possibly too weak to clear the single-line purity-calibrated threshold on
-its own. `seg3d_merge_group_*` is an **additional, independent** path into
-`seg3d_merge` that catches exactly this case, evaluated in parallel with
-(not instead of) the SNR/purity path — a candidate qualifies for merging if
-either path accepts it.
-
-A **group** is a set of `no_continuum_counterpart` candidates at the exact
-same detection-grid pixel (`group_multiline_candidates`, `ix`/`iy` match,
-**not** a wavelength window — real multi-line sources are typically well
-separated in wavelength and can never be joined by the connected-component
-extraction itself, so no wavelength check is needed to avoid conflating
-unrelated candidates). A group of `>= seg3d_merge_group_min_lines`
-(default `2`) members qualifies if its **combined significance**
-(`aps_ifu_seg3d.combined_group_snr` — the quadrature sum, `sqrt(sum(snr_i**2))`,
-over *every* member's SNR, not just the strongest one, so several
-weak-but-real lines can out-rank a single marginal line) clears the
-effective group threshold.
-
-**The effective group threshold is field-calibrated, exactly like the
-single-line path's threshold**, just calibrated on *groups* rather than
-individual candidates:
-
-1. `run_seg3d` builds a sign-flipped-cube candidate list (`cands_neg`, same
-   veto chain, same primary threshold as the real `cands`) and calls
-   `post_veto_group_purity_scan(cands, cands_neg, ...)`, returning
-   `group_purity_scan` — the same `(threshold, n_pos, n_neg, purity)` shape
-   as `purity_scan`, but counting *groups* whose combined SNR clears each
-   threshold, real vs sign-flipped.
-2. `merge_into_patch_table` calls `resolve_group_min_snr(group_purity_scan,
-   min_snr_floor=seg3d_merge_group_min_snr, purity_target=seg3d_merge_min_purity,
-   min_n_trust=seg3d_merge_group_min_n_trust)` — same "smallest sufficiently-
-   sampled threshold that still clears the purity bar" logic as
-   `resolve_merge_min_snr`, with `seg3d_merge_group_min_snr` as the floor
-   (default `10.0`, can only be raised by calibration, never lowered).
-3. `seg3d_merge_group_min_n_trust` (default `3`, **not** `15`) is
-   deliberately much lower than the single-line path's `min_n_trust` —
-   multi-line groups are intrinsically rarer than individual candidates by
-   construction, so demanding 15 trustworthy groups would make this path
-   unusable on most fields. This is an explicit trade-off (a purity ratio
-   from 3-4 groups carries more sampling noise than one from 15
-   candidates), not a like-for-like match to the single-line default.
-4. If no threshold in the group scan is both well-sampled and clears the
-   purity bar, the multi-line path is disabled for that field — but the
-   single-line path above is evaluated completely independently and may
-   still merge candidates (and vice versa: a single-line calibration
-   failure does not disable the group path).
-
-Neither path checks that a group's lines sit at a physically consistent
-redshift — that is deliberately left to the Redrock classification pass
-every merged target (single- or multi-line) already goes through
-immediately after this step, rather than duplicating that machinery here.
-
-```bash
---seg3d                       True \
---seg3d_merge                 True \
---seg3d_merge_group_min_lines 2 \
---seg3d_merge_group_min_snr   10.0 \
---seg3d_merge_group_min_n_trust 3 \
---seg3d_group_radius_px       0.0    # exact-pixel grouping only -- validated
-                                      # against the sign-flipped cube; a 1px
-                                      # tolerance let noise-group
-                                      # contamination rise sharply with no
-                                      # compensating gain in real groups
-                                      # recovered, see
-                                      # group_multiline_candidates's
-                                      # docstring
-```
-
-Both purity scans try S/N 6 (the detection threshold), 7, 8, 9, 10, 12, 15, 18, 21, 25, 30, 40 and 50, so that
-they reach well above the merge floors. A threshold whose measured purity (with enough candidates to
-trust) is below the target is not used: the next higher one that passes is taken, or nothing is merged.
-
-Candidates within 3″ of each other are merged once (the one of highest S/N), so that the lines of an
-extended object in neighbouring detection pixels do not become separate targets.
-
-The group purity scan counts groups with the same minimum number of lines as the merge
-(`seg3d_merge_group_min_lines`; 2 when the group path is off).
-
-Set `--seg3d_merge_group_min_lines None` to disable the multi-line path
-entirely and fall back to single-line-only merge behaviour.
-
-#### Outline of a line source (`seg3d_merge_outline`, off by default)
-
-Off: every seg3d patch is the circle of `seg3d_merge_aperture_arcsec`. On: the outline is measured on the
-candidate's own narrow-band image (`aps_ifu_seg3d.add_outlines`); no redshift, velocity or class enters.
-
-- Channels within one line-template FWHM of the line (at least +-3 A), continuum per spaxel from 10 to 30 A on
-  either side removed; the lines of one group are summed with inverse-variance weights.
-- Gaussian smoothing with sigma 1"; noise measured in the ring 6" to 40" from the candidate.
-- The connected region that peaks within 2" of the candidate, above the higher of 2 sigma and half its peak (so a
-  brighter source does not come out larger). The ellipse comes from its second
-  moments with full axes 4 x rms, so a uniform region keeps its own size (no `radii_factor`).
-- Axes between 2.6" (one fibre) and 30". Where nothing can be measured: a 2.6" circle at the candidate
-  (`outline_measured` False).
-
-The candidate table then has `outline_RA`, `outline_DEC`, `outline_A`, `outline_B` (arcsec), `outline_angle` and
-`outline_measured`. The patch table keeps its columns.
-
-Keep it off. On development data (low resolution) sizes of injected sources and the agreement between two visits meet
-the values set in advance, but the line S/N of a point source in the outline is 3% below that in the circle, against a
-requirement of no loss.
-
-#### Extreme-S/N path (`seg3d_merge_extreme_safety_margin`)
-
-A THIRD, independent path into `seg3d_merge`, for a candidate that clears
-**neither** path above — typically a genuinely extreme-S/N **singleton**
-(no corroborating line, so the multi-line path cannot help) whose S/N is
-so high that the single-line purity self-check simply never gets measured
-with enough samples (`n_pos >= min_n_trust`) that far out on the curve to
-certify it via path (a) either. Rather than leave such a candidate
-unmerged purely on a statistical-power technicality, this path compares
-its S/N directly against the loudest detection the **entire** sign-flipped search produced that passes the
-single-exposure test a candidate has to pass (every template width, no other veto; `run_seg3d`'s returned
-`loudest_neg_event`; without single exposures, the loudest voxel), the
-same "loudest event" fallback used to validate extreme-significance
-detections once a ratio-based background estimate runs out of trials
-(e.g. gravitational-wave searches):
-
-```
-effective_threshold = loudest_neg_event * seg3d_merge_extreme_safety_margin
-```
-
-`seg3d_merge_extreme_safety_margin` defaults to `1.1` (10% above the
-loudest observed noise fluctuation) — a pragmatic, round margin, **not** a
-calibrated false-alarm rate; tighten it for a stricter gate. Like the
-multi-line path, this is independent of the other two paths in both
-directions: a calibration failure in one never disables another.
-
-```bash
---seg3d_merge_extreme_safety_margin 1.1
-```
-
-Set `--seg3d_merge_extreme_safety_margin None` to disable this path
-entirely.
-
-`figs/<headname>_seg3d_compare.pdf` — a comparison figure: the same
-white-light image with (1) the 2D SExtractor catalog, (2) the 3D
-matched-filter candidates coloured by SNR, (3) the post-veto purity vs
-SNR-threshold self-check, and — when `run_seg3d`'s returned
-`group_purity_scan` is passed through to the figure builder — (4) the
-multi-line group purity vs combined-S/N self-check (see
-`apsPlot.source_detection_3d.build_figure`'s `group_purity_scan`
-argument). The extreme-S/N path has no dedicated panel of its own (a
-single loudest-event number doesn't need a curve); a merged extreme-S/N
-candidate is still visible in panel (2) via its aperture outline, same as
-any other merged candidate.
+The search on the binned cube of version 2.0 (`aps_ifu_seg3d.py`) is replaced. It remains in the code, switched off
+(`aps_ifu_prepare.CUBE_SEG3D`), and has no setting.
 
 ---
 
@@ -1475,9 +1068,9 @@ python aps_ifu_exgal_diag.py \
 Figures are saved to `figs_ExGal_diag/` with the scanned parameter value in
 the filename for side-by-side comparison.
 
-### Patch map (`patch_map`, off by default)
+### Patch map
 
-With `patch_map: "True"` in the IFU settings (`--patch_map True`) the preparation step also writes
+When the patches have areas of their own (local contrast, `seg3d`) the preparation step also writes
 `<headname>_patchmap.fits`, on the grid of the cube, and names it in the `PATCHMAP` card of the patch tables. The
 columns of the tables do not change.
 
@@ -1492,119 +1085,21 @@ ellipse: a row edited by hand, another `gal_aperture_factor`, a table without th
 ellipses as before. Classification is not changed: it extracts a small circle of its own at the patch position. The
 header of a patch product records the ellipse of the patch.
 
-### Margin round the patches (`seg2d_margin`, off by default)
+### Areas instead of ellipses
 
-`--seg2d_margin True` makes every seg2d ellipse hold its detected pixels and a margin round them: one fibre diameter
-(2.6" for the LIFU), or the PSF width of the white image when that is wider. An ellipse that does already stays as it
-is. Otherwise, with `seg2d_region = ellipse` both axes are scaled until it does, and with `segment` the smallest ellipse
-round the area plus margin is taken. None gets smaller. The patch table header then has `APSMARG` (arcsec).
+A patch of the local contrast has an area of any shape. The row of the patch table holds the smallest ellipse round it; ExGal and
+Gal extract that ellipse as it is, with no size factor. The patch map holds the area itself: `AREA`, `RULE` (what found it), `TRUNCATED` (cut by
+the edge of the field), `PARENT` (id of the object it lies in, 0 for none), `BLEND`, `PARENTZ` and `DCHI2PZ` (its redshift against that
+of the parent). An object and a part of it share spaxels, so their fluxes must not be added.
 
-`aps_ifu_exclusion.exclude_map(patch_table, header, shape, image=white, error=white_error, psf_arcsec=...)` gives the
-pixels the line search (seg3d) leaves alone, True = not searched: every detection ellipse with its margin, the star mask
-rows, and of the whole-field row only the pixels whose light is above the noise (with the margin). `image` is the white
-image with no sky level taken off; only a negative median of it (a sky subtracted too strongly) is taken off. `cap` (radius in PSF widths) limits what a compact patch excludes; no value is set.
-
-With `noise_images=` (the exposure-difference images, `aps_ifu_segment.noise_images`) the noise of the lit pixels is
-measured from the data. Without them it comes from the variance, which can be several times too small: on one development
-field full of stars the variance calls 92 % of the field lit and the exposure differences 19 %.
-
-### Fibre noise and point sources from the fibres (`seg2d_fibre_noise`, `seg2d_beam`, off by default)
-
-Both work beside the patch table and change neither it nor a spectrum (aps_ifu_beam). They read the single exposures
-behind the cube with APSOB. An mIFU bundle is left alone.
-
-`--seg2d_fibre_noise True` records in `<head>_seg2d_summary.json`, key `fibre_noise`:
-
-- the gain and offset of each exposure: offset from the faintest fibres, gain from the light of each exposure over the
-  same patches of sky; no gain is taken where fewer than 30 fibres have light;
-- the fibres left out: more light than the other exposures allow for a source anywhere on them
-  and than any of their fibres within 2.5" has, or far below the sky (twice the
-  value Gaussian noise gives once per field, about 7 sigma);
-- the noise of a fibre, `sigma^2 = (f e)^2 + (c L)^2`: `e` its variance error, `L` the light around it, `f` measured from
-  overlapping fibres and sky fibres, `c` = 0.05.
-
-On made-up fields with three or more stars the gains come back within about 10 per cent.
-
-`--seg2d_beam True` adds `<head>_beam_sources.fits`. At every pixel a point source plus a tilted plane (the local sky or
-galaxy light) is fitted; the noise comes from images made of the residuals of fibres with no source near. The threshold
-leaves 0.5 false peaks per noise image, and a second limit, on the S/N with the best exposure left out, is the value
-that finds most made-up sources in this field's noise. The header records both and the S/N at which 50 and 90 per cent
-of made-up sources are found.
-
-### Parents and children (`seg2d_region = parents`, `seg2d_children`, off by default)
-
-Detection, areas and ellipses from the fibres of the single exposures (aps_ifu_beam). It needs `seg2d_white_src: APS` and
-`seg2d_mode: sep`, and switches the patch map on. On a field with holes (more than 10% never
-observed) neither `parents` nor `segment` is used: ellipses on the interpolated image, with a warning.
-
-A **parent** is a connected region joined from: where a point source over a local plane is above its threshold, a disc of
-one beam on each, and where the light without a plane is above its threshold if that light is mostly smooth (half or more
-stays after a median over two beam widths; less means the wings of stars, which would join a whole star field). The two
-detections share the 0.5 false peaks per noise image. A point source that only one exposure shows (a star in a
-three-point dither) is kept when both arms show it. There is no deblending. The row is the smallest ellipse that holds
-every pixel of the region and a margin of one fibre (the seeing, when wider). The ellipse is what ExGal and Gal extract:
-no factor of 8, 3 or 0.5 (the patch map marks the row as an area). `seg2d_max_targets` only warns here.
-
-With `seg2d_children` a source inside a parent gets a patch of its own (a **child**: a disc of one beam and the margin)
-when it has a peak in each arm, lies one beam or more from a brighter child and the light dips between the two (a peak
-found on the slope of a galaxy is none). The parent keeps every pixel. Where the
-parent holds no smooth light, or is a star cluster (ten catalogued stars or more, and one per twenty beam areas), every
-such source is a child when there are two or more. On a galaxy only compact sources away from its middle are: stars and
-knots. A parent with a source that has no patch of its own is marked as a possible blend.
-
-A foreground star is cut from the galaxy patch with `seg2d_gaia_mode = catalog` and `seg2d_star_patches`; without a
-catalogue it is a child and the galaxy patch keeps its light.
-
-### Detected areas (`seg2d_region = segment`, off by default)
-
-With `seg2d_region: "segment"` the detection and the area of each seg2d patch come from aps_ifu_segment, in place of a
-SEP pass and an ellipse `seg2d_radii_factor` times the moments. It needs the APS white image (`seg2d_white_src: APS`)
-and `seg2d_mode: sep`.
-
-1. **Sky along the slit (blue arm, white image only).** Per exposure, the continuum left on the sky fibres, as a share of
-   the subtracted sky, is smoothed along the slit. It is applied only if, leaving one sky bundle out at a time, it
-   predicts the bundles better than no correction by more than the jackknife uncertainty of that gain. The error left
-   goes into the noise of large objects; a refused exposure gets the pooled value. Spectra are not changed.
-2. **Noise.** Local rms of the filtered exposure-difference images; with one exposure, the variance of the white image
-   with the shared-fibre factor. The filter is gap-aware (the kernel average of the data under it), and the only mask
-   is what lies outside the field outline.
-3. **Large objects first:** the median of the image in a circle of radius 2 PSF widths, no deblending.
-4. **Everything else:** SEP on the image minus that median, once without and once with its default deblending. The
-   detection at the centre of a large object is part of it.
-5. **Blends.** No spectrum is altered to separate sources and no pixel is taken from a region. Every region found without
-   deblending is a patch with all its pixels, or part of the large object it lies on. A component of it (or a detection on
-   a large object) is a patch of its own, sharing those pixels, only when the split is secure: its peak is more than one
-   PSF width from the others, stands above the highest saddle towards them by the detection threshold, and by 2 sigma in
-   the image of each arm separately (so never with one arm). Otherwise the region alone, flagged "possible blend".
-   Not yet used as evidence: a second secure redshift, a Gaia star with parallax or proper motion.
-6. **Area:** the region joined with one PSF-wide circle at the centre (the circle takes no pixel of another patch). It is
-   marked truncated where it touches the edge of the field. PSF: measured on the image, between 2.6 arcsec (the fibre)
-   and 5.
-
-Thresholds are the lowest, not below the Gaussian value, with at most 0.5 false detections per field on the
-exposure-difference images, counted where the real image shows no source: the rate says nothing about places on bright
-sources. `SEG2D_SUMMARY` records the thresholds, the detections on noise images that fall on real ones, and the gate of
-every exposure.
-
-**The table row** of a detected area carries the smallest ellipse around it (every pixel corner inside; `RA_icrs`,
-`DEC_icrs` are the centre of the ellipse, `A_world`, `B_world` its full axes), set after the field rules have run. ExGal
-and Gal extract that ellipse as it is, with no size factor, so a patch takes what else lies inside it: the log gives per
-patch the share of the ellipse outside the area and the other patch centres it holds. Exclusions use the type `M` rows,
-which cut every patch of the field, so they are only for what no patch should contain. What uses these columns sees the
-larger ellipse: the classification circle sits at its centre; the cube preview draws it; seg3d's "inside an existing
-patch" test should use the area instead (`aps_ifu_patchmap.PatchRegions.area_mask`; not yet changed there).
-
-The patch map (switched on with it) carries the areas (`AREA`, `RULE` = large or compact, `TRUNCATED`, `PARENT` = id
-of the patch it is inside, else 0, `BLEND`). Fluxes of a patch and of one inside it must not be added: they share
-spaxels. Rows
-without an area (the field row, seg3d rows, masks) are unchanged. Classification still extracts its own small circle.
-Not done: light weights in the spectra.
+Other ways to find and outline sources that were tried on the way (`segment`, `parents`, `coldhot`, `layered`, margins, a field-wide
+row, touching detections) stay in the code for comparisons (`aps_ifu_prepare.ifu_worker_prepare`, Python only) and have no setting.
 
 ### Fibre positions on the cube
 
 A single exposure has TARGRA/TARGDEC and FIBRERA/FIBREDEC. Where they agree, nothing is done. Where they differ
 (aps_ifu_positions) FIBRERA/FIBREDEC is used; the setting `fibre_placement: auto` takes the pair the cube itself was
-built with, `TARG` the other one, and `seg2d_region: contrast` always the pair of the cube. With `auto` or a region mode
+built with, `TARG` the other one; the local contrast always takes the pair of the cube. With `auto` or the local contrast
 the observation is reported, and the patch tables carry `APSPOSOF`, `APSPOSCU`, `APSPOSPL`, `APSPOSGE` (the pair the plate geometry supports),
 `APSPOSGA` (Gaia stars), `CASUVERS`, `CASUDATE` and `DATE-OBS`. The world coordinates of a cube are never changed: if
 the cube follows the wrong pair, its positions on the sky are off by `APSPOSOF`.
@@ -1724,25 +1219,3 @@ gap is properly masked.
 
 *For further information, bug reports, or feature requests open an
 issue on the PyAPS repository.*
-
-### Cold and hot (`seg2d_region = coldhot`, experimental, off by default)
-
-`aps_ifu_coldhot.py`. A cold pass (the image smoothed over 3 beams, no deblending) fixes the large objects; two that
-touch are split only where the smoothed light dips between them. A hot pass (the compact pass of `segment`) finds the
-small ones: inside a large object each is a child, which takes no pixel from it. Masked stars are taken off the
-exposure differences the noise is measured on. The settings (`aps_ifu_coldhot.PARAMS`) are placeholders: they are not
-tuned and nothing is measured with them.
-
-### Local contrast and emission lines (`seg2d_region = contrast`, off by default)
-
-Compact sources, extended light and emission lines in units of the noise measured between the exposures; one patch for
-a whole object, its knots as children: [aps_ifu_contrast.md](aps_ifu_contrast.md). `seg2d_lines` and `seg2d_touching`
-have no effect with it: the lines are always part of it, and splits are judged by their own dip.
-
-## Touching detections and the light of stars
-
-| Setting | Default | What it does |
-|---|---|---|
-| `--seg2d_star_radius` | `auto` | `auto`: `light` with `seg2d_region = contrast`, `catalog` otherwise. `light`: A star is masked only where its own point-like light shows on the white image, out to where it falls below the scatter round it. `catalog`: radius from magnitude and seeing. |
-| `--seg2d_lines` | `False` | The summed emission lines (no line list, no redshift) are searched at 0.5 false detections per field. A line region that lies in or touches the ellipse of a patch is a knot of it: that ellipse grows to enclose it, and the knot is a child patch (`--seg2d_line_children False`: no child row). One linked to nothing is its own patch. Linking is by position only. |
-| `--seg2d_touching` | `off` | `dip`: two touching detections are joined unless the smoothed light dips between them by more than 0.2 of the fainter peak and 3 times the noise. A fainter one that stays apart gets the smallest ellipse round its own pixels above the dip, plus a margin. |

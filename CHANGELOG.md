@@ -4,29 +4,53 @@ All notable changes to PyAPS are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR`, patch releases as `MAJOR.MINOR.PATCH`).
 
-## Unreleased (rr step 1)
-- **Redrock: `rr_profile measured` is now the default**, in every step that runs Redrock (MOS LR and HR, IFU preparation and Gal classification, SQUEzE). `APS_RR_PROFILE=legacy` (or `--rr_profile legacy`, or `rr_profile: legacy` in the script parameters file) brings the old behaviour back. On 503 held-back LR objects: right 292 -> 366, wrong without a warning 172 -> 24. For MOS, CHI2 and DELTACHI2 are on another scale than before; the header key `RRPROF` says which profile was used. See `doc/aps_rr.md`.
-- Redrock: an empty `rr_profile` (`rr_profile=''` in Python, `--rr_profile ''`) is now an error; before it meant "no profile". `none` and `off` are errors too, as before, in Python, on the command line of `aps_rr.py` and in `APS_RR_PROFILE`. Use `legacy`. Not changed: an empty `APS_RR_PROFILE`, and `None` in Python or for `aps_ifu_prepare.py` and `aps_squeze.py`, mean the default; in the script parameters file an empty key or `none` means the default and `off` means `legacy`.
+## [2.1.0] - unreleased (2.1.0rc1)
+
+All changes since 2.0. The summary says what differs with the shipped settings; the record below has every change with its date and reason.
+
+### Summary
+
+**On by default**
+
+- **LIFU, seg2d:** sources are found by local contrast in white light and by their emission lines, from the fibres of the single exposures, with thresholds
+  from the measured noise. An object is one patch of its own shape; its knots are patches inside it. Moving Gaia stars are masked first
+  (`seg2d_star_mask`). Before: one SEP pass on the white image, and ellipses. `doc/aps_ifu_contrast.md`, `doc/aps_ifu_gaia.md`
+- **LIFU, seg3d:** a new search for sources with two or more emission lines on the sky that no patch covers. Its finds are patches
+  (`flag = 3`) with class, redshift and products like every other. It replaces the search on the binned cube.
+  `doc/aps_ifu_seg3d_residual.md`
+- Both are for LR and HR, and need full dithering. With more than 10 % of the field unobserved, seg2d uses the SEP pass and seg3d is skipped, with a line in the log.
+  An mIFU bundle is one patch, classified and analysed as a LIFU patch.
+- **Redrock, all modes:** the settings measured on objects with public redshifts. On 503 held-back LR objects: right 292 -> 366, wrong without a
+  warning 172 -> 24. For MOS, CHI2 and DELTACHI2 are on another scale than before. `doc/aps_rr.md`
+- **Emission lines and stellar kinematics (IFU and MOS):** widths, fluxes and errors corrected; some columns change meaning. H-alpha and [N II] in high-resolution products.
+- **IFU cubes:** arm cubes of different size, places of fibres, noise of summed spaxels, bins.
+- **FERRE:** incomplete runs are never merged; calibrated errors; new meaning of `FLAG_FR`; metallicity columns `MH`.
+- **High-resolution red arm:** the mask at its end starts at 6765 A.
+
+**Settings.** Every one is explained in `doc/CONFIGURATION.md`. The settings files of all modes have the same keys.
+
+- *Added:* `seg2d_star_mask`, `seg2d_line_children`, `seg2d_single_line_patches`, `seg2d_own_line_knots`, `cube_pm_fix`, `fibre_placement`, `BIAS_PPXF`,
+  `EMI_TIE_MODE`, `TARGET_SNR_SCALE` (settings files of the modes); `IFU_patch_workers`, `pca_grids_FR`, `regrid_FR`, `wd_nomask_FR` (script parameters).
+- *New meaning:* `seg3d` now switches the new search. In 2.0 it switched the search on the cube.
+- *Changed value:* LIFU `seg2d_white_src` `weave` -> `APS`, `seg3d` `True` (new meaning); mIFU `seg2d_extract` and `seg2d_exclude_ctarg` `False`;
+  high resolution `LMAX_EMI` 6400 -> 8600.
+- *Removed:* every other `seg3d_*` key. What they set is switched in the code only (`aps_ifu_prepare.CUBE_SEG3D`, off).
+- *Named in the record below but in no release, and not settings any more:* `seg2d_region`, `seg2d_mode`, `seg2d_aps_thresh`, `seg2d_deblend_mode`,
+  `seg2d_deblend_params`, `seg2d_gaia_mode` and the other `seg2d_*` options, `patch_map`, `--exclusive_spaxels`, `seg3d_residual` (now `seg3d`), `rr_profile` and `APS_RR_PROFILE`.
+- A removed key in an existing settings file, script parameters file or command is named in the log and ignored.
+
+**To do when updating:** products of LIFU fields, and all products with emission lines, made before must not be mixed with new ones. Bring the new keys into
+`configs/script_params.yaml` (`doc/CONFIGURATION.md`); an old file works too.
+
+### Record: Redrock (2026-12-28 to 2026-12-30)
+
 - Redrock: if the header of the first file cannot be read, the read is tried once more. If that fails too and the run still goes on, it uses the settings without a profile, and the product now says `RRPROF = none` (it said `measured`).
-- Redrock: options rr_swap_rule (off/flag/keep) and rr_gap_cut; mark is ZWARN bits 2 and 27 (`choose` sets bit 28); rr_arm_balance (default on); rr_class_hint and rr_astrom_hint (off/warn/choose); DELTACHI2 recomputed after a swap. Off by default.
+- Redrock: options rr_swap_rule (off/flag/keep) and rr_gap_cut; mark is ZWARN bits 2 and 27 (`choose` sets bit 28); rr_arm_balance (default on); rr_class_hint and rr_astrom_hint (off/warn/choose); DELTACHI2 recomputed after a swap.
 - Redrock: `rr_astrom_hint` never acted: it looked for the files without their folder. Fixed.
-- Redrock: `rr_solver tied` (shared template coefficients plus level terms per arm and CCD), `rr_sky_var` (variance and shapes of the sky residuals from the sky fibres, MOS), `rr_swap_rule none`, `rr_conflict_cut`, and `rr_profile measured`, which sets them per observing mode.
-- Redrock: `rr_dust star|all`: Galactic dust in the templates (a fitted E(B-V) with the SFD map value as a prior of bounded weight, so that a wrong map near the Galactic plane does not decide the answer). Without it the tied solver took reddened stars for QSOs at high redshift. Part of `rr_profile measured`.
-- Redrock: `rr_range_prior`: classes compared by chi2 + 2 ln(redshift range searched), so that a faint star does not lose to the many more trials of the other classes. Part of `rr_profile measured`.
+- Redrock: `rr_solver tied` (shared template coefficients plus level terms per arm and CCD), `rr_sky_var` (variance and shapes of the sky residuals from the sky fibres, MOS), `rr_swap_rule none`, `rr_conflict_cut`; the measured settings choose them per observing mode.
+- Redrock: `rr_dust star|all`: Galactic dust in the templates (a fitted E(B-V) with the SFD map value as a prior of bounded weight, so that a wrong map near the Galactic plane does not decide the answer). Without it the tied solver took reddened stars for QSOs at high redshift. On by default.
+- Redrock: `rr_range_prior`: classes compared by chi2 + 2 ln(redshift range searched), so that a faint star does not lose to the many more trials of the other classes. On by default.
 - Redrock: header keys that say how a product was made (`RRPROF`, `RRSOLVER`, ...); the options of one call no longer act on later calls; the tied solver also runs for one arm; the CCD step is never put on a telluric band; fallback conflicts are marked whatever the chi2 gap; `rr_swap_rule none` keeps bit 20.
-- `rr_profile` reaches the IFU preparation and SQUEzE steps, and is an optional key of the script parameters file.
-
-## Unreleased
-
-### Changed (IFU: the cube-based seg3d is off in the LIFU settings, 2026-12-30)
-
-- `configs/ExGal_configs/LIFU*.json`: `seg3d` "True" -> "False". Its detections could not be confirmed
-  reliably. It stays available by setting.
-
-### Added (IFU: seg3d on what seg2d leaves, 2026-12-30)
-
-- `seg3d_residual` (off by default): sources with two or more emission lines on the sky that no seg2d patch covers, from the fibres of
-  the single exposures. Writes its own list `<head>_seg3d_residual.fits`; no patch is changed. `doc/aps_ifu_seg3d_residual.md`.
 
 ### Fixed (FERRE: runs of ferre.x that do not finish, 2026-12-30)
 
@@ -57,7 +81,7 @@ All notable changes to PyAPS are documented here. The format follows
   whose two velocities are more than 100 km/s apart.
 - FERRE on mIFU data uses the MOS grids when there is no mIFU grid, and says so in the log (4.6).
 
-### Added (IFU: `seg2d_region = contrast`, off by default, 2026-12-29; doc/aps_ifu_contrast.md)
+### Added (IFU: the local contrast, `seg2d_region = contrast`, 2026-12-29; doc/aps_ifu_contrast.md)
 
 - SEP on local-contrast images at four scales, in units of the noise measured between the exposures and sent through
   the same filter; a second pass for extended light above the dedicated sky fibres.
@@ -76,13 +100,6 @@ All notable changes to PyAPS are documented here. The format follows
   subtraction, both measured where exposures overlap. The noise between the fibres falls by 10 to 40 %.
 - The redshift of a part of an object is held against that of the object (`aps_ifu_parentz.py`; columns `PARENTZ` and
   `DCHI2PZ` of the patch map).
-
-### Changed (IFU, 2026-12-30)
-
-- With the shipped settings seg2d works as before 2026-12-29: `seg2d_star_mask`, `seg2d_star_radius` (`auto`: only with
-  `seg2d_region = contrast`), `seg2d_exposure_scale`, `seg2d_whole_field`, `seg2d_lines` and `seg2d_touching` are off.
-  All can be set in the pipeline settings. So can `cube_pm_fix` (off) and `fibre_placement`
-  (`FIBRE`, `auto` = the pair of columns the cube was built with, `TARG`).
 
 ### Fixed (IFU, 2026-12-30)
 

@@ -2,7 +2,7 @@
 
 A saved, repeatable Gaia DR3 catalogue for one field, and the rules that say which sources are stars.
 
-Used by the IFU preparation with `seg2d_gaia_mode = catalog` (`aps_ifu_gaia.md`).
+Used by the star mask of the IFU preparation (`seg2d_star_mask`, `aps_ifu_gaia.md`).
 
 ## 1. The catalogue
 

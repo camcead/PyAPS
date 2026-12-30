@@ -62,7 +62,7 @@ from PyAPS.aps_utils import (
     print_args,
     str2bool,
 )
-from PyAPS.aps_common_args import build_common_parser, resolve_common_args
+from PyAPS.aps_common_args import build_common_parser, resolve_common_args, without_removed_options
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
 from PyAPS import MOSExGalPrepare as MOSExGalPrepare
 from PyAPS import ExGalPrepare as ExGalPrepare
@@ -265,11 +265,12 @@ Usage for interactive debugging
 
 ########################################
 
+# What 2.1 replaced stays in the code for comparisons. It is switched here and is no setting:
+SEG2D_REGION = "contrast"       # 'ellipse': one SEP pass, the method before; it still serves where contrast cannot be used (holes)
+CUBE_SEG3D = False              # the search for lines on the cube (aps_ifu_seg3d); `seg3d` is the search on what seg2d leaves
+
+
 # Function to convert multidimensional column to CSV
-def _float_or_none(value):
-    return None if str(value).strip().upper() == "NONE" else float(value)
-
-
 def _record_seg3d_failure(path, message):
     """the candidate file of a failed seg3d run: no rows, and the reason in its header (SEG3DERR)"""
     table = aps_ifu_seg3d.candidates_to_table([], None)
@@ -695,7 +696,7 @@ class ifu_seg2d ():
             self.region = 'ellipse'
         if self.region != 'ellipse':
             assert str(white_src).upper().replace(" ", "") == 'APS' and white_images is None and self.mode == 'sep', \
-                "seg2d_region = %s needs seg2d_white_src = APS and seg2d_mode = sep" % self.region
+                "the area '%s' needs seg2d_white_src = APS and the sep segmentation" % self.region
         # 'auto': on (and by the light of the star) with region = contrast, which is made for it; else off
         contrast = self.region == 'contrast'
         star_mask = contrast if str(star_mask).strip().lower() == 'auto' else str2bool(star_mask)
@@ -2391,7 +2392,7 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
     spaxel_weighted_lsf=True, patch_errors=None, field_rules=None, class_at=(), rr_profile=None, parents=(), parent_check=None):
     """
     rr_profile : str, optional
-        Redrock settings profile (aps_rr --rr_profile); None: $APS_RR_PROFILE or measured; legacy: as before.
+        Redrock settings profile; None: the one of aps_rr. No setting.
     patch_errors : list, optional
         Gets one entry per patch without a redshift (see aps_ifu_patch_status).
     class_at : list of (aperture, ra, dec)
@@ -2662,7 +2663,7 @@ def ifu_worker_prepare(
     user_patch=False,
     seg2d=False,
     seg2d_white_images=None,
-    seg2d_white_src="weave",
+    seg2d_white_src="APS",
     seg2d_aps_thresh=2.5,
     seg2d_mode="sep",
     seg2d_false_rate=0.5,
@@ -2671,7 +2672,8 @@ def ifu_worker_prepare(
     seg2d_exclude_ctarg=True,
     seg2d_mask_stars=True,
     seg2d_gaia_mode="off",
-    seg2d_star_mask="auto",
+    # with the contrast mode: moving Gaia stars are masked before the detection
+    seg2d_star_mask=True,
     seg2d_exposure_scale=False,
     seg2d_keep_star_pixels=False,
     seg2d_whole_field=False,
@@ -2693,10 +2695,13 @@ def ifu_worker_prepare(
     seg2d_max_targets=150,
     seg2d_deblend_mode="auto",
     seg2d_deblend_params=None,
-    # --- seg3d: optional 3D matched-filter emission-line detection ---
+    # LIFU: sources with two or more emission lines on the sky that no seg2d patch covers (aps_ifu_seg3d_residual); they are patches
+    # with flag 3, listed in <headname>_seg3d_residual.fits
+    seg3d=True,
+    # --- cube_seg3d and seg3d_*: the matched filter on the cube, before 2.1. No settings; cube_seg3d None: CUBE_SEG3D ---
     # (see aps_ifu_seg3d.py module docstring). Opt-in, additive: never
     # touches patch_file/patch_table/classification. Runs independently of
-    # seg2d (default seg2d output is unchanged either way); when both run
+    # seg2d (seg2d output is unchanged either way); when both run
     # in the same call, the diagnostic figure compares them.
     #
     # sens_corr/mask_gaps/safe_mask_gaps/tellurics/vacuum: these are the
@@ -2713,7 +2718,7 @@ def ifu_worker_prepare(
     safe_mask_gaps=True,
     tellurics=False,
     vacuum=False,
-    seg3d=False,
+    cube_seg3d=None,
     # seg3d_lmin/lmax: clip of the searched range; None = the whole range of every arm, each on its own grid
     seg3d_lmin=None,
     seg3d_lmax=None,
@@ -2727,8 +2732,7 @@ def ifu_worker_prepare(
     # seg3d_merge: auto-merge 'obvious' (SNR >= seg3d_merge_min_snr) 3D-only
     # candidates into the real patch table as auxiliary targets. Requires
     # seg2d=True (there must be a patch table to merge into) -- a no-op
-    # with a warning otherwise. Default False: 2D SExtractor alone remains
-    # the pipeline default; seg3d and seg3d_merge are both opt-in.
+    # with a warning otherwise.
     seg3d_merge=False,
     seg3d_merge_min_snr=10.0,
     seg3d_merge_min_purity=0.9,
@@ -2778,14 +2782,14 @@ def ifu_worker_prepare(
     # off: every seg3d patch is the circle of seg3d_merge_aperture_arcsec; on: its outline is measured on the
     # candidate's own narrow-band image (aps_ifu_seg3d.add_outlines)
     seg3d_merge_outline=False,
-    # sources with two or more emission lines on the sky that no seg2d patch covers (aps_ifu_seg3d_residual)
-    seg3d_residual=False,
     # off: the ExGal and Gal stages take the ellipses of the patch table; on: the spaxels of every patch are also
     # written to <headname>_patchmap.fits, which those stages read (aps_ifu_patchmap)
     patch_map=False,
     # 'ellipse' (today): a patch is an ellipse seg2d_radii_factor x the detection, enlarged again by ExGal for single
     # targets; 'segment': detection and areas of aps_ifu_segment, carried by the patch map
-    seg2d_region='ellipse',
+    # contrast: LIFU, doc/aps_ifu_contrast.md; not used (as with ellipse) on mIFU, a field with holes or without extraction.
+    # None: SEG2D_REGION
+    seg2d_region=None,
     seg2d_margin=False,
     seg2d_children=False,
     seg2d_star_patches=False,
@@ -2947,6 +2951,22 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     preparation_mode = (patch_file is None)
 
+    seg2d_region = SEG2D_REGION if seg2d_region is None else seg2d_region
+    cube_seg3d = CUBE_SEG3D if cube_seg3d is None else cube_seg3d
+    holes = aps_ifu_collapse.hole_fraction(infiles) if (seg2d or cube_seg3d) else 0.0
+    holey = holes > aps_ifu_collapse.MAX_HOLE_FRACTION
+    # The contrast mode is the default: where it cannot be used everything is done as with seg2d_region = ellipse.
+    if seg2d_region == "contrast":
+        why = ("no segmentation in this run" if not (seg2d and preparation_mode and seg2d_extract)
+               else "an mIFU bundle is one patch" if _one_bundle(infiles)
+               else "%.0f%% of the field was not observed" % (100 * holes) if holey
+               else "it needs seg2d_white_src = APS" if seg2d_white_images is not None
+               or str(seg2d_white_src).upper().replace(" ", "") != "APS" else None)
+        if why:
+            print("INFO: seg2d: no search by local contrast and emission lines: %s" % why)
+            seg2d_region = "ellipse"
+    seg2d_star_mask = bool(seg2d_star_mask) and seg2d_region == "contrast"
+
     # Quality flag of the sky subtraction, from the sky fibres of the single exposures (a flag only).
     try:
         aps_ifu_skyqc.report(infiles, outpath, headname)
@@ -2966,12 +2986,10 @@ def ifu_worker_prepare(
         assert Path(patch_file).exists(), f"Patch file not found: {patch_file}"
 
     # Holes (missing dither steps): seg3d needs observed data, and interpolated data cannot support a split.
-    holes = aps_ifu_collapse.hole_fraction(infiles) if (seg2d or seg3d) else 0.0
-    holey = holes > aps_ifu_collapse.MAX_HOLE_FRACTION
     if holey:
         print(f"WARNING: {100 * holes:.0f}% of the field was not observed: seg2d on the interpolated white image, "
               "nothing split, no seg3d")
-        seg3d = False
+        cube_seg3d = False
         seg2d_white_src, seg2d_white_images, seg2d_mode, seg2d_deblend_mode = "APS", None, "sep", "fixed"
 
     # ------------------------------------------------------------------
@@ -2997,9 +3015,7 @@ def ifu_worker_prepare(
     # 3. 2D segmentation (preparation mode only)
     # ------------------------------------------------------------------
     area_regions, map_extra = [], None
-    if seg2d_region != 'ellipse' and not patch_map:
-        print("INFO: seg2d_region = %s needs the patch map: patch_map is switched on" % seg2d_region)
-        patch_map = True
+    patch_map = patch_map or seg2d_region != 'ellipse'          # its patches are areas, not ellipses
     field_rules, class_at, parents, parent_check = None, (), (), []
     if seg2d:
         print("INFO: Running 2D segmentation...")
@@ -3077,7 +3093,7 @@ def ifu_worker_prepare(
     #     what qualifies and how provenance is tracked.
     # ------------------------------------------------------------------
     seg3d_error = None     # a failure of seg3d fails the step, after the patch files are written
-    if seg3d:
+    if cube_seg3d:
         print("INFO: Running 3D matched-filter segmentation (seg3d)...")
         try:
             star_labels = {} if field_rules is None else dict(star_field=field_rules)
@@ -3179,17 +3195,32 @@ def ifu_worker_prepare(
             traceback.print_exc()
             _record_seg3d_failure(Path(outpath) / f"{headname}_seg3d_candidates.fits", seg3d_error)
 
-    if seg3d_residual and seg2d:            # beside the patch table, which it does not change
+    # It needs the areas of the contrast mode: with ellipses only (also when that mode failed) the sources of seg2d
+    # themselves would be found again.
+    contrast_done = seg2d and seg2d_region == "contrast" and getattr(ifu_seg2d_out, "segment_info", None) is not None
+    if seg3d and contrast_done:
         try:
-            aps_ifu_seg3d_residual.run(
+            residual_list = aps_ifu_seg3d_residual.run(
                 infiles, headname, outpath, [a["region"] for a in area_regions if a.get("region") is not None],
                 getattr(ifu_seg2d_out, "star_discs", ()), holes, sens_corr=sens_corr, mask_gaps=mask_gaps,
                 safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio)
+            if residual_list is not None:
+                table, new_areas = aps_ifu_seg3d_residual.add_patches(
+                    residual_list, ifu_seg2d_out.patch_table, area_regions, class_ntop)
+                if new_areas:
+                    fits.table_to_hdu(table).writeto(str(patch_file), overwrite=True, checksum=True)
+                    ifu_seg2d_out.patch_table = table
+                    area_regions = [*area_regions, *new_areas]
+                    class_at = [*class_at, *((a["aperture"], *a["class_at"]) for a in new_areas)]
+                    parents = [*parents, *((a["aperture"], a["parent_aperture"]) for a in new_areas
+                                           if a["parent_aperture"] is not None)]
+                print("INFO: seg3d: %d patch(es) added to the patch table (flag=%d)" % (
+                    len(new_areas), aps_ifu_seg3d.SEG3D_PROVENANCE_FLAG))
         except Exception as exc:
-            print("WARNING: seg3d_residual failed: %s: %s" % (type(exc).__name__, exc))
+            print("WARNING: seg3d failed: %s: %s" % (type(exc).__name__, exc))
             traceback.print_exc()
-    elif seg3d_residual:
-        print("WARNING: seg3d_residual needs seg2d in the same run: not searched")
+    elif seg3d and seg2d:
+        print("INFO: seg3d: not searched (it needs a LIFU field with full dithering and the patches of the contrast mode)")
 
     # ------------------------------------------------------------------
     # 4. Classification (preparation mode only)
@@ -3378,40 +3409,6 @@ After this script completes, run in parallel:
 import argparse
 
 
-def _false_rate_arg(value):
-    """argparse type of --seg2d_false_rate: a positive number, or 'off' (returned as None)."""
-    if str(value).strip().lower() in ('off', 'none'):
-        return None
-    number = float(value)
-    if not number > 0:
-        raise ValueError("--seg2d_false_rate must be positive or 'off'")
-    return number
-
-
-def _aps_thresh_arg(value):
-    """argparse type of --seg2d_aps_thresh: a positive number, or 'calibrate' (returned as None)."""
-    text = str(value).strip().lower()
-    if text == 'calibrate':
-        return None
-    number = float(text)
-    if not number > 0:
-        raise ValueError("--seg2d_aps_thresh must be positive or 'calibrate'")
-    return number
-
-
-def _auto_or_bool(value):
-    """argparse type: 'auto', or a bool as str2bool reads it"""
-    return "auto" if str(value).strip().lower() == "auto" else str2bool(value)
-
-
-def _deblend_mode_arg(value):
-    """argparse type of --seg2d_deblend_mode: 'fixed' or 'auto' (anything else is an error, not a silent default)"""
-    try:
-        return aps_ifu_deblend.parse_mode(value)
-    except ValueError as e:
-        raise argparse.ArgumentTypeError(str(e))
-
-
 def ifu_runner(options=None):
 
     parser = build_common_parser(
@@ -3430,113 +3427,34 @@ def ifu_runner(options=None):
             (("--patch_file",), dict(type=none_or_str, default=None)),
             (("--seg2d",), dict(type=str2bool, default=False)),
             (("--seg2d_white_images",), dict(type=none_or_str, default=None)),
-            (("--seg2d_white_src",), dict(type=none_or_str, default="weave")),
-            (("--seg2d_aps_thresh",), dict(type=_aps_thresh_arg, default=2.5,
-                help="threshold on the APS white image of a full-coverage cube when --seg2d_ext_thresh is "
-                     "None: a number (default 2.5) or 'calibrate' (per-image calibration)")),
-            (("--seg2d_mode",), dict(type=str, default="sep", choices=("sep", "layered"),
-                help="'sep' (default): one SEP pass; 'layered': large objects first (needs seg2d_white_src APS)")),
-            (("--seg2d_false_rate",), dict(type=_false_rate_arg, default=0.5,
-                help="layered mode: false detections per field that set the threshold on the field's noise images, "
-                     "or 'off' for the fixed value of --seg2d_aps_thresh")),
+            (("--seg2d_white_src",), dict(type=none_or_str, default="APS")),
             (("--seg2d_search_gaia",), dict(type=str2bool, default=True)),
             (("--seg2d_extract",), dict(type=str2bool, default=True)),
             (("--seg2d_exclude_ctarg",), dict(type=str2bool, default=True)),
             (("--seg2d_mask_stars",), dict(type=str2bool, default=True)),
-            (("--seg2d_gaia_mode",), dict(type=str, default="off", choices=("off", "catalog"),
-                help="'off' (default): the earlier Gaia options; 'catalog': saved Gaia DR3 catalogue, stars kept "
-                     "as targets and cut only from other apertures (doc/aps_ifu_gaia.md)")),
-            (("--seg2d_exposure_scale",), dict(type=str2bool, default=False,
-                help="APS white image: where the exposures of a cube differ, detect on an image with them brought "
-                     "to one level and smoothed (aps_ifu_expscale); spectra and fluxes are not changed")),
-            (("--seg2d_star_mask",), dict(type=_auto_or_bool, default="auto",
-                help="auto: on with seg2d_region = contrast, else off. LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an "
-                     "extended source is excluded from every spectrum (doc/aps_ifu_gaia.md)")),
-            (("--seg2d_touching",), dict(type=str, default="off", choices=("off", "dip"),
-                help="'dip': join touching detections the light hardly dips between, and size a fainter one that "
-                     "stays apart by its own light above the dip")),
-            (("--seg2d_star_radius",), dict(type=str, default="auto", choices=("auto", "light", "catalog"),
-                help="auto: light with seg2d_region = contrast, else catalog. 'light': mask a star only where its point-like light shows, as far as it shows")),
-            (("--seg2d_lines",), dict(type=str2bool, default=False,
-                help="add a patch where the emission lines show a source the white image does not")),
+            (("--seg2d_star_mask",), dict(type=lambda v: str(v).strip().lower() == "auto" or str2bool(v), default=True,
+                help="LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an extended source is "
+                     "excluded from every spectrum (doc/aps_ifu_gaia.md)")),
             (("--seg2d_line_children",), dict(type=str2bool, default=True,
                 help="a line knot of a galaxy also gets its own patch row, child of that patch")),
             (("--seg2d_single_line_patches",), dict(type=str2bool, default=False,
-                help="seg2d_region = contrast: a source that only one emission line shows, and the white light does "
+                help="a source that only one emission line shows, and the white light does "
                      "not, is a patch (True) or an entry of <head>_seg2d_candidates.fits without a patch (False)")),
             (("--seg2d_own_line_knots",), dict(type=str2bool, default=True,
-                help="seg2d_region = contrast: a source of a single line inside an object that shows the same line at "
+                help="a source of a single line inside an object that shows the same line at "
                      "three other places or more is a patch, child of that object")),
-            (("--seg2d_keep_star_pixels",), dict(type=str2bool, default=False,
-                help="keep the pixels of the masked stars in ExGal and Gal (never in sizing or classification)")),
-            (("--seg2d_whole_field",), dict(type=str2bool, default=False,
-                help="LIFU: ExGal and Gal take the whole field for a patch whose ellipse covers more than "
-                     "--seg2d_whole_field_share of it")),
-            (("--seg2d_whole_field_share",), dict(type=float, default=0.5)),
-            (("--seg2d_whole_field_sources",), dict(type=str2bool, default=True,
-                help="whether the pixels of other sources outside that ellipse are part of the whole-field analysis")),
-            (("--seg2d_field_target",), dict(type=str, default="current", choices=("current", "galaxy"),
-                help="'galaxy': keep the whole-field target when a galaxy fills the field")),
-            (("--seg2d_galaxy_table",), dict(type=none_or_str, default=None,
-                help="table of galaxies (ra, dec, d26 in arcmin, ba, pa) for the galaxy rule")),
-            (("--seg2d_star_chi2_margin",), dict(type=float, default=9.0,
-                help="a star beats a galaxy class also when its chi2 is within this of the best (default 9; 0: only when best)")),
             (("--seg2d_ext_thresh",), dict(type=none_or_str, default=2.5)),
             (("--seg2d_minarea",), dict(type=none_or_str, default=400.0)),
             (("--seg2d_deblend_nthresh",), dict(type=none_or_str, default=4)),
-            (("--seg2d_deblend_mode",), dict(type=_deblend_mode_arg, default="auto",
-                help="fixed = sep deblending with --seg2d_deblend_nthresh only; auto = also split blends of "
-                     "point sources in a crowded field (default)")),
-            (("--seg2d_deblend_params",), dict(type=str, default="none",
-                help="thresholds of the auto mode that differ from the defaults, name=value,name=value without "
-                     "spaces (names: aps_ifu_deblend.AUTO_PARAMS, e.g. gate_min_compact=8,min_separation=1.2)")),
             (("--seg2d_radii_factor",), dict(type=float, default=7.0)),
-            (("--seg2d_max_targets",), dict(type=int, default=150)),
-            (("--seg3d",), dict(type=str2bool, default=False)),
-            (("--seg3d_lmin",), dict(type=_float_or_none, default=None)),
-            (("--seg3d_lmax",), dict(type=_float_or_none, default=None)),
-            (("--seg3d_threshold",), dict(type=float, default=6.0)),
-            (("--seg3d_spatial_bin",), dict(type=int, default=4)),
-            (("--seg3d_min_npix",), dict(type=int, default=3)),
-            (("--seg3d_sky_mask_min_A",), dict(type=none_or_str, default=None)),
-            (("--seg3d_continuum_method",), dict(type=none_or_str, default="median")),
-            (("--seg3d_ivar_calibration",), dict(type=none_or_str, default="per-wave")),
-            (("--seg3d_fig",), dict(type=str2bool, default=True)),
-            (("--seg3d_merge",), dict(type=str2bool, default=False)),
-            (("--seg3d_merge_min_snr",), dict(type=float, default=10.0)),
-            (("--seg3d_merge_min_purity",), dict(type=float, default=0.9)),
-            (("--seg3d_merge_aperture_arcsec",), dict(type=float, default=2.0)),
-            (("--seg3d_merge_group_min_lines",), dict(type=none_or_str, default=2)),
-            (("--seg3d_merge_group_min_snr",), dict(type=float, default=10.0)),
-            (("--seg3d_merge_group_min_n_trust",), dict(type=int, default=3)),
-            (("--seg3d_group_radius_px",), dict(type=float, default=0.0)),
-            (("--seg3d_merge_extreme_safety_margin",), dict(type=none_or_str, default=1.1)),
-            (("--seg3d_merge_outline",), dict(type=str2bool, default=False)),
-            (("--seg3d_residual",), dict(
-                type=str2bool, default=False,
-                help="search the sky that no seg2d patch covers for sources with two or more emission lines "
-                     "(needs seg2d_region = contrast; writes a list of its own, changes no patch)")),
-            (("--patch_map",), dict(type=str2bool, default=False)),
-            (("--seg2d_region",), dict(type=str, default="ellipse", choices=("ellipse", "segment", "parents", "coldhot", "contrast"))),
-            (("--seg2d_margin",), dict(type=str2bool, default=False)),
-            (("--seg2d_children",), dict(type=str2bool, default=False,
-                help="with seg2d_region=parents: a patch for every secure source inside a parent whose light is in "
-                     "small sources or that is a star crowd; galaxies are not split")),
-            (("--seg2d_star_patches",), dict(type=str2bool, default=False,
-                help="with seg2d_gaia_mode=catalog: cut a point-like star only from an extended patch that holds it, "
-                     "and give every star that is cut a patch of its own")),
-            (("--seg2d_fibre_noise",), dict(type=str2bool, default=False,
-                help="record the fibre noise, gains and bad fibres of the single exposures in the seg2d summary")),
-            (("--seg2d_beam",), dict(type=str2bool, default=False,
-                help="also write <head>_beam_sources.fits: point sources fitted over a local plane, with the noise "
-                     "of seg2d_fibre_noise; the patch table is not changed")),
+            (("--seg3d",), dict(type=str2bool, default=True,
+                help="LIFU with full dithering: sources with two or more emission lines on the sky that no patch of seg2d covers become "
+                     "patches as well (doc/aps_ifu_seg3d_residual.md)")),
             (("--class_patch",), dict(type=str2bool, default=False)),
             (("--class_templates",), dict(type=none_or_str, default=None)),
             (("--class_templates_ARC",), dict(type=none_or_str, default=None)),
             (("--class_ntop",), dict(type=int, default=1)),
             (("--class_z_rad",), dict(type=float, default=1.5)),
-            (("--rr_profile",), dict(type=none_or_str, default=None,
-                                     help="Redrock settings profile (see aps_rr --rr_profile). Default: $APS_RR_PROFILE or measured; legacy: as before.")),
             (("--IFU_config_dir",), dict(type=none_or_str, default=None)),
             (("--mp_prep",), dict(type=int, default=1)),
             (("--user_patch",), dict(type=str2bool, default=False)),
@@ -3549,7 +3467,7 @@ def ifu_runner(options=None):
     # ------------------------------------------------------------------
     args = None
     if len(sys.argv) > 1:
-        args = parser.parse_args()
+        args = parser.parse_args(without_removed_options(sys.argv[1:]))
     else:
         print("No command-line arguments — running DEMO/DEBUG mode")
         args = parser.parse_args(options)
@@ -3578,9 +3496,6 @@ def ifu_runner(options=None):
                version=aps_constants.__aps_ifu_version__,
                path=outpath, headname=args.headname)
 
-    seg3d_sky_mask_min_A = (float(args.seg3d_sky_mask_min_A)
-                             if args.seg3d_sky_mask_min_A is not None else None)
-
     # seg2d_ext_thresh/minarea/deblend_nthresh: None -> auto-estimate (see
     # ifu_seg2d.__init__ and aps_ifu_seg3d.estimate_seg2d_params); a given
     # value arrives here as a string (none_or_str doesn't itself parse
@@ -3591,10 +3506,6 @@ def ifu_runner(options=None):
     seg2d_ext_thresh_val = _none_or_float(args.seg2d_ext_thresh)
     seg2d_minarea_val = _none_or_float(args.seg2d_minarea)
     seg2d_deblend_nthresh_val = _none_or_float(args.seg2d_deblend_nthresh)
-    seg3d_merge_group_min_lines_val = (None if args.seg3d_merge_group_min_lines is None
-                                        else int(args.seg3d_merge_group_min_lines))
-    seg3d_merge_extreme_safety_margin_val = (None if args.seg3d_merge_extreme_safety_margin is None
-                                              else float(args.seg3d_merge_extreme_safety_margin))
 
     # ------------------------------------------------------------------
     prep = ifu_worker_prepare(
@@ -3611,70 +3522,24 @@ def ifu_runner(options=None):
         seg2d=args.seg2d,
         seg2d_white_images=seg2d_white_images,
         seg2d_white_src=args.seg2d_white_src,
-        seg2d_aps_thresh=args.seg2d_aps_thresh,
-        seg2d_mode=args.seg2d_mode,
-        seg2d_false_rate=args.seg2d_false_rate,
         seg2d_search_gaia=args.seg2d_search_gaia,
         seg2d_extract=args.seg2d_extract,
         seg2d_exclude_ctarg=args.seg2d_exclude_ctarg,
         seg2d_mask_stars=args.seg2d_mask_stars,
-        seg2d_gaia_mode=args.seg2d_gaia_mode,
         seg2d_star_mask=args.seg2d_star_mask,
-        seg2d_exposure_scale=args.seg2d_exposure_scale,
-        seg2d_keep_star_pixels=args.seg2d_keep_star_pixels,
-        seg2d_whole_field=args.seg2d_whole_field,
-        seg2d_whole_field_share=args.seg2d_whole_field_share,
-        seg2d_whole_field_sources=args.seg2d_whole_field_sources,
-        seg2d_touching=args.seg2d_touching,
-        seg2d_star_radius=args.seg2d_star_radius,
-        seg2d_lines=args.seg2d_lines,
         seg2d_line_children=args.seg2d_line_children,
         seg2d_single_line_patches=args.seg2d_single_line_patches,
         seg2d_own_line_knots=args.seg2d_own_line_knots,
-        seg2d_field_target=args.seg2d_field_target,
-        seg2d_galaxy_table=args.seg2d_galaxy_table,
-        seg2d_star_chi2_margin=args.seg2d_star_chi2_margin,
         seg2d_ext_thresh=seg2d_ext_thresh_val,
         seg2d_minarea=seg2d_minarea_val,
         seg2d_deblend_nthresh=seg2d_deblend_nthresh_val,
-        seg2d_deblend_mode=args.seg2d_deblend_mode,
-        seg2d_deblend_params=args.seg2d_deblend_params,
         seg2d_radii_factor=args.seg2d_radii_factor,
-        seg2d_max_targets=args.seg2d_max_targets,
         seg3d=args.seg3d,
-        seg3d_lmin=args.seg3d_lmin,
-        seg3d_lmax=args.seg3d_lmax,
-        seg3d_threshold=args.seg3d_threshold,
-        seg3d_spatial_bin=args.seg3d_spatial_bin,
-        seg3d_min_npix=args.seg3d_min_npix,
-        seg3d_sky_mask_min_A=seg3d_sky_mask_min_A,
-        seg3d_continuum_method=args.seg3d_continuum_method,
-        seg3d_ivar_calibration=args.seg3d_ivar_calibration,
-        seg3d_fig=args.seg3d_fig,
-        seg3d_merge=args.seg3d_merge,
-        seg3d_merge_min_snr=args.seg3d_merge_min_snr,
-        seg3d_merge_min_purity=args.seg3d_merge_min_purity,
-        seg3d_merge_aperture_arcsec=args.seg3d_merge_aperture_arcsec,
-        seg3d_merge_group_min_lines=seg3d_merge_group_min_lines_val,
-        seg3d_merge_group_min_snr=args.seg3d_merge_group_min_snr,
-        seg3d_merge_group_min_n_trust=args.seg3d_merge_group_min_n_trust,
-        seg3d_group_radius_px=args.seg3d_group_radius_px,
-        seg3d_merge_extreme_safety_margin=seg3d_merge_extreme_safety_margin_val,
-        seg3d_merge_outline=args.seg3d_merge_outline,
-        seg3d_residual=args.seg3d_residual,
-        patch_map=args.patch_map,
-        seg2d_region=args.seg2d_region,
-        seg2d_margin=args.seg2d_margin,
-        seg2d_children=args.seg2d_children,
-        seg2d_star_patches=args.seg2d_star_patches,
-        seg2d_fibre_noise=args.seg2d_fibre_noise,
-        seg2d_beam=args.seg2d_beam,
         class_patch=args.class_patch,
         class_templates=args.class_templates,
         class_templates_ARC=args.class_templates_ARC,
         class_ntop=args.class_ntop,
         class_z_rad=args.class_z_rad,
-        rr_profile=args.rr_profile,
         wlranges=wlranges,
         aps_ids=aps_ids,
         mask_aps_ids=mask_aps_ids,
@@ -3725,7 +3590,7 @@ if __name__ == "__main__":
         "--seg2d",     "True",
         "--class_ntop","3",
         "--seg2d_white_images", "None",
-        "--seg2d_white_src",    "weave",
+        "--seg2d_white_src",    "APS",
         "--seg2d_search_gaia",  "False",
         "--seg2d_extract",      "True",
         "--seg2d_mask_stars",   "False",

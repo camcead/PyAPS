@@ -401,25 +401,14 @@ def test_the_patch_table_gets_one_row_per_child(tmp_path):
 # ----------------------------------------------------------------------------------------------------------------
 # wiring
 # ----------------------------------------------------------------------------------------------------------------
-def test_flag_and_runner_and_configs_carry_the_mode():
-    prep = (ROOT / "py/PyAPS/aps_ifu_prepare.py").read_text()
-    assert '"--seg2d_deblend_mode"' in prep and "seg2d_deblend_mode=args.seg2d_deblend_mode" in prep
-    assert "deblend_mode=seg2d_deblend_mode" in prep and "aps_ifu_deblend.auto_deblend" in prep
-    runner = (ROOT / "py/PyAPS/aps_runner.py").read_text()
-    assert "' --seg2d_deblend_mode '" in runner and "'seg2d_deblend_mode',   'auto'" in runner
-    for cfg in sorted((ROOT / "configs/ExGal_configs").glob("*IFU*.json")):
-        if cfg.name.startswith("MOS"):
-            continue
-        assert json.loads(cfg.read_text())["seg2d_deblend_mode"] == "auto", cfg.name
-    assert "seg2d_deblend_mode: 'auto'" in (ROOT / "configs/script_params.yaml.example").read_text()
-
-
-def test_cli_rejects_an_unknown_mode():
-    import argparse
+def test_the_mode_is_part_of_the_stage_and_no_setting():
+    import inspect
     from PyAPS import aps_ifu_prepare as P
-    assert P._deblend_mode_arg("fixed") == "fixed" and P._deblend_mode_arg("AUTO") == "auto"
-    with pytest.raises(argparse.ArgumentTypeError):
-        P._deblend_mode_arg("coarse")
+    stage = inspect.signature(P.ifu_worker_prepare).parameters
+    assert stage["seg2d_deblend_mode"].default == "auto" and stage["seg2d_deblend_params"].default is None
+    prep = (ROOT / "py/PyAPS/aps_ifu_prepare.py").read_text()
+    assert "deblend_mode=seg2d_deblend_mode" in prep and "deblend_params=seg2d_deblend_params" in prep
+    assert '"--seg2d_deblend_mode' not in prep and "aps_ifu_deblend.auto_deblend" in prep
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -473,11 +462,3 @@ def test_a_bad_override_stops_the_stage_before_any_work():
     with pytest.raises(ValueError):
         D.auto_deblend(np.zeros((4, 4)), objs, np.zeros((4, 4), int), ext_thresh=2.5, minarea=1, err=1.0,
                        mask=np.zeros((4, 4), bool), pixscale_arcsec=0.5, params="nonsense=1")
-
-
-def test_flag_runner_and_config_carry_the_params():
-    prep = (ROOT / "py/PyAPS/aps_ifu_prepare.py").read_text()
-    assert '"--seg2d_deblend_params"' in prep and "seg2d_deblend_params=args.seg2d_deblend_params" in prep
-    assert "deblend_params=seg2d_deblend_params" in prep
-    runner = (ROOT / "py/PyAPS/aps_runner.py").read_text()
-    assert "'seg2d_deblend_params', 'none'" in runner and "' --seg2d_deblend_params '" in runner

@@ -50,6 +50,51 @@ production tree. The same applies to the result database of the optional DMS too
 production and the same name with the `_dev` suffix for development, and never configure a development install
 with the production database name.
 
+**Settings files of the observing modes.** `configs/ExGal_configs/<MODE><RES><binning>.json` (`LIFULR11.json`, `MIFUHR21.json`,
+`MOSLR11.json`, ...) hold the settings that depend on the mode. The runner picks the file from the headers of the input. The files of LIFU and mIFU have
+the same keys, those of MOS among themselves too. For an IFU key that stands in both, the order is: **settings file of the mode, then `script_params.yaml`, then
+the default of the code**. A key that is missing in both is no error.
+
+### IFU segmentation
+
+Values: LIFU / mIFU. All are in the settings files of the modes (except `seg2d` and the last three rows) and in `script_params.yaml`.
+
+| Key | LIFU | mIFU | Meaning |
+|---|---|---|---|
+| `seg2d` | `True` | `True` | find the sources of the field (`script_params.yaml` only). `False`: one patch over the whole field, or the one of a given patch file |
+| `seg2d_white_src` | `APS` | `weave` | white-light image: `APS` made from the calibrated spectra (needed by the local contrast), `weave` the collapsed image of the L1 file |
+| `seg2d_extract` | `True` | `False` | `False`: the whole bundle is one patch |
+| `seg2d_exclude_ctarg` | `True` | `False` | leave the whole-field target out when sources are found |
+| `seg2d_star_mask` | `True` | `False` | mask moving Gaia stars before the detection and leave them out of the spectra of the object they lie on ([aps_ifu_gaia.md](aps_ifu_gaia.md)) |
+| `seg2d_line_children` | `True` | `True` | knots inside an object are patches of their own |
+| `seg2d_single_line_patches` | `False` | `False` | `True`: a source seen in one emission line only is a patch. `False`: it is listed in `<head>_seg2d_candidates.fits` |
+| `seg2d_own_line_knots` | `True` | `True` | such a source is a patch all the same when its line is one of its own galaxy ([aps_ifu_contrast.md](aps_ifu_contrast.md)) |
+| `seg3d` | `True` | `False` | look for sources with two or more emission lines on the sky that no patch covers, and add them as patches ([aps_ifu_seg3d_residual.md](aps_ifu_seg3d_residual.md)). LIFU with full dithering; skipped otherwise |
+| `seg2d_search_gaia`, `seg2d_mask_stars` | `False` | `False` | the simple Gaia match of version 2.0; not used when `seg2d_star_mask` is on |
+| `seg2d_ext_thresh`, `seg2d_minarea`, `seg2d_deblend_nthresh`, `seg2d_radii_factor` | `None`, `None`, `4`, `8.0` | same | the SEP pass with ellipses, used for fields with missing dither steps ([aps_ifu_prepare.md](aps_ifu_prepare.md)) |
+| `cube_pm_fix` | `False` | `False` | move the position of a cube whose telescope pointing lacked the proper motion of the target ([aps_cube_corrections.md](aps_cube_corrections.md)) |
+| `fibre_placement` | `FIBRE` | `FIBRE` | pair of position columns that places a fibre on the cube: `FIBRE`, `TARG`, or `auto` = the pair the cube was built with |
+| `BIAS_PPXF` | `None` | `None` | penalisation of the stellar kinematics fit (`None`: chosen by pPXF); also in the MOS files. Settings file only |
+| `IFU_patch_workers` | `auto` | `auto` | patches that ExGal and Gal process side by side in the CPUs of the job |
+| `pca_grids_FR`, `regrid_FR` | see file | see file | FERRE with PCA grids, and spectra on the pixels of the grid ([aps_ferre.md](aps_ferre.md), 4.4 and 4.5); MOS and IFU |
+
+To go back to one SEP pass with ellipses for a survey, set `seg2d_white_src: "weave"`, `seg2d_star_mask: "False"` and `seg3d: "False"` in its settings file.
+
+### Settings removed in 2.1
+
+What these keys chose is replaced and is switched in the code only. **They may stay in an existing file, a job script or a command: they are named in the log
+(`INFO: settings that are no longer used, ignored in ...`) and ignored.** The list is `aps_common_args.REMOVED_SETTINGS`.
+
+| Removed | Replaced by |
+|---|---|
+| `seg3d_lmin`, `seg3d_lmax`, `seg3d_threshold`, `seg3d_spatial_bin`, `seg3d_min_npix`, `seg3d_sky_mask_min_A`, `seg3d_continuum_method`, `seg3d_ivar_calibration`, `seg3d_fig`, `seg3d_group_radius_px`, `seg3d_merge` and every `seg3d_merge_*` | the new `seg3d`, which has the one switch |
+| `seg2d_aps_thresh`, `seg2d_deblend_mode`, `seg2d_deblend_params`, `seg2d_max_targets` | fixed values of the SEP pass |
+| `seg2d_region`, `seg2d_mode` and the other `seg2d_*` options that were in development only | the local contrast |
+| `patch_map` | written whenever patches have areas |
+| `rr_profile` and the environment variable `APS_RR_PROFILE` | the measured Redrock settings |
+
+**`seg3d` has a new meaning:** in 2.0 it switched the search on the binned cube, now the search on the fibres.
+
 **`configs/explorer.env`** (reference for every variable: [aps_explorer.md](aps_explorer.md))
 
 | Key | Enter |

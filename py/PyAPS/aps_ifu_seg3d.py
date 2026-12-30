@@ -1912,6 +1912,33 @@ def _on_a_patch(coords, rows, radius_arcsec: float) -> np.ndarray:
     return on
 
 
+def append_targets(patch_table: Table, ra, dec, a_deg, b_deg, angle, class_ntop: int = 3) -> Table:
+    """`patch_table` with one more type='T' row per ellipse (deg; A and B full axis lengths), ids after the last one,
+    flag = SEG3D_PROVENANCE_FLAG and no class or redshift yet: the classification fills them in. Same columns."""
+    n_new = len(ra)
+    if np.ndim(patch_table["Z"]) == 2:
+        class_ntop = np.shape(patch_table["Z"])[1]        # the rows must have the shape of the table they join
+    first = int(np.max(patch_table["id"])) + 1
+    fixed = Table()
+    fixed["id"] = np.arange(first, first + n_new, dtype=int)
+    for name, values in (("RA_icrs", ra), ("DEC_icrs", dec), ("A_world", a_deg), ("B_world", b_deg), ("angle", angle)):
+        fixed[name] = np.asarray(values, dtype=float) * u.degree
+    fixed["flag"] = np.full(n_new, SEG3D_PROVENANCE_FLAG)
+    fixed["type"] = ["T"] * n_new
+    # as in ifu_seg2d.create_aps_targets: a separate Table with explicit dtype for the redshift and class arrays, then
+    # hstack, so that the rows can be stacked with the patch table
+    class_block = Table(
+        [[[np.nan] * class_ntop for _ in range(n_new)],
+         [[np.nan] * class_ntop for _ in range(n_new)],
+         [[np.nan] * class_ntop for _ in range(n_new)],
+         [[""] * class_ntop for _ in range(n_new)]],
+        names=("Z", "ZERR", "ZWARN", "CLASS"),
+        dtype=("float", "float", "float", "U18"),
+    )
+    new_rows = hstack([fixed, class_block])[list(patch_table.colnames)]
+    return vstack([patch_table, new_rows], join_type="exact")
+
+
 def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: float = 10.0,
                             purity_scan=None, purity_target: float = 0.8, min_n_trust: int = 15,
                             dedup_radius_arcsec: float = 3.0, aperture_radius_arcsec: float = 2.0,
@@ -2166,39 +2193,13 @@ def merge_into_patch_table(patch_table: Table, seg3d_table: Table, min_snr: floa
 
     n_new = len(candidates)
     merged_ids = np.asarray(candidates["id"], dtype=int)
-    new_id0 = int(np.max(patch_table["id"])) + 1
-    aperture_deg = aperture_radius_arcsec / 3600.0
-
-    fixed = Table()
-    fixed["id"] = np.arange(new_id0, new_id0 + n_new, dtype=int)
-    fixed["RA_icrs"] = np.asarray(candidates["RA_icrs"], dtype=float) * u.degree
-    fixed["DEC_icrs"] = np.asarray(candidates["DEC_icrs"], dtype=float) * u.degree
-    fixed["A_world"] = np.full(n_new, aperture_deg) * u.degree
-    fixed["B_world"] = np.full(n_new, aperture_deg) * u.degree
-    fixed["angle"] = np.zeros(n_new) * u.degree
-    fixed["flag"] = np.full(n_new, SEG3D_PROVENANCE_FLAG)
-    fixed["type"] = ["T"] * n_new
     if outline:                                   # the measured outline of the same candidates (add_outlines)
-        for name, column in (("RA_icrs", "outline_RA"), ("DEC_icrs", "outline_DEC")):
-            fixed[name] = np.asarray(candidates[column], dtype=float) * u.degree
-        fixed["A_world"] = np.asarray(candidates["outline_A"], dtype=float) / 3600.0 * u.degree
-        fixed["B_world"] = np.asarray(candidates["outline_B"], dtype=float) / 3600.0 * u.degree
-        fixed["angle"] = np.asarray(candidates["outline_angle"], dtype=float) * u.degree
-
-    # Same construction pattern as ifu_seg2d.create_aps_targets's own STEP5
-    # (method 2): a separate Table with explicit dtype for the
-    # not-yet-classified redshift/class array columns, then hstack -- this
-    # is what makes the result vstack-compatible with the real patch_table.
-    class_block = Table(
-        [[[np.nan] * class_ntop for _ in range(n_new)],
-         [[np.nan] * class_ntop for _ in range(n_new)],
-         [[np.nan] * class_ntop for _ in range(n_new)],
-         [[""] * class_ntop for _ in range(n_new)]],
-        names=("Z", "ZERR", "ZWARN", "CLASS"),
-        dtype=("float", "float", "float", "U18"),
-    )
-    new_rows = hstack([fixed, class_block])[list(patch_table.colnames)]
-    merged = vstack([patch_table, new_rows], join_type="exact")
+        ellipses = (candidates["outline_RA"], candidates["outline_DEC"], np.asarray(candidates["outline_A"], float) / 3600.0,
+                    np.asarray(candidates["outline_B"], float) / 3600.0, candidates["outline_angle"])
+    else:
+        diameter = np.full(n_new, aperture_radius_arcsec / 3600.0)
+        ellipses = (candidates["RA_icrs"], candidates["DEC_icrs"], diameter, diameter, np.zeros(n_new))
+    merged = append_targets(patch_table, *ellipses, class_ntop=class_ntop)
     return merged, n_new, n_rejected, merged_ids
 
 

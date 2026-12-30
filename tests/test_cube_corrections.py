@@ -391,7 +391,7 @@ def test_shipped_mifu_configs_do_not_segment():
     root = Path(__file__).resolve().parents[1] / "configs" / "ExGal_configs"
     for name in ("LR11", "LR21", "LR41", "HR11", "HR21", "HR41"):
         flat = json.dumps(json.loads((root / f"MIFU{name}.json").read_text()))
-        for key in ("seg2d_extract", "seg2d_exclude_ctarg", "seg3d", "seg3d_merge"):
+        for key in ("seg2d_extract", "seg2d_exclude_ctarg", "seg3d"):
             assert f'"{key}": "False"' in flat
 
 

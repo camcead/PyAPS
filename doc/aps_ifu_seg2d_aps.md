@@ -20,16 +20,17 @@ subtraction, gap masks), full wavelength range of both arms, instead of the CPS 
 
 ## 2. Threshold
 
-| key / option | values | meaning |
-|---|---|---|
-| `seg2d_aps_thresh` / `--seg2d_aps_thresh` | number (default 2.5) or `calibrate` | used when `seg2d_ext_thresh` is `None` and the image is the APS one |
+The local contrast ([aps_ifu_contrast.md](aps_ifu_contrast.md)), used for LIFU fields since version 2.1, takes its thresholds from the
+noise of the field. What follows holds for the SEP pass with ellipses, which is used where the local contrast is not possible.
 
-A number applies to cubes with full coverage (footprint fill >= 0.9, i.e. dithered). Gappy cubes (fill about 0.55,
-undithered) are always calibrated per image, as before. `calibrate` calibrates every cube. A number in
+When `seg2d_ext_thresh` is `None` the threshold is 2.5 (argument `seg2d_aps_thresh` of `ifu_worker_prepare`; no setting).
+
+It applies to cubes with full coverage (footprint fill >= 0.9, i.e. dithered). Gappy cubes (fill about 0.55,
+undithered) are always calibrated per image, as before. A number in
 `seg2d_ext_thresh` overrides both. `SEG2D_SUMMARY` records `thresh_rule` and `white_fill`. The minimum area is still
 estimated from the image; in fixed mode the calibration messages of that estimate do not set the threshold.
 
-The shipped LIFU configurations use `APS` and `2.5`. mIFU and MOS configurations are unchanged.
+The shipped LIFU settings use `APS`.
 
 ## 3. Evidence
 

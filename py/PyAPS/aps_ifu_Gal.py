@@ -581,7 +581,7 @@ def ifu_Gal(
     targsrvy=None,
     targclass=None,
     mask_aps_ids=None,
-    exclusive_spaxels=False,
+    exclusive_spaxels=False,        # no setting: a spaxel shared by two targets goes to the nearer one
     sens_corr=True,
     mask_gaps=True,
     safe_mask_gaps=True,
@@ -1000,7 +1000,7 @@ import numpy as np
 import PyAPS
 from PyAPS import aps_constants, aps_ferre_pca, aps_ferre_regrid
 from PyAPS.aps_utils import l1_fileinfo, none_or_str, print_args, str2bool
-from PyAPS.aps_common_args import build_common_parser, resolve_common_args
+from PyAPS.aps_common_args import build_common_parser, resolve_common_args, without_removed_options
 
 APSVERS = PyAPS.__version__
 
@@ -1019,8 +1019,6 @@ def gal_runner(options=None):
         },
         exclude=["configdir"],  # this script has no --configdir flag
         extra_args=[
-            (("--exclusive_spaxels",), dict(type=str2bool, default=False,
-                help="a spaxel shared by two targets goes to the one it is nearer to (normalised elliptical radius)")),
             (("--patch_file",), dict(type=none_or_str, required=True)),
             (("--IFU_config_dir",), dict(type=none_or_str, required=False, default=None)),
             (("--IFU_params",), dict(type=none_or_str, default=None)),
@@ -1068,7 +1066,7 @@ def gal_runner(options=None):
         ],
     )
 
-    args = parser.parse_args() if len(sys.argv) > 1 else parser.parse_args(options)
+    args = parser.parse_args(without_removed_options(sys.argv[1:])) if len(sys.argv) > 1 else parser.parse_args(options)
 
     # resolve_common_args now also enforces
     # assert len(arms_ratio) == len(infiles), applies the join_arms=False
@@ -1150,7 +1148,6 @@ def gal_runner(options=None):
         wlranges=wlranges, aps_ids=aps_ids,
         targsrvy=targsrvy, targclass=targclass,
         mask_aps_ids=mask_aps_ids,
-        exclusive_spaxels=args.exclusive_spaxels,
         sens_corr=args.sens_corr, mask_gaps=args.mask_gaps,
         safe_mask_gaps=args.safe_mask_gaps, vacuum=args.vacuum,
         tellurics=args.tellurics, fill_gap=args.fill_gap,

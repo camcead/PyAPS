@@ -134,3 +134,70 @@ def test_a_line_beside_a_much_brighter_one_on_the_slit_is_not_believed(monkeypat
     g[beside[0], line["channel"]] = sign * 20 * g[:, line["channel"]].max()
     line.pop("stands")
     assert not X.stands(R, line)
+
+
+def _list_on_disk(tmp_path, places, shape=(60, 60)):
+    """the file of `run` for made-up sources (x, y), each a disc of radius 4 pixels of 0.5 arcsec"""
+    from astropy.io import fits
+    from astropy.table import Table
+    from astropy.wcs import WCS
+
+    wcs = WCS(naxis=2)
+    wcs.wcs.ctype, wcs.wcs.crval, wcs.wcs.crpix = ["RA---TAN", "DEC--TAN"], [150.0, 20.0], [30.0, 30.0]
+    wcs.wcs.cdelt, wcs.wcs.radesys = [-0.5 / 3600, 0.5 / 3600], "ICRS"
+    label, (y, x) = np.zeros(shape, np.int16), np.mgrid[:shape[0], :shape[1]]
+    for n, (px, py) in enumerate(places):
+        label[np.hypot(x - px, y - py) <= 4] = n + 1
+    table = Table(dict(id=np.arange(len(places)) + 1, X=[float(p[0]) for p in places], Y=[float(p[1]) for p in places]))
+    path = tmp_path / "x_seg3d_residual.fits"
+    fits.HDUList([fits.PrimaryHDU(), fits.table_to_hdu(table),
+                  fits.ImageHDU(label, wcs.to_header(), name="PATCH")]).writeto(path)
+    return path, label, wcs
+
+
+def _one_row_table(ra, dec, flag=0.0):
+    from astropy import units as u
+    from astropy.table import Table
+
+    t = Table()
+    t["id"] = [7]
+    for name, value in (("RA_icrs", ra), ("DEC_icrs", dec), ("A_world", 0.001), ("B_world", 0.001), ("angle", 0.0)):
+        t[name] = np.array([value]) * u.degree
+    t["flag"], t["type"] = [flag], ["T"]
+    for name in ("Z", "ZERR", "ZWARN"):
+        t[name] = np.full((1, 3), np.nan)
+    t["CLASS"] = np.full((1, 3), "", dtype="U18")
+    return t
+
+
+def test_the_sources_become_patches_with_their_pixels_and_their_object(tmp_path):
+    from PyAPS import aps_ifu_patchmap, aps_ifu_seg3d
+
+    path, label, wcs = _list_on_disk(tmp_path, [(20, 25), (45, 45)])
+    field, galaxy = np.zeros(label.shape, bool), np.zeros(label.shape, bool)
+    field[2:40, 2:40], galaxy[15:35, 10:30] = True, True
+    areas = [dict(region=field, aperture=[1.0] * 5), dict(region=galaxy, aperture=[2.0] * 5)]
+    before = _one_row_table(150.0, 20.0)
+    table, new = X.add_patches(path, before, areas, class_ntop=3)
+    assert table.colnames == before.colnames and list(table["id"]) == [7, 8, 9]
+    assert list(table["flag"][1:]) == [aps_ifu_seg3d.SEG3D_PROVENANCE_FLAG] * 2 and list(table["type"][1:]) == ["T", "T"]
+    assert new[0]["parent_aperture"] == [2.0] * 5 and new[1]["parent_aperture"] is None      # the smaller object; none
+    for n, area in enumerate(new):
+        assert (area["spaxels"] == np.flatnonzero(label == n + 1)).all()
+        assert aps_ifu_patchmap.same(area["aperture"], aps_ifu_patchmap.aperture_of(table[n + 1]))
+        assert 4.0 < table["A_world"][n + 1] * 3600 < 5.5                                    # round the disc of 4 arcsec
+    assert np.allclose(wcs.world_to_pixel_values(*new[0]["class_at"]), (20, 25), atol=1e-3)
+
+
+def test_a_source_that_is_a_seg3d_patch_already_is_not_added_twice(tmp_path):
+    path, _label, wcs = _list_on_disk(tmp_path, [(20, 25)])
+    ra, dec = (float(v) for v in wcs.pixel_to_world_values(20.5, 25))
+    assert X.add_patches(path, _one_row_table(ra, dec, flag=3.0), [])[1] == []
+    assert len(X.add_patches(path, _one_row_table(ra, dec), [])[1]) == 1
+
+
+def test_an_empty_list_changes_nothing(tmp_path):
+    path, _label, _wcs = _list_on_disk(tmp_path, [])
+    before = _one_row_table(150.0, 20.0)
+    table, new = X.add_patches(path, before, [])
+    assert table is before and new == []

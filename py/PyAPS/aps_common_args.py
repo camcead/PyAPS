@@ -287,3 +287,44 @@ def resolve_common_args(args):
         aps_ids=aps_ids, targsrvy=targsrvy, targclass=targclass, mask_aps_ids=mask_aps_ids,
         area=area, mask_areas=mask_areas,
     )
+
+
+#: Settings that 2.1 took away: what they chose is replaced (the search on the cube, the other ways to segment a field, the earlier
+#: Redrock settings) and is switched in the code only. They may still stand in a settings file or in a job script written before.
+REMOVED_SETTINGS = frozenset("""
+    seg2d_region seg2d_aps_thresh seg2d_mode seg2d_false_rate seg2d_gaia_mode seg2d_exposure_scale
+    seg2d_touching seg2d_star_radius seg2d_lines seg2d_keep_star_pixels seg2d_whole_field
+    seg2d_whole_field_share seg2d_whole_field_sources seg2d_field_target seg2d_galaxy_table
+    seg2d_star_chi2_margin seg2d_deblend_mode seg2d_deblend_params seg2d_max_targets seg2d_margin
+    seg2d_children seg2d_star_patches seg2d_fibre_noise seg2d_beam seg2d_exclusive_spaxels seg3d_lmin
+    seg3d_lmax seg3d_threshold seg3d_spatial_bin seg3d_min_npix seg3d_sky_mask_min_A seg3d_continuum_method
+    seg3d_ivar_calibration seg3d_fig seg3d_merge seg3d_merge_min_snr seg3d_merge_min_purity
+    seg3d_merge_aperture_arcsec seg3d_merge_group_min_lines seg3d_merge_group_min_snr
+    seg3d_merge_group_min_n_trust seg3d_group_radius_px seg3d_merge_extreme_safety_margin seg3d_merge_outline
+    patch_map rr_profile exclusive_spaxels
+""".split())
+
+
+def note_removed_settings(settings, where):
+    """Say which removed settings the dict `settings` still has; they are not used."""
+    found = sorted(REMOVED_SETTINGS & set(settings or {}))
+    if found:
+        print("INFO: settings that are no longer used, ignored in %s: %s" % (where, ", ".join(found)))
+    return found
+
+
+def without_removed_options(argv):
+    """The command line without the options of REMOVED_SETTINGS and their values, so that a job script written before the change
+    still runs. Every one of them took one value."""
+    kept, dropped, words = [], [], list(argv)
+    while words:
+        word = words.pop(0)
+        if word.startswith("--") and word[2:].split("=", 1)[0] in REMOVED_SETTINGS:
+            dropped.append(word)
+            if "=" not in word and words and not words[0].startswith("--"):
+                words.pop(0)
+        else:
+            kept.append(word)
+    if dropped:
+        print("INFO: options that are no longer used, ignored: %s" % ", ".join(dropped))
+    return kept

@@ -34,6 +34,7 @@ from PyAPS import aps_constants
 from PyAPS import aps_slurm_resources as slres
 from PyAPS import aps_ifu_patch_status
 from PyAPS.apsPlot import export as plot_export
+from PyAPS.aps_common_args import note_removed_settings
 from PyAPS.aps_utils import (
     APSOB,
     l1_fileinfo,
@@ -187,13 +188,6 @@ def cube_switches(conf_json, conf_yaml):
     elif placement == 'TARG':
         out.append('APS_LSF_FIBRE_POSITION=TARG')
     return 'env ' + ' '.join(out) + ' ' if out else ''
-
-
-def rr_profile_option(conf):
-    """' --rr_profile X' when the optional YAML key rr_profile is set, else '' (the command is then unchanged and Redrock uses its
-    default profile). YAML reads a bare `off` as False: both mean legacy, not the default."""
-    name = str(conf.get('rr_profile', 'None')).strip().lower()
-    return '' if name in ('none', '') else ' --rr_profile ' + ('legacy' if name in ('false', 'off') else name)
 
 
 def get_ifu_param_allow_none(conf_json, conf_yaml, key, default):
@@ -557,6 +551,7 @@ def read_yaml_config(config_file):
             for key, value in conf.items():
                 conf[key] = os.path.expanduser(os.path.expandvars(str(value)))
             _check_templates_version(conf)
+            note_removed_settings(conf, Path(config_file).name)
             return conf
         except yaml.YAMLError as exc:
             print(exc)
@@ -1029,7 +1024,7 @@ def mos_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     ## Generate REDROCK COMMAND
     command_dict['MOS_RR']=str(python_interp)+' '+str(Path(conf['PyAPS_DIR']).joinpath('aps_rr.py'))+' --infiles '+infiles_str+' --outpath '+f"{outpath}{os.sep}"+' --headname '+str(headname)+' --wlranges '+ str(wlranges_str)+' --aps_ids '+str(aps_ids_str)+' --targsrvy '+str(targsrvy_str)+' --targclass '+str(targclass_str)+' --mask_aps_ids '+str(mask_aps_ids_str)+' --area '+str(area_str) +' --mask_areas '+str(mask_areas_str)+' --ntop '+conf['ntop_RR']+ \
     ' --templates '+f"{Path(conf['templates_RR'])}{os.sep}"+' --srvyconf '+str(Path(conf['PyAPS_CONFIG']).joinpath(conf['config_RR']))+' --join_arms '+conf['join_arms_RR']+' --mp '+str(mp[0])+' --archetypes '+conf['templates_ARC_RR']+' --zall '+conf['zall_RR']+' --priors '+conf['priors_RR']+' --chi2_scan '+conf['chi2_scan_RR']+' --nminima '+conf['nminima_RR']+' --cache_Rcsr '+conf['cache_Rcsr_RR']+' --debug '+conf['debug_RR']+' --overwrite '+conf['overwrite_RR']+ \
-    ' --fig '+conf['fig_RR']+' --sens_corr '+conf['sens_corr_RR']+' --mask_gaps '+conf['mask_gaps_RR']+' --safe_mask_gaps '+conf['safe_mask_gaps_RR']+' --tellurics '+conf['tellurics_RR']+' --vacuum '+conf['vacuum_RR']+' --fill_gap '+conf['fill_gap_RR']+' --arms_ratio '+str(arms_ratio_str)+' --catdir '+conf['PyAPS_CAT']+' --caldir '+conf['PyAPS_CAL']+' --configdir '+conf['PyAPS_EXGALCONFIG']+rr_profile_option(conf)
+    ' --fig '+conf['fig_RR']+' --sens_corr '+conf['sens_corr_RR']+' --mask_gaps '+conf['mask_gaps_RR']+' --safe_mask_gaps '+conf['safe_mask_gaps_RR']+' --tellurics '+conf['tellurics_RR']+' --vacuum '+conf['vacuum_RR']+' --fill_gap '+conf['fill_gap_RR']+' --arms_ratio '+str(arms_ratio_str)+' --catdir '+conf['PyAPS_CAT']+' --caldir '+conf['PyAPS_CAL']+' --configdir '+conf['PyAPS_EXGALCONFIG']
 
     ## Generate RVSPECFIT COMMAND
     # --device: see aps_rvs.py's resolve_rvs_device()/--device help for the
@@ -1469,36 +1464,22 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         )
 
 
+    note_removed_settings(conf_json, exgal_param)
+
     # Resolve seg2d / class params:
     # priority: IFU_params JSON > script_params YAML > hardcoded default
-    seg2d_white_src      = get_ifu_param(conf_json, conf, 'seg2d_white_src',      'weave')
+    seg2d_white_src      = get_ifu_param(conf_json, conf, 'seg2d_white_src',      'APS')
     # one owner per spaxel between targets, for ExGal and Gal
-    seg2d_exclusive      = get_ifu_param(conf_json, conf, 'seg2d_exclusive_spaxels', 'False')
     # threshold on the APS white image of full-coverage cubes: a number, or 'calibrate'
-    seg2d_aps_thresh     = get_ifu_param(conf_json, conf, 'seg2d_aps_thresh',     '2.5')
-    seg2d_mode           = get_ifu_param(conf_json, conf, 'seg2d_mode',           'sep')
-    seg2d_false_rate     = get_ifu_param(conf_json, conf, 'seg2d_false_rate',     '0.5')
     seg2d_search_gaia    = get_ifu_param(conf_json, conf, 'seg2d_search_gaia',    'True')
     seg2d_extract        = get_ifu_param(conf_json, conf, 'seg2d_extract',        'True')
     seg2d_exclude_ctarg  = get_ifu_param(conf_json, conf, 'seg2d_exclude_ctarg',  'True')
     seg2d_mask_stars     = get_ifu_param(conf_json, conf, 'seg2d_mask_stars',     'False')
-    seg2d_gaia_mode      = get_ifu_param(conf_json, conf, 'seg2d_gaia_mode',      'off')
-    seg2d_star_mask      = get_ifu_param(conf_json, conf, 'seg2d_star_mask',      'auto')
-    seg2d_keep_star_pixels = get_ifu_param(conf_json, conf, 'seg2d_keep_star_pixels', 'False')
-    seg2d_exposure_scale = get_ifu_param(conf_json, conf, 'seg2d_exposure_scale', 'False')
-    seg2d_whole_field = get_ifu_param(conf_json, conf, 'seg2d_whole_field', 'False')
-    seg2d_whole_field_share = get_ifu_param(conf_json, conf, 'seg2d_whole_field_share', '0.5')
-    seg2d_whole_field_sources = get_ifu_param(conf_json, conf, 'seg2d_whole_field_sources', 'True')
-    seg2d_touching = get_ifu_param(conf_json, conf, 'seg2d_touching', 'off')
-    seg2d_star_radius = get_ifu_param(conf_json, conf, 'seg2d_star_radius', 'auto')
-    seg2d_lines = get_ifu_param(conf_json, conf, 'seg2d_lines', 'False')
+    # LIFU: the patches come from local contrast and emission lines (doc/aps_ifu_contrast.md); what follows is part of it
+    seg2d_star_mask      = get_ifu_param(conf_json, conf, 'seg2d_star_mask',      'True')
     seg2d_line_children = get_ifu_param(conf_json, conf, 'seg2d_line_children', 'True')
     seg2d_single_line_patches = get_ifu_param(conf_json, conf, 'seg2d_single_line_patches', 'False')
     seg2d_own_line_knots = get_ifu_param(conf_json, conf, 'seg2d_own_line_knots', 'True')
-    seg2d_field_target   = get_ifu_param(conf_json, conf, 'seg2d_field_target',   'current')
-    seg2d_galaxy_table   = get_ifu_param(conf_json, conf, 'seg2d_galaxy_table',   'None')
-    seg2d_star_chi2_margin = get_ifu_param(conf_json, conf, 'seg2d_star_chi2_margin', '9')
-    seg2d_star_patches = get_ifu_param(conf_json, conf, 'seg2d_star_patches', 'False')
     # ext_thresh/minarea: 'None' in the IFU_params JSON triggers automatic,
     # data-driven estimation (measured PSF size + purity-calibrated
     # threshold) instead of a fixed guess -- see
@@ -1509,62 +1490,12 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_ext_thresh     = get_ifu_param_allow_none(conf_json, conf, 'seg2d_ext_thresh',     '2.5')
     seg2d_minarea        = get_ifu_param_allow_none(conf_json, conf, 'seg2d_minarea',        '400')
     seg2d_deblend_nthresh= get_ifu_param_allow_none(conf_json, conf, 'seg2d_deblend_nthresh','4')
-    # fixed = sep deblending with deblend_nthresh only (the behaviour before 2026-11-13); auto = in a crowded field also
-    # split blends of point sources, nothing else changes (aps_ifu_deblend.py, doc/aps_ifu_seg2d_robust.md section 7)
-    seg2d_deblend_mode   = get_ifu_param(conf_json, conf, 'seg2d_deblend_mode',   'auto')
-    # thresholds of the auto mode that differ from the defaults: 'name=value,name=value' (no spaces), 'none' = all defaults
-    seg2d_deblend_params = get_ifu_param(conf_json, conf, 'seg2d_deblend_params', 'none')
     seg2d_radii_factor   = get_ifu_param(conf_json, conf, 'seg2d_radii_factor',   '7.0')
     class_z_rad          = get_ifu_param(conf_json, conf, 'class_z_rad',          '1.5')
 
-    # seg3d: optional 3D matched-filter emission-line detection (additive to
-    # seg2d, see doc/aps_ifu_prepare.md). Every seg3d_* parameter, INCLUDING
-    # the two master on/off switches (seg3d, seg3d_merge), follows the same
-    # JSON > YAML > hardcoded-default priority as the seg2d_* params -- set
-    # per-survey in IFU_params JSON rather than only in script_params YAML.
-    seg3d_on               = get_ifu_param(conf_json, conf, 'seg3d',                 'False')
-    seg3d_merge_on         = get_ifu_param(conf_json, conf, 'seg3d_merge',           'False')
-    seg3d_lmin          = get_ifu_param_allow_none(conf_json, conf, 'seg3d_lmin',          'None')
-    seg3d_lmax          = get_ifu_param_allow_none(conf_json, conf, 'seg3d_lmax',          'None')
-    seg3d_threshold       = get_ifu_param(conf_json, conf, 'seg3d_threshold',       '6.0')
-    seg3d_spatial_bin     = get_ifu_param(conf_json, conf, 'seg3d_spatial_bin',     '4')
-    seg3d_continuum_method= get_ifu_param(conf_json, conf, 'seg3d_continuum_method','median')
-    seg3d_ivar_calibration= get_ifu_param(conf_json, conf, 'seg3d_ivar_calibration','per-wave')
-    seg3d_fig             = get_ifu_param(conf_json, conf, 'seg3d_fig',             'True')
-    seg3d_min_npix         = get_ifu_param(conf_json, conf, 'seg3d_min_npix',         '3')
-    seg3d_merge_min_snr   = get_ifu_param(conf_json, conf, 'seg3d_merge_min_snr',   '10.0')
-    seg3d_merge_min_purity = get_ifu_param(conf_json, conf, 'seg3d_merge_min_purity', '0.9')
-    seg3d_merge_aperture_arcsec = get_ifu_param(conf_json, conf, 'seg3d_merge_aperture_arcsec', '2.0')
-    # seg3d_merge_group_*: multi-line grouping path into seg3d_merge -- see
-    # aps_ifu_seg3d.merge_into_patch_table / doc/aps_ifu_prepare.md.
-    # seg3d_merge_group_min_lines allows 'None' (via get_ifu_param_allow_none)
-    # to disable this path entirely.
-    seg3d_merge_group_min_lines = get_ifu_param_allow_none(conf_json, conf, 'seg3d_merge_group_min_lines', '2')
-    seg3d_merge_group_min_snr = get_ifu_param(conf_json, conf, 'seg3d_merge_group_min_snr', '10.0')
-    seg3d_merge_group_min_n_trust = get_ifu_param(conf_json, conf, 'seg3d_merge_group_min_n_trust', '3')
-    seg3d_group_radius_px = get_ifu_param(conf_json, conf, 'seg3d_group_radius_px', '0.0')
-    # seg3d_merge_extreme_safety_margin: THIRD independent seg3d_merge path,
-    # for an extreme-S/N singleton neither the single-line ratio path nor
-    # the multi-line grouping path can certify -- see aps_ifu_seg3d.
-    # resolve_extreme_snr_min / merge_into_patch_table's docstring path (c).
-    # Allows 'None' to disable this path entirely.
-    seg3d_merge_extreme_safety_margin = get_ifu_param_allow_none(
-        conf_json, conf, 'seg3d_merge_extreme_safety_margin', '1.1')
-    # off: seg3d patches are fixed circles; on: outlines measured on the candidate's narrow-band image
-    seg3d_merge_outline = get_ifu_param(conf_json, conf, 'seg3d_merge_outline', 'False')
-    seg3d_residual = get_ifu_param(conf_json, conf, 'seg3d_residual', 'False')
-    # off: ExGal and Gal take the ellipses of the patch table; on: the spaxels of each patch from a patch map
-    patch_map = get_ifu_param(conf_json, conf, 'patch_map', 'False')
-    # ellipse: patches are enlarged ellipses; segment: the detected areas, carried by the patch map
-    seg2d_region = get_ifu_param(conf_json, conf, 'seg2d_region', 'ellipse')
-    # on: every seg2d ellipse holds its detected pixels and a margin round them
-    seg2d_margin = get_ifu_param(conf_json, conf, 'seg2d_margin', 'False')
-    seg2d_children = get_ifu_param(conf_json, conf, 'seg2d_children', 'False')
-    # on: measurements beside the patch table, from the single exposures (doc/aps_ifu_prepare.md)
-    seg2d_fibre_noise = get_ifu_param(conf_json, conf, 'seg2d_fibre_noise', 'False')
-    seg2d_beam = get_ifu_param(conf_json, conf, 'seg2d_beam', 'False')
-
-
+    # sources with two or more emission lines on the sky that no patch of seg2d covers: patches too (LIFU, full dithering;
+    # doc/aps_ifu_seg3d_residual.md)
+    seg3d_on             = get_ifu_param(conf_json, conf, 'seg3d',                'True')
 
     ## Create a dictionary contains the commands for each module
     command_dict = {}
@@ -1601,64 +1532,20 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --class_ntop '       + conf['class_ntop']
         + ' --seg2d_white_images '     + str(seg2d_white_images)
         + ' --seg2d_white_src '        + seg2d_white_src
-        + ' --seg2d_aps_thresh '       + seg2d_aps_thresh
-        + ' --seg2d_mode '             + seg2d_mode
-        + ' --seg2d_false_rate '       + seg2d_false_rate
         + ' --seg2d_search_gaia '      + seg2d_search_gaia
         + ' --seg2d_extract '          + seg2d_extract
         + ' --seg2d_exclude_ctarg '    + seg2d_exclude_ctarg
         + ' --seg2d_mask_stars '       + seg2d_mask_stars
-        + ' --seg2d_gaia_mode '        + seg2d_gaia_mode
         + ' --seg2d_star_mask '        + seg2d_star_mask
-        + ' --seg2d_keep_star_pixels ' + seg2d_keep_star_pixels
-        + ' --seg2d_exposure_scale ' + seg2d_exposure_scale
-        + ' --seg2d_whole_field ' + seg2d_whole_field
-        + ' --seg2d_whole_field_share ' + seg2d_whole_field_share
-        + ' --seg2d_whole_field_sources ' + seg2d_whole_field_sources
-        + ' --seg2d_touching ' + seg2d_touching
-        + ' --seg2d_star_radius ' + seg2d_star_radius
-        + ' --seg2d_lines ' + seg2d_lines
         + ' --seg2d_line_children ' + seg2d_line_children
         + ' --seg2d_single_line_patches ' + seg2d_single_line_patches
         + ' --seg2d_own_line_knots ' + seg2d_own_line_knots
-        + ' --seg2d_field_target '     + seg2d_field_target
-        + ' --seg2d_galaxy_table '     + shlex.quote(str(seg2d_galaxy_table))
-        + ' --seg2d_star_chi2_margin ' + str(seg2d_star_chi2_margin)
-        + ' --seg2d_star_patches '     + str(seg2d_star_patches)
         + ' --seg2d_ext_thresh '       + seg2d_ext_thresh
         + ' --seg2d_minarea '          + seg2d_minarea
         + ' --seg2d_deblend_nthresh '  + seg2d_deblend_nthresh
-        + ' --seg2d_deblend_mode '     + seg2d_deblend_mode
-        + ' --seg2d_deblend_params '   + shlex.quote(str(seg2d_deblend_params))
         + ' --seg2d_radii_factor '     + seg2d_radii_factor
         + ' --seg3d '                  + seg3d_on
-        + ' --seg3d_lmin '           + seg3d_lmin
-        + ' --seg3d_lmax '           + seg3d_lmax
-        + ' --seg3d_threshold '        + seg3d_threshold
-        + ' --seg3d_spatial_bin '      + seg3d_spatial_bin
-        + ' --seg3d_continuum_method ' + seg3d_continuum_method
-        + ' --seg3d_ivar_calibration ' + seg3d_ivar_calibration
-        + ' --seg3d_min_npix '         + seg3d_min_npix
-        + ' --seg3d_fig '              + seg3d_fig
-        + ' --seg3d_merge '            + seg3d_merge_on
-        + ' --seg3d_merge_min_snr '    + seg3d_merge_min_snr
-        + ' --seg3d_merge_min_purity ' + seg3d_merge_min_purity
-        + ' --seg3d_merge_aperture_arcsec ' + seg3d_merge_aperture_arcsec
-        + ' --seg3d_merge_group_min_lines ' + seg3d_merge_group_min_lines
-        + ' --seg3d_merge_group_min_snr '   + seg3d_merge_group_min_snr
-        + ' --seg3d_merge_group_min_n_trust ' + seg3d_merge_group_min_n_trust
-        + ' --seg3d_group_radius_px '       + seg3d_group_radius_px
-        + ' --seg3d_merge_extreme_safety_margin ' + seg3d_merge_extreme_safety_margin
-        + ' --seg3d_merge_outline ' + seg3d_merge_outline
-        + ' --seg3d_residual ' + seg3d_residual
-        + ' --patch_map '          + patch_map
-        + ' --seg2d_region '       + seg2d_region
-        + ' --seg2d_margin '       + seg2d_margin
-        + ' --seg2d_children '     + str(seg2d_children)
-        + ' --seg2d_fibre_noise '  + str(seg2d_fibre_noise)
-        + ' --seg2d_beam '         + str(seg2d_beam)
         + ' --class_z_rad '            + class_z_rad
-        + rr_profile_option(conf)
         + ' --class_patch '            + conf['class_patch']
         + ' --class_templates '        + f"{Path(conf['IFU_templates_CLASS_PCA'])}{os.sep}"
         + ' --class_templates_ARC '    + f"{Path(conf['IFU_templates_CLASS_ARC'])}{os.sep}"
@@ -1689,7 +1576,6 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --join_arms '        + conf['IFU_join_arms']
         + ' --arms_ratio '       + str(arms_ratio_str)
         + ' --mp_ExGal '         + str(mp[1])
-        + ' --exclusive_spaxels ' + str(seg2d_exclusive)
         + patch_workers_arg
         + ' --aps_ids '          + str(aps_ids_str)
         + ' --targsrvy '         + str(targsrvy_str)
@@ -1733,7 +1619,6 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --join_arms '        + conf['IFU_join_arms']
         + ' --arms_ratio '       + str(arms_ratio_str)
         + ' --mp_Gal '           + str(mp[2])
-        + ' --exclusive_spaxels ' + str(seg2d_exclusive)
         + patch_workers_arg
         + ' --aps_ids '          + str(aps_ids_str)
         + ' --targsrvy '         + str(targsrvy_str)

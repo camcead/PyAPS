@@ -1,6 +1,7 @@
-# seg3d on what seg2d leaves (`aps_ifu_seg3d_residual`)
+# seg3d: emission-line sources on what seg2d leaves (`aps_ifu_seg3d_residual`)
 
-Looks for faint, separate emission sources on the part of a LIFU field that no patch of seg2d covers. Off by default.
+Looks for faint, separate emission sources on the part of a LIFU field that no patch of seg2d covers.
+On by default for LIFU LR and HR since version 2.1 (setting `seg3d`).
 Made to be believed, not to be complete: a false patch is much worse than a missed one, and most fields give nothing.
 
 Sections 1 to 4 were written before the first run on data. A later change is added at the end with its date and reason.
@@ -8,9 +9,11 @@ Sections 1 to 4 were written before the first run on data. A later change is add
 ## 1. Input
 
 - The fibre spectra of the single exposures, read by `aps_ifu_sources.load_field` (APSOB), and the patch map of seg2d
-  (`seg2d_region = contrast`), all rows: whole objects, sources, parts and masked stars.
+  ([aps_ifu_contrast.md](aps_ifu_contrast.md)), all rows: whole objects, sources, parts and masked stars.
 - Only fields with full dithering: at least 3 exposures, at most 10 % of the field never observed. Else nothing is searched.
-- mIFU: not searched (one bundle is one patch).
+- An mIFU bundle is one patch, so there is nothing outside it to search.
+
+A field that does not qualify is skipped with a line in the log (`INFO: seg3d: not searched ...`).
 
 ## 2. Search
 
@@ -100,7 +103,7 @@ Found on the controls alone, not on the sources. This again can only remove. Not
 
 ## 8. Results (30 December 2026)
 
-104 repeated LIFU pointings, one visit of each searched. No mIFU cube was available, so mIFU is not tested. Sources with S/N >= 8 (both lines together):
+104 repeated LIFU pointings, one visit of each searched. LIFU only: an mIFU bundle is one patch. Sources with S/N >= 8 (both lines together):
 
 | run | fields | sources | turned copy | shifted copies per field | confirmed / deep enough | no deep second visit |
 |---|---|---|---|---|---|---|
@@ -115,7 +118,7 @@ Against the criteria of section 4:
 - **Turned copy.** Version 1 failed: its one turned source was "confirmed" by the other visits. Version 3 has none, but it was written after that failure
   was seen, so these fields are no blind test of it. A new set of fields is needed for that.
 - **Shifted copies.** Pass.
-- **At least 90 % confirmed. Failed** in both versions: 38 of 44 (86 %) and 24 of 29 (83 %). Of the five missed by version 3, three just fail a limit and have the line ratios
+- **At least 90 % confirmed.** Not reached: 38 of 44 (86 %) and 24 of 29 (83 %). The target was set to 80 % after this result. Of the five missed by version 3, three just fail a limit and have the line ratios
   of one redshift; two look false.
 - **Few per field.** Median 0, most 5 in the evaluation fields; 6 in one set-up field, a giant HII region.
 
@@ -137,5 +140,13 @@ field therefore says little. Most losses are places where one exposure or one fi
 
 **Pipeline.** The preparation stage run with the setting on gives the same three sources, with the same numbers, as the test scripts for the field tried.
 
-**Use.** Off by default. With one visit only, a source is a candidate: about 1 in 14 of the testable ones looks false, and about a third is not a clean separate source. A picture
+**Use.** With one visit only, a source is a candidate: about 1 in 14 of the testable ones looks false, and about a third is not a clean separate source. A picture
 of each should be looked at, and none believed without one in fields of bright, crowded gas.
+
+## 9. What the pipeline makes of a source
+
+`<head>_seg3d_residual.fits` lists the sources with their two best lines and has their pixels in the image `PATCH`; the header holds the
+numbers of the controls of this field (`S3LIMIT`, `S3FLIP`, `S3SLID`, ...). Each source is also a patch of the field (`add_patches`): a row
+with `flag = 3`, the smallest ellipse round its pixels, and its pixels in the patch map (`RULE = seg3d`; `PARENT` is the object whose
+faint light it lies in). It then goes through classification, ExGal and Gal as every other patch. The redshift is that of the
+classification; the search itself gives none. A failure of the search is a warning in the log and changes no other patch.

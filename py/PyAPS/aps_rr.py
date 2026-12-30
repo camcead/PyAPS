@@ -56,7 +56,7 @@ from PyAPS.aps_utils import (
     print_args,
     str2bool,
 )
-from PyAPS.aps_common_args import build_common_parser, resolve_common_args
+from PyAPS.aps_common_args import build_common_parser, resolve_common_args, without_removed_options
 from PyAPS.apsPlot.redrock import MAX_RANKS, make_rrplot
 
 warnings.filterwarnings('ignore')
@@ -344,9 +344,10 @@ def _dust_penalty(ebv, ebv_map, class_name):
 _RR_RANGE_PRIOR = _os.environ.get('APS_RR_RANGE_PRIOR', '0').lower() not in ('0', 'false', 'no', 'off')
 
 
-# Profile: one switch for the settings found best on the test sets, by observing mode. 'measured' is the default; 'legacy' is
-# the way back. An option given explicitly (argument or environment) wins over the profile. See doc/aps_rr.md, "Measured profile".
-_RR_PROFILE = _os.environ.get('APS_RR_PROFILE', '').lower() or 'measured'
+# Profile: the settings found best on the test sets, by observing mode. No setting of the pipeline: 'legacy', the settings before
+# 2.1, is kept for comparisons and chosen here or by rrweave_worker(rr_profile=). An option given explicitly
+# (argument or environment) wins over the profile. See doc/aps_rr.md, "Measured profile".
+_RR_PROFILE = 'measured'
 _PROFILES = {'measured': {
     'MOS': dict(_RR_SOLVER='tied', _RR_ARM_BALANCE=False, _RR_SKY_VAR=True, _RR_SWAP_RULE='none', _RR_CONFLICT_CUT=100.0,
                 _RR_DUST='all', _RR_RANGE_PRIOR=True),
@@ -4041,10 +4042,6 @@ def rrweave(options=None, comm=None):
             (("--rr_astrom_hint",), dict(type=str, default=None, required=False, choices=list(_CLASS_HINTS),
                                      help="MOS only: hint STAR for targets with significant FIBTABLE proper motion or "
                                           "parallax; 'warn' or 'choose'. Default: $APS_RR_ASTROM_HINT or off.")),
-            (("--rr_profile",), dict(type=str, default=None, required=False, choices=list(_PROFILES),
-                                     help="'measured': the settings found best on the test sets for the observing mode; "
-                                          "'legacy': the settings before 30 December 2026. Options given explicitly win. "
-                                          "Default: $APS_RR_PROFILE or measured.")),
             (("--rr_conflict_cut",), dict(type=float, default=None, required=False,
                                      help="mark (ZWARN bits 2 and 27) answers whose redshift is not the coarse scan's best, unless "
                                           "DELTACHI2 / max(1, reduced chi2) reaches this; inf: all of them. "
@@ -4076,7 +4073,7 @@ def rrweave(options=None, comm=None):
     ## Check if any command-line argument has been passed to the module. It counts the number of system arguments to check this.
     args = None
     if len(sys.argv) > 1:
-        args = parser.parse_args()
+        args = parser.parse_args(without_removed_options(sys.argv[1:]))
     else:
         print('---------------------------------------------------------------------------------')
         print('No command-line argument has been passed to this module. Running DEMO/DEBUG mode!')
@@ -4211,7 +4208,7 @@ def rrweave(options=None, comm=None):
         star_z_prior_sigma=args.star_z_prior_sigma, rr_solver=args.rr_solver, rr_swap_rule=args.rr_swap_rule, rr_gap_cut=args.rr_gap_cut,
         rr_arm_balance=args.rr_arm_balance, rr_class_hint=args.rr_class_hint,
         rr_astrom_hint=args.rr_astrom_hint, rr_sky_var=args.rr_sky_var,
-        rr_conflict_cut=args.rr_conflict_cut, rr_profile=args.rr_profile, rr_dust=args.rr_dust,
+        rr_conflict_cut=args.rr_conflict_cut, rr_dust=args.rr_dust,
         rr_range_prior=args.rr_range_prior)
 
     ## Please note, if you set return_outputs=True, then the rrweave_worker function will return

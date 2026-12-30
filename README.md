@@ -11,7 +11,7 @@
 PyAPS is a Python-based platform for processing and analyzing WEAVE survey data, developed as part of the Science Processing and Analysis (SPA) system. It provides state-of-the-art modules in a distributed architecture for analyzing and visualizing WEAVE spectroscopic data in both Multi-Object Spectroscopy (MOS) and Integral Field Unit (IFU) modes.
 
 **Developer**: WEAVE APS team  
-**Version**: 2.0
+**Version**: 2.1.0rc1 (release candidate)
 
 ## Features
 
@@ -987,7 +987,7 @@ the contributions from all WEAVE science teams and the broader astronomical comm
 If you use PyAPS in your research, please cite it — see [CITATION.cff](CITATION.cff)
 for the current metadata. Every release is archived on Zenodo:
 
-- **Cite this exact version (2.0):** [10.5281/zenodo.23042511](https://doi.org/10.5281/zenodo.23042511)
+- **Cite version 2.0 (the latest archived release):** [10.5281/zenodo.23042511](https://doi.org/10.5281/zenodo.23042511)
 - **Cite PyAPS in general (all versions, always the latest):** [10.5281/zenodo.23042510](https://doi.org/10.5281/zenodo.23042510)
 
 ```bibtex

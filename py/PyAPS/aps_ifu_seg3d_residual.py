@@ -1,4 +1,4 @@
-"""Faint emission sources in what the 2D segmentation leaves (seg3d_residual, off by default; doc/aps_ifu_seg3d_residual.md).
+"""Faint emission sources in what the 2D segmentation leaves (seg3d_residual, on for LIFU; doc/aps_ifu_seg3d_residual.md).
 
 seg2d finds the sources of a LIFU field. This step looks only at the sky that no patch covers, in the fibre spectra of
 the single exposures, for places where a point source (fibre and seeing) shows TWO OR MORE emission lines. It is made
@@ -581,16 +581,16 @@ def search_field(F, mode, sources, nslide=NSLIDE, lsf=None):
 
 def run(infiles, headname, outpath, regions, stars=(), holes=0.0, **apsob_flags):
     """The step of the pipeline: writes <headname>_seg3d_residual.fits (table of the accepted sources, map of their
-    pixels, the area searched) and returns the table, or None when the field is not searched. It changes no patch"""
+    pixels, the area searched) and returns its path, or None when the field is not searched. It changes no patch"""
     header = fits.getheader(infiles[0])
     if aps_cube_corrections.ifu_mode(header) == "MIFU" or holes > MAX_HOLES:
-        print("INFO: seg3d_residual: not searched (mIFU, or part of the field was not observed)")
+        print("INFO: seg3d: not searched (mIFU, or part of the field was not observed)")
         return None
     F = src.load_field(infiles, **apsob_flags)
     mode = "HIGHRES" if "HIGH" in str(header.get("MODE", "")).upper() else "LOWRES"
     done = search_field(F, mode, patch_mask(F.shape, regions, stars)[0])
     if done is None:
-        print("INFO: seg3d_residual: not searched (fewer than %d exposures)" % MIN_EXPOSURES)
+        print("INFO: seg3d: not searched (fewer than %d exposures)" % MIN_EXPOSURES)
         return None
     R, area, result = done
     sources, limit = accepted(result)
@@ -603,20 +603,56 @@ def run(infiles, headname, outpath, regions, stars=(), holes=0.0, **apsob_flags)
     name = "%s/%s_seg3d_residual.fits" % (outpath, headname)
     fits.HDUList([fits.PrimaryHDU(), fits.table_to_hdu(table), fits.ImageHDU(label, wcs.to_header(), name="PATCH"),
                   fits.ImageHDU(area.astype(np.uint8), wcs.to_header(), name="SEARCHED")]).writeto(name, overwrite=True)
-    print("INFO: seg3d_residual: %d source(s) above S/N %.1f; turned spectra: %d place(s) with two lines, highest %.1f; "
+    print("INFO: seg3d: %d source(s) above S/N %.1f; turned spectra: %d place(s) with two lines, highest %.1f; "
           "shifted exposures: %.2f per copy, highest %.1f" % (
               len(sources), limit, len(result["flipped"]), table.meta["S3FLIPSN"], table.meta["S3SLID"],
               table.meta["S3SLIDSN"]))
-    return table
+    return name
+
+
+def add_patches(path, patch_table, areas, class_ntop=1):
+    """The sources of the list `path` (written by `run`) as patches of the field:
+    (patch table with their rows, their areas for the patch map). A row is the smallest ellipse round the pixels of the
+    source and has flag 3, as every target that comes from a 3D search; its area has RULE seg3d and belongs to the smallest
+    object of `areas` it lies in. A source inside a flag 3 patch that is already there is left out"""
+    from PyAPS import aps_ifu_patchmap, aps_ifu_seg3d, aps_ifu_segment
+
+    with fits.open(path) as hdus:
+        found, label, wcs = Table(hdus[1].data), np.asarray(hdus["PATCH"].data), WCS(hdus["PATCH"].header).celestial
+    pixscale = float(wcs.proj_plane_pixel_scales()[0].to_value("arcsec"))
+    earlier = [row for row in patch_table if float(row["flag"]) == aps_ifu_seg3d.SEG3D_PROVENANCE_FLAG]
+    edge = ~ndimage.binary_erosion(np.ones(label.shape, bool))
+    ellipses, new = [], []
+    for row in found:
+        region = label == int(row["id"])
+        if not region.any():
+            continue
+        at = wcs.pixel_to_world(float(row["X"]), float(row["Y"])).transform_to("icrs")
+        if earlier and aps_ifu_seg3d._on_a_patch(at.reshape(1), earlier, 0.5 * SEEING_MIN)[0]:
+            continue
+        x, y, a, b, angle = aps_ifu_segment.enclosing_ellipse(region, pixscale)
+        centre = wcs.pixel_to_world(x, y).transform_to("icrs")
+        iy, ix = int(round(float(row["Y"]))), int(round(float(row["X"])))
+        round_ = [q for q in areas if q.get("region") is not None and q["region"][iy, ix]]
+        parent = min(round_, key=lambda q: q["region"].sum())["aperture"] if round_ else None
+        ellipses.append((centre.ra.deg, centre.dec.deg, a / 3600.0, b / 3600.0, angle))
+        new.append(dict(region=region, spaxels=np.flatnonzero(region), rule="seg3d", blend=False,
+                        truncated=bool((region & edge).any()), parent_aperture=parent, class_at=(at.ra.deg, at.dec.deg)))
+    if not new:
+        return patch_table, []
+    table = aps_ifu_seg3d.append_targets(patch_table, *np.array(ellipses).T, class_ntop=class_ntop)
+    for area, row in zip(new, table[len(patch_table):]):
+        area["aperture"] = aps_ifu_patchmap.aperture_of(row)
+    return table, new
 
 
 def table_of(sources, wcs, limit, result, F):
     """the list that is written: one row per source, two best lines, and the numbers of the controls in the header"""
     rows = []
     for n, q in enumerate(sources):
-        ra, dec = wcs.all_pix2world(q["x"], q["y"], 0)
+        at = wcs.pixel_to_world(q["x"], q["y"]).transform_to("icrs")
         p, s = q["lines"][:2]
-        rows.append((n + 1, float(ra), float(dec), q["x"], q["y"], q["sn"], len(q["lines"]), p["wave"], p["sn"],
+        rows.append((n + 1, at.ra.deg, at.dec.deg, q["x"], q["y"], q["sn"], len(q["lines"]), p["wave"], p["sn"],
                      p["low"], p["fibre"], s["wave"], s["sn"], s["low"], s["fibre"]))
     names = ("id", "RA_icrs", "DEC_icrs", "X", "Y", "SNR", "N_LINES", "WAVE1", "SNR1", "SNR1_LESS_EXP",
              "SNR1_LESS_FIBRE", "WAVE2", "SNR2", "SNR2_LESS_EXP", "SNR2_LESS_FIBRE")
