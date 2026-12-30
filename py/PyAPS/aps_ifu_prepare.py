@@ -614,6 +614,14 @@ def ra_extent(ra):
     return ((turned.min() + turned.max()) / 2.0 - 180.0) % 360.0, turned.max() - turned.min()
 
 
+def _one_bundle(infiles):
+    """whether the cubes are those of an mIFU bundle"""
+    try:
+        return aps_cube_corrections.ifu_mode(fits.getheader(aps_cube_corrections.reference_cube(infiles))) == "MIFU"
+    except (OSError, TypeError, IndexError):
+        return False
+
+
 class ifu_seg2d ():
 
     gaia_mode = 'off'
@@ -680,6 +688,9 @@ class ifu_seg2d ():
         if self.region not in ('ellipse', 'segment', 'parents', 'coldhot', 'contrast'):
             raise ValueError("seg2d_region must be 'ellipse', 'segment', 'parents', 'coldhot' or 'contrast', not %r"
                              % region)
+        if self.region != 'ellipse' and _one_bundle(infiles):
+            print("INFO: seg2d_region = %s is not used on an mIFU bundle: it is one patch" % self.region)
+            self.region = 'ellipse'
         if self.region != 'ellipse':
             assert str(white_src).upper().replace(" ", "") == 'APS' and white_images is None and self.mode == 'sep', \
                 "seg2d_region = %s needs seg2d_white_src = APS and seg2d_mode = sep" % self.region

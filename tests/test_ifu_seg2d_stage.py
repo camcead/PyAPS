@@ -101,6 +101,24 @@ def test_a_star_mask_that_fails_does_not_stop_the_stage(white, monkeypatch, caps
     assert rows == plain and "star mask failed" in capsys.readouterr().out
 
 
+def test_an_mifu_bundle_is_one_patch_with_the_contrast_setting_and_its_own_white_image(tmp_path, monkeypatch, capsys):
+    """the mIFU settings files keep the white image of the cube, which region = contrast refuses on a LIFU field"""
+    class Past(Exception):
+        pass
+
+    def past(*a, **k):
+        raise Past
+    cube = write_cube(tmp_path / "stackcube_1.fit")
+    monkeypatch.setattr(prepare.aps_ifu_deblend, "parse_mode", past)
+    options = dict(white_src="weave", region="contrast", search_gaia=False, mask_stars=False)
+    with pytest.raises(AssertionError):
+        prepare.ifu_seg2d([str(cube)], "H", str(tmp_path), **options)
+    fits.setval(cube, "OBSMODE", value="MIFU")
+    with pytest.raises(Past):
+        prepare.ifu_seg2d([str(cube)], "H", str(tmp_path), **options)
+    assert "one patch" in capsys.readouterr().out
+
+
 def test_plain_settings_record_nothing_new(white, tmp_path):
     (tmp_path / "H_seg2d_candidates.fits").write_text("of an earlier run")
     stage, _rows = white()
