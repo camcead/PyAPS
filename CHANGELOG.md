@@ -180,8 +180,8 @@ All notable changes to PyAPS are documented here. The format follows
   cut would have hidden [N II] 6583 from z = 0.022 and H-alpha from z = 0.025. In low resolution the window changes only where
   8600 A (rest) is not covered (from z = 0.08), by the 50 A at each end. The window of the stellar fit is unchanged.
 - What this gives with the default wavelength ranges (IFU and MOS), when H-alpha is in the red arm: H-alpha is fitted up to
-  z of about 0.028 and [N II] 6548, 6583 up to about 0.025; [S II] 6716, 6731 only below about 0.003. The limit is not the end of the
-  spectrum at 6780 A but the mask from 6750 A (observed; `gap_bands`, used with `safe_mask_gaps`), which has not changed.
+  z of about 0.030 and [N II] 6548, 6583 up to about 0.027; [S II] 6716, 6731 only below about 0.005. The limit is not the end of the
+  spectrum at 6780 A but the mask from 6765 A (observed; `gap_bands`, used with `safe_mask_gaps`; see the next entry).
 - H-beta changes too, because it shares velocity and width with H-alpha, which is now in the fit: little where the lines are strong,
   by a factor of a few where H-beta is at the noise.
 - A line is no longer reported without its partner (IFU and MOS, all resolutions; part of `EMI_UNOBSERVED_NAN`): [N II] 6548
@@ -190,6 +190,14 @@ All notable changes to PyAPS are documented here. The format follows
   missing. The first three are also NaN when the stronger line got zero flux, and the [N II] lines when they are so wide that they
   took the flux of H-alpha.
 - High-resolution galaxy products made before this need a rerun to have these lines.
+
+### Changed: end of the high-resolution red arm
+
+- `gap_bands`, all `*HR_RED` entries: the mask at the red end starts at 6765 A (observed), not 6750 A. Measured on the sky light in
+  LIFU and MOS spectra: a fibre loses light over about the last 20 A before the end of its own spectrum (6775 to 6825 A, depending
+  on the slit position and the date), and the inverse variance does not show it. At 6750-6765 A the fibres at the slit ends keep at
+  least 90 % of their light (median) in all periods; at 6765-6770 A they keep 77 % in LIFU data of April to September 2024. Data from
+  2025 on are good to about 6770 A. mIFU: same limit, not measured, because there were no high-resolution mIFU data to test.
 
 ### Changed (explorer: speed, memory and plots, 2026-12-29; doc/aps_explorer.md)
 
