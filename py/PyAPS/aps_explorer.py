@@ -4701,12 +4701,12 @@ def handle_url_handoff(search, version):
             if kind == "l2":
                 if _auth.REQUIRE_WEAVEOR_AUTH:
                     found = _l2_surveys(claims["outpath"], claims["headname"])
-                    err = None if found is None else _auth.verify_surveys_allowed(found, claims.get("allowed_surveys"), every=False)
+                    err = None if found is None else _auth.verify_surveys_allowed(found, claims.get("allowed_surveys"))
             elif kind == "l1":
                 l1_args = _l1_args_for(claims.get("infiles"), claims.get("caldir"), claims.get("catdir"))
                 for infile in l1_args.infiles if _auth.REQUIRE_WEAVEOR_AUTH else ():
                     found = l1_fileinfo([infile], catdir=l1_args.catdir, caldir=l1_args.caldir).get("srvys")
-                    err = err or _auth.verify_surveys_allowed(found, claims.get("allowed_surveys"), every=True)
+                    err = err or _auth.verify_surveys_allowed(found, claims.get("allowed_surveys"))
             else:
                 raise ValueError(f"unknown kind {kind!r} in handoff token")
             if err:

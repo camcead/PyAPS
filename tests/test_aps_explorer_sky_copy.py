@@ -113,3 +113,16 @@ def test_properties_of_the_copy(tmp_path):
                                       "hips_frame = equatorial\n", 5)
     text = (tmp_path / "properties").read_text()
     assert "hips_order = 5" in text and "private mirror unclonable" in text and "service_url" not in text and "equatorial" in text
+
+
+def test_the_check_of_the_copy(tmp_path, capsys):
+    mirror = _mirror()
+    names = [tmp_path / mirror.tile_path(0, t) for t in range(12)]
+    names[0].parent.mkdir(parents=True)
+    for path in names:
+        path.write_bytes(b"\xff\xd8tile\xff\xd9")
+    assert mirror.check(tmp_path, 0, -90, 2) == 0
+    names[3].write_bytes(b"\xff\xd8ti")
+    names[4].write_bytes(b"")
+    names[5].unlink()
+    assert mirror.check(tmp_path, 0, -90, 2) == 3 and not names[3].exists() and not names[4].exists()

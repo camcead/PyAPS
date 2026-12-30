@@ -33,7 +33,8 @@ All notable changes to PyAPS are documented here. The format follows
 - The masked ranges of the IFU emission tab came from a list of pixel numbers read as flags, so they were at the wrong
   wavelengths. Models are no longer drawn as zero in masked ranges.
 - Session handling and access checks of the shared server are stricter.
-- With weaveOR's sign-in the surveys of L2 MOS products are checked as well, and a file without a survey name is refused.
+- With weaveOR's sign-in the surveys of L2 MOS products are checked as well, and a file without a survey name is refused. An
+  exposure shared by two surveys opens for the members of either; before, L1 files needed both.
 - The sky map no longer reports its use to the makers of Aladin Lite.
 - A failed link or load says why.
 

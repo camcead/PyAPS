@@ -3,6 +3,7 @@
 
     python tools/mirror_sky.py <folder> --dry-run         # how much is still to come
     python tools/mirror_sky.py <folder>                   # everything, can be stopped and started again
+    python tools/mirror_sky.py <folder> --check                      # is every tile there and complete? asks no server
     export PYAPS_EXPLORER_SKY_DIR=<folder>                # for the explorer
 
 The image is the HiPS ``CDS/P/DSS2/color``: JPEG tiles of 512 pixels. Every order doubles the resolution and takes three times the
@@ -66,13 +67,20 @@ def tile_path(order, tile):
 
 
 class Source:
-    """One kept connection per thread."""
+    """One kept connection per thread, all together not more than `rate` requests per second."""
 
-    def __init__(self, url):
+    def __init__(self, url, rate):
         self.parts, self._local = urllib.parse.urlsplit(url), threading.local()
+        self._gap, self._next, self._lock = 1 / rate, 0.0, threading.Lock()
 
-    def get(self, name, tries=5):
+    def _wait(self):
+        with self._lock:
+            start = self._next = max(self._next + self._gap, time.monotonic())
+        time.sleep(max(0.0, start - time.monotonic()))
+
+    def get(self, name, tries=7):
         for attempt in range(tries):
+            self._wait()
             try:
                 link = getattr(self._local, "link", None)
                 if link is None:
@@ -90,7 +98,7 @@ class Source:
                 self._local.link = None
                 if attempt == tries - 1:
                     raise OSError(f"{name}: {e}") from e
-                time.sleep(2 ** attempt)
+                time.sleep(5 * 2 ** attempt)  # in the end 5 minutes: a server that is busy or restarts
 
 
 def write(path, body):
@@ -120,6 +128,8 @@ def fetch_order(source, folder, order, dec_min, threads):
 
     def one(tile):
         nonlocal count, size
+        if len(failed) > 100:  # the server is not well; leave it alone
+            return
         path = folder / tile_path(order, tile)
         if not path.exists():
             try:
@@ -143,7 +153,32 @@ def fetch_order(source, folder, order, dec_min, threads):
     print(f"order {order}: {count} of {len(tiles)} tiles, {size / 1e9:.2f} GB new, {(time.time() - t0) / 60:.1f} min", flush=True)
     for line in failed[:5]:
         print("  " + line, flush=True)
-    return len(failed)
+    return len(tiles) - count
+
+
+def check(folder, order, dec_min, threads):
+    """Remove broken tiles of one order and return how many tiles are missing."""
+    def good(tile):
+        path = folder / tile_path(order, tile)
+        try:
+            with open(path, "rb") as f:
+                start = f.read(2)
+                f.seek(-2, os.SEEK_END)
+                if is_jpeg(start + f.read()):
+                    return True
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:  # shorter than two bytes
+            path.unlink()
+        return False
+
+    tiles, there = tiles_of(order, dec_min).tolist(), 0
+    with ThreadPoolExecutor(threads) as pool:
+        for start in range(0, len(tiles), 20000):
+            there += sum(pool.map(good, tiles[start:start + 20000]))
+    print(f"order {order}: {there} of {len(tiles)} tiles are there and complete", flush=True)
+    return len(tiles) - there
 
 
 def main():
@@ -151,9 +186,11 @@ def main():
     p.add_argument("folder", type=Path)
     p.add_argument("--max-order", type=int, default=9)
     p.add_argument("--dec-min", type=float, default=-40.0, help="southern limit in degrees (default -40, below what WEAVE can reach)")
-    p.add_argument("--threads", type=int, default=6)
+    p.add_argument("--threads", type=int, default=4)
+    p.add_argument("--rate", type=float, default=80, help="at most so many tiles per second (default 80)")
     p.add_argument("--source", default=SOURCE)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--check", action="store_true", help="look at the copy only; broken tiles are removed")
     args = p.parse_args()
 
     if args.dry_run:
@@ -166,8 +203,13 @@ def main():
         print(f"together about {total:.0f} GB")
         return 0
 
+    if args.check:
+        missing = sum(check(args.folder, order, args.dec_min, args.threads) for order in range(args.max_order + 1))
+        print("complete" if not missing else f"{missing} tiles missing: start again without --check")
+        return 1 if missing else 0
+
     args.folder.mkdir(parents=True, exist_ok=True)
-    source = Source(args.source)
+    source = Source(args.source, args.rate)
     original = source.get("properties").decode()
     if not re.search(r"(?m)^hips_frame\s*=\s*equatorial", original) or "unclonable" in original:
         sys.exit("this survey is not in equatorial tiles or may not be copied from this server")
@@ -178,7 +220,7 @@ def main():
         if failed:
             sys.exit(f"order {order}: {failed} tiles missing; start again to fetch them")
         write_properties(args.folder, original, order)
-    print("complete")
+    print("all fetched")
     return 0
 
 

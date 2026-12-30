@@ -250,12 +250,14 @@ def test_an_exposure_of_other_surveys_is_not_even_loaded(monkeypatch):
     monkeypatch.setattr(ex._auth, "REQUIRE_WEAVEOR_AUTH", True)
     monkeypatch.setattr(ex, "_load_l1", lambda args: loaded.append(args) or 1)
     monkeypatch.setattr(ex, "l1_fileinfo", lambda *a, **k: {"srvys": ["SURVEYA", "SURVEYB"]})
-    claims = {"user": "u", "kind": "l1", "infiles": ["/x/single_1.fit"], "allowed_surveys": ["SURVEYA"]}
+    claims = {"user": "u", "kind": "l1", "infiles": ["/x/single_1.fit"], "allowed_surveys": ["SURVEYC"]}
     answer, bundle = _handoff(monkeypatch, claims)
     assert not loaded and ex._auth._AUTH_SLOT not in bundle.slots
     assert "handoff-error" in str(answer) and "/x/" not in str(answer)
-    _, bundle = _handoff(monkeypatch, {**claims, "allowed_surveys": ["SURVEYA", "SURVEYB"]})
-    assert len(loaded) == 1 and ex._auth._AUTH_SLOT in bundle.slots
+    # an exposure shared by two surveys opens for the members of either, as in weaveOR
+    for n, person in enumerate((["SURVEYA"], ["SURVEYB"], ["SURVEYA", "SURVEYB"]), 1):
+        _, bundle = _handoff(monkeypatch, {**claims, "allowed_surveys": person})
+        assert len(loaded) == n and ex._auth._AUTH_SLOT in bundle.slots
 
 
 def _l2_file(folder, codes, table="CLASS_TABLE", column="TARGSRVY"):

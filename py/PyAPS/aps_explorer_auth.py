@@ -251,22 +251,20 @@ def check_load_authorized(bundle, kind, **fields):
     return None
 
 
-def verify_surveys_allowed(found_surveys, allowed_surveys, every):
+def verify_surveys_allowed(found_surveys, allowed_surveys):
     """Second check of a weaveOR link, against the file itself: `found_surveys` are the survey codes in the file,
     `allowed_surveys` those of the person in the token. Returns None if the file may be opened, else the message for the user.
 
-    A file without any survey code is refused. `every=True` (L1) wants every survey of the file to be allowed; `every=False`
-    (L2 MOS) at least one, which is weaveOR's own rule for its rows: most MOS exposures are shared by two surveys, and a person
-    may see and download the products of an exposure with targets of the own survey. L2 IFU products carry no survey code, there
-    weaveOR's decision stands alone.
+    A file without any survey code is refused, any other needs at least one survey that is allowed. This is weaveOR's own rule for
+    its rows: most MOS exposures are shared by two surveys, and a person may see and download the products of an exposure with
+    targets of the own survey. L2 IFU products carry no survey code, there weaveOR's decision stands alone.
     """
     if not REQUIRE_WEAVEOR_AUTH:
         return None
     found, allowed = ({str(s).strip() for s in surveys or ()} - {""} for surveys in (found_surveys, allowed_surveys))
     if not found:
         return "No survey is recorded in this file, so it cannot be opened here. Please tell the WEAVE archive team."
-    refused = found - allowed
-    if refused and (every or refused == found):
-        return (f"This file contains survey(s) you're not authorized for "
-                f"({', '.join(sorted(refused))}) — open it from WeaveOR instead.")
+    if not found & allowed:
+        return (f"This file contains only survey(s) you're not authorized for "
+                f"({', '.join(sorted(found))}) — open it from WeaveOR instead.")
     return None

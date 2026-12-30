@@ -68,8 +68,7 @@ module docstring for the full design this exercises.
 
 1. Pick a real L1 file and find its own actual survey codes — needed for
    the L1 handoff to pass its defense-in-depth check (`allowed_surveys`
-   must cover *every* survey the file actually contains, not just the
-   one you care about):
+   must contain at least one survey of the file):
    ```bash
    cd <PYAPS_DIR>/py/PyAPS && source ~/venv/bin/activate
    python3 -c "
@@ -105,8 +104,7 @@ module docstring for the full design this exercises.
    "
    ```
    For an L2 dataset instead, use `{'kind': 'l2', 'outpath': ...,
-   'headname': ...}`. For L2 MOS at least one survey of the file must be in
-   `allowed_surveys`; IFU L2 products carry no survey field to check
+   'headname': ...}`, with the same rule for L2 MOS; IFU L2 products carry no survey field to check
    (see the module docstring).
 
 4. Open `http://localhost:8080/?token=<paste the token>` (through the
