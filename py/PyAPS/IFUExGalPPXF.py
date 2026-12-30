@@ -12,6 +12,7 @@ import PyAPS
 from PyAPS import ExGalutil
 from PyAPS import aps_native
 from PyAPS import aps_seed
+from PyAPS import aps_line_flux
 from PyAPS import ExGalPrepare
 from PyAPS import IFUExGalPrepare    as IFUExGalPrepare
 
@@ -471,6 +472,7 @@ def runModule_PPXF(nthreads, configs, velscale, LSF_Data, LSF_Templates, outdir,
     # so we must pass the actual target redshift here.
     # Later in the loop for each bin, we also mask CCD gaps
     goodpixels_ppxf = IFUExGalPrepare.spectralMasking(config_dir, logLam, 'PPXF', Z_IN, LSF_Data=LSF_Data, verbose=debug)
+    goodpixels_ppxf = aps_line_flux.continuum_pixels(goodpixels_ppxf, np.exp(logLam), 0.0, configs, key='PPXF_MASK_EMISSION', lines=aps_line_flux.KINEMATIC_LINES)
 
     # Array to store results of ppxf
     ppxf_result        = np.zeros((nbins,6))

@@ -43,16 +43,14 @@ def test_the_cube_switches_go_before_every_command_only_when_asked_for():
     assert aps_runner.cube_switches({}, {}) == ""
     assert aps_runner.cube_switches(dict(cube_pm_fix="True"), {}) == "env APS_CUBE_PM_FIX=1 "
     assert aps_runner.cube_switches(None, dict(fibre_placement="auto")) == "env APS_FIBRE_PLACEMENT=auto "
+    assert aps_runner.cube_switches(None, dict(fibre_placement="TARG")) == "env APS_LSF_FIBRE_POSITION=TARG "
 
 
 # ---------------------------------------------------------------- the stage on a made-up white image
 @pytest.fixture
-def white(tmp_path, monkeypatch):
-    """the stage on a field with one galaxy and one star; no Gaia, no single exposures"""
-    rng = np.random.default_rng(4)
-    yy, xx = np.indices(SHAPE)
-    image = rng.normal(0.0, 1.0, SHAPE) + 60 * np.exp(-((xx - 45) ** 2 + (yy - 60) ** 2) / 200.0) \
-        + 80 * np.exp(-((xx - 95) ** 2 + (yy - 90) ** 2) / 12.0)
+def stage_on(tmp_path, monkeypatch):
+    """the stage on a given white image; no Gaia, no single exposures"""
+    now = {}
     cube = write_cube(tmp_path / "stackcube_1.fit")
     header = WCS(naxis=2)
     header.wcs.ctype, header.wcs.crval, header.wcs.crpix = ["RA---TAN", "DEC--TAN"], [150.0, 30.0], [60.0, 60.0]
@@ -60,7 +58,7 @@ def white(tmp_path, monkeypatch):
     path = tmp_path / "H_white.fits"
 
     def build_white(infiles, headname, outpath, **kw):
-        fits.writeto(path, image.astype(np.float32), header.to_header(), overwrite=True)
+        fits.writeto(path, now["image"].astype(np.float32), header.to_header(), overwrite=True)
         return str(path)
 
     monkeypatch.setattr(prepare.aps_ifu_collapse, "build_white", build_white)
@@ -68,9 +66,23 @@ def white(tmp_path, monkeypatch):
     monkeypatch.setattr(prepare, "write_image", lambda *a, **k: None)
     monkeypatch.setattr(prepare, "_build_source_detection_figure", lambda *a, **k: None)
 
+    def run(image, **options):
+        now["image"] = image
+        return prepare.ifu_seg2d([str(cube)], "H", str(tmp_path), white_src="APS", search_gaia=False, mask_stars=False,
+                                 ext_thresh=3.0, minarea=20, **options)
+    return run
+
+
+@pytest.fixture
+def white(stage_on):
+    """the stage on a field with one galaxy and one star"""
+    rng = np.random.default_rng(4)
+    yy, xx = np.indices(SHAPE)
+    image = rng.normal(0.0, 1.0, SHAPE) + 60 * np.exp(-((xx - 45) ** 2 + (yy - 60) ** 2) / 200.0) \
+        + 80 * np.exp(-((xx - 95) ** 2 + (yy - 90) ** 2) / 12.0)
+
     def run(**options):
-        stage = prepare.ifu_seg2d([str(cube)], "H", str(tmp_path), white_src="APS", search_gaia=False, mask_stars=False,
-                                  ext_thresh=3.0, minarea=20, **options)
+        stage = stage_on(image, **options)
         return stage, [tuple(r) for r in stage.patch_table["id", "RA_icrs", "DEC_icrs", "A_world", "B_world", "type"]]
     return run
 

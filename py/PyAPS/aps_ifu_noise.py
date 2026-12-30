@@ -172,7 +172,7 @@ def scale_to(noise_images, white: np.ndarray, mask: np.ndarray | None, pixscale:
 def field_noise_images(stack_files, reference: np.ndarray, header: fits.Header, **apsob_flags) -> list[np.ndarray]:
     """Unscaled noise images of one field; [] when it has fewer than two usable exposures."""
     exposures = []
-    pair = aps_ifu_positions.placement_column(stack_files)
+    pair = aps_ifu_positions.cube_pair(stack_files) if aps_ifu_positions.follows_cube() else "TARG"
     for files in exposure_groups(stack_files):
         try:
             exposures.append(exposure_fibres(

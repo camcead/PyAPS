@@ -176,12 +176,16 @@ def get_ifu_param(conf_json, conf_yaml, key, default):
 def cube_switches(conf_json, conf_yaml):
     """What goes before the python command of every IFU stage ('' with the default settings): cube_pm_fix (True: move
     the position of a cube whose telescope pointing lacked the target's proper motion, aps_cube_corrections) and
-    fibre_placement (auto: fibres where the cube was built with them; TARG: by TARGRA/TARGDEC, aps_ifu_positions)."""
+    fibre_placement (FIBRE: by FIBRERA/FIBREDEC; auto: the pair the cube was built with; TARG: by TARGRA/TARGDEC;
+    aps_ifu_positions)."""
     out = []
     if get_ifu_param(conf_json, conf_yaml, 'cube_pm_fix', 'False').lower() in ('true', '1', 'yes', 'on'):
         out.append('APS_CUBE_PM_FIX=1')
-    if get_ifu_param(conf_json, conf_yaml, 'fibre_placement', 'TARG').lower() == 'auto':
+    placement = get_ifu_param(conf_json, conf_yaml, 'fibre_placement', 'FIBRE').upper()
+    if placement == 'AUTO':
         out.append('APS_FIBRE_PLACEMENT=auto')
+    elif placement == 'TARG':
+        out.append('APS_LSF_FIBRE_POSITION=TARG')
     return 'env ' + ' '.join(out) + ' ' if out else ''
 
 

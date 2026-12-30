@@ -324,6 +324,7 @@ def proc_mosExGaL(infiles, headname , params, classfile, outpath, config_dir, te
             configs['EBmV_APPLIED'] = float(np.nanmedian(_ebv_arr))
             configs['EBmV_APPLIED_MIN'] = float(np.nanmin(_ebv_arr))
             configs['EBmV_APPLIED_MAX'] = float(np.nanmax(_ebv_arr))
+            ExGalPrepare.record_sfd(configs, _ra, _dec, _ebv_arr, aps_ids=[t.aps_id for t in APSOBJ.data()])
         except Exception as e:
             print(f"WARNING: could not recompute median E(B-V) for header "
                   f"provenance ({e}) -- EBmV_APPLIED stays 'AUTO'")

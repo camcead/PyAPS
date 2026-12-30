@@ -332,7 +332,7 @@ from PyAPS.aps_ifu_spaxel_contrib import (
 )
 
 
-def _read_fibtable_positions(path, pair="TARG"):
+def _read_fibtable_positions(path, pair=None):
     """RA/Dec/status/targuse straight from one file's own FIBTABLE
     extension (see `aps_ifu_spaxel_contrib.read_fibtable_positions` for
     the full docstring) — this wrapper just drops the NSPEC column that

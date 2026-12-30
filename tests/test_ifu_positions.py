@@ -82,11 +82,11 @@ def forget():
 def test_where_the_pairs_agree_nothing_is_done(tmp_path, capsys):
     s = single(tmp_path / "single_1.fit", east=0.05)
     c = cube(tmp_path / "stackcube_1.fit", [s], "FIBRE")
-    assert positions.record([c]) is None and positions.placement_column([c]) == "TARG"
+    assert positions.record([c]) is None and positions.cube_pair([c]) == "TARG"
     positions.report([c], tmp_path, "H")
     assert not (tmp_path / "H_positions.json").exists() and "WARNING" not in capsys.readouterr().out
     table = contrib.fibre_columns(s)
-    assert np.array_equal(contrib.read_fibtable_positions(s)[1], table["TARGRA"])
+    assert np.array_equal(contrib.read_fibtable_positions(s, "TARG")[1], table["TARGRA"])
 
 
 @pytest.mark.parametrize("built_from", ["FIBRE", "TARG"])
@@ -155,9 +155,12 @@ def test_the_gaia_verdict_is_added_to_the_record(tmp_path):
 
 def test_without_the_setting_the_older_steps_place_fibres_as_before_and_the_new_ones_by_the_cube(tmp_path, monkeypatch):
     monkeypatch.delenv("APS_FIBRE_PLACEMENT", raising=False)
+    monkeypatch.delenv("APS_LSF_FIBRE_POSITION", raising=False)
     s = single(tmp_path / "single_1.fit", east=3.0, north=1.0)
-    c = cube(tmp_path / "stackcube_1.fit", [s], "FIBRE")
-    assert positions.placement_column([c]) == "TARG" and positions.cube_pair([c]) == "FIBRE"
+    c = cube(tmp_path / "stackcube_1.fit", [s], "TARG")
+    assert positions.placement_column([c]) == "FIBRE" and positions.cube_pair([c]) == "TARG"
+    assert np.array_equal(contrib.resolve_single_exposure_fibres(c)["ra"], contrib.fibre_columns(s)["FIBRERA"])
+    monkeypatch.setenv("APS_LSF_FIBRE_POSITION", "TARG")
     assert np.array_equal(contrib.resolve_single_exposure_fibres(c)["ra"], contrib.fibre_columns(s)["TARGRA"])
 
 

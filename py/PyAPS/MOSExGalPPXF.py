@@ -22,6 +22,7 @@ from PyAPS import MOSExGalPrepare    as MOSExGalPrepare
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class, apply_redshift_to_fwhm_corrected
 from PyAPS import aps_constants
 from PyAPS import aps_seed
+from PyAPS import aps_line_flux
 from PyAPS.apsPlot.ppxf import make_ppxf_plot
 APSVERS = PyAPS.__version__
 
@@ -269,7 +270,7 @@ def preparePPXF(index, info_tab, configs, outdir, config_dir, templates_dir,
     lsf_data = MOSExGalPrepare.load_lsf_data(configs)
     lsf_indx = np.where(lsf_data['aps_id'] == ppxf_meta['APS_ID'])[0]
     lsf_func = lsf_data['lsf'][lsf_indx][0]
-    LSF_Data = apply_redshift_to_fwhm_corrected(lsf_func, ppxf_meta['Z'])
+    LSF_Data = apply_redshift_to_fwhm_corrected(lsf_func, ppxf_meta['Z'], rest_wavelengths=MOSExGalPrepare.lsf_rest_frame(configs))
 
     try:
 
@@ -283,6 +284,7 @@ def preparePPXF(index, info_tab, configs, outdir, config_dir, templates_dir,
             config_dir, configs, logLam, 'PPXF', ppxf_meta['Z'], LSF_Data=LSF_Data, verbose=debug
         )
         assert len(goodpixels_ppxf) > 0, 'ERROR: null spectrum after LMIN/LMAX masking!'
+        goodpixels_ppxf = aps_line_flux.continuum_pixels(goodpixels_ppxf, np.exp(logLam), 0.0, configs, key='PPXF_MASK_EMISSION', lines=aps_line_flux.KINEMATIC_LINES)
 
         goodpixels_ppxf = MOSExGalPrepare.MaskGaps(bin_error, goodpixels_ppxf, error_limit)
         assert len(goodpixels_ppxf) > 0, 'ERROR: null spectrum after masking CCD GAPS!'

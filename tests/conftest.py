@@ -21,7 +21,8 @@ def pytest_runtest_makereport(item, call):
         return
     if os.environ.get("PYAPS_TEST_DATA"):
         return
-    if _PLACEHOLDER in str(call.excinfo.value):
+    # an assertion that quotes the placeholder (from a source file it reads, say) is a real failure
+    if _PLACEHOLDER in str(call.excinfo.value) and not call.excinfo.errisinstance(AssertionError):
         report.outcome = "skipped"
         # a report that carries ``wasxfail`` is printed as an expected failure, and pytest crashes on an empty reason
         if hasattr(report, "wasxfail"):

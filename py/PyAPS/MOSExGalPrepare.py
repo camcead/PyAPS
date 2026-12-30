@@ -7,6 +7,7 @@ os.environ['OMP_NUM_THREADS'] = '1'
 import logging
 import PyAPS
 from PyAPS import ExGalutil
+from PyAPS import aps_line_flux
 from   scipy.interpolate import interp1d
 import sys
 import time
@@ -85,6 +86,11 @@ def applySNRThreshold(snr, signal, min_snr):
             +loggingBlanks+"Selected "+str(len(idx_inside))+" spaxels inside and "+str(len(idx_outside))+" outside of the Voronoi region.")
 
     return(idx_inside, idx_outside)
+
+
+def lsf_rest_frame(configs):
+    """LSF_REST_FRAME (default 1): the resolution curves are read at the observed wavelength. 0: at the rest wavelength, as before."""
+    return aps_line_flux.switch_on(configs, 'LSF_REST_FRAME')
 
 
 def log_rebinning(exgal_targ, configs, rootname, outdir):

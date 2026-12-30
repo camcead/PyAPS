@@ -63,6 +63,7 @@ see that module's own `contributing_fibre_positions()`):
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -208,14 +209,20 @@ def match_fibres(files, ra, dec, pair="TARG"):
     return out_ra, out_dec, nspec
 
 
-def read_fibtable_positions(path, pair="TARG"):
+def default_pair():
+    """"FIBRE", or "TARG" with the environment variable APS_LSF_FIBRE_POSITION=TARG (the former behaviour)"""
+    return "TARG" if os.environ.get("APS_LSF_FIBRE_POSITION", "").strip().upper() == "TARG" else "FIBRE"
+
+
+def read_fibtable_positions(path, pair=None):
     """NSPEC/RA/Dec/status/targuse straight from one file's own FIBTABLE, read directly via a plain
     headers-plus-one-small-table open rather than routed through APSOB's own, far more expensive, full per-target
-    processing pipeline. RA/Dec are TARGRA/TARGDEC, the columns `aps_utils.gen_targlist` reads, or with
-    pair="FIBRE" FIBRERA/FIBREDEC where those are finite (see aps_ifu_positions.placement_column)."""
+    processing pipeline. The position is FIBRERA/FIBREDEC, where the fibre was and where CPS puts its light in the
+    cube; TARGRA/TARGDEC (the position asked for, up to several arcsec away) for a file or a fibre without them, and
+    with pair="TARG" (default_pair, aps_ifu_positions.placement_column)."""
     table = fibre_columns(path)
     ra, dec = table["TARGRA"], table["TARGDEC"]
-    if pair == "FIBRE" and "FIBRERA" in table:
+    if (pair or default_pair()) == "FIBRE" and "FIBRERA" in table and "FIBREDEC" in table:
         good = np.isfinite(table["FIBRERA"]) & np.isfinite(table["FIBREDEC"])
         ra = np.where(good, table["FIBRERA"], ra)
         dec = np.where(good, table["FIBREDEC"], dec)
@@ -249,7 +256,7 @@ def resolve_single_exposure_fibres(infname, active_status=("A",)):
     from PyAPS import aps_ifu_positions       # it reads through this module
 
     single_paths = resolve_single_exposure_files(infname)
-    pair = aps_ifu_positions.placement_column([infname]) if single_paths else "TARG"
+    pair = aps_ifu_positions.placement_column([infname]) if single_paths else default_pair()
     # the spaxels are given on the sky: with the proper-motion shift of the cube its fibres move along
     move = aps_cube_corrections.position_shift(str(infname)) if single_paths and pair == "FIBRE" else (0.0, 0.0)
 

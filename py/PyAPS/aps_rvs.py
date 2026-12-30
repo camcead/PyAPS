@@ -95,6 +95,7 @@ import datetime
 import yaml
 from rvspecfit import fitter_ccf, vel_fit, spec_fit, utils, frozendict
 import PyAPS
+from PyAPS.aps_ifu_star_lsf import rvs_template_mode
 from PyAPS.aps_utils import resolve_rvs_template_lib, APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class,l1_fileinfo, gen_targlist, add_extra_columns, makeR_from_fwhm_array
 from PyAPS.aps_common_args import build_common_parser, resolve_common_args
 from PyAPS import aps_constants
@@ -382,23 +383,23 @@ def estimate_sigma0_for_deconvolution(fpmode, resmode):
     - The relationship: FWHM = 2.355 × σ
 
     Empirically determined template resol_func values (and derived sigma):
-    - MOS-A/B/mIFU + HR: resol_func='x/0.5'  → σ₀ = 0.212 Å
-    - MOS-A/B/mIFU + LR: resol_func='x/2.4'  → σ₀ = 1.019 Å
-    - LIFU + HR:         resol_func='x/0.7'  → σ₀ = 0.297 Å
-    - LIFU + LR:         resol_func='x/3.5'  → σ₀ = 1.486 Å
+    - MOS-A/B/mIFU + HR: resol_func='x/0.2'  → σ₀ = 0.085 Å
+    - MOS-A/B/mIFU + LR: resol_func='x/1.0'  → σ₀ = 0.425 Å
+    - LIFU + HR:         resol_func='x/0.3'  → σ₀ = 0.127 Å
+    - LIFU + LR:         resol_func='x/1.5'  → σ₀ = 0.637 Å
 
     If no match is found, returns default value of 1.0 Å with a warning.
 
     Examples
     --------
     >>> estimate_sigma0_for_deconvolution('MOS-A', 'HR')
-    0.212  # σ from resol_func='x/0.5'
+    0.085  # σ from resol_func='x/0.2'
 
     >>> estimate_sigma0_for_deconvolution('LIFU', 'LR')
-    1.486  # σ from resol_func='x/3.5'
+    0.637  # σ from resol_func='x/1.5'
 
     >>> estimate_sigma0_for_deconvolution('MIFU', 'HR')
-    0.212  # σ from resol_func='x/0.5'
+    0.085  # σ from resol_func='x/0.2'
     """
 
     # Normalize to uppercase
@@ -649,7 +650,8 @@ def proc_weave(infiles, classfile, aps_ids, targsrvy, targclass, mask_aps_ids, a
                 print(f"  APS_ID {tgsAPS_ID} setup {s}: FWHM failed ({e}), using fixed resolution")
                 R, _ = makeR(wave_s, APSOBJ.resolution()[ns], cache_Rcsr=False)
                 resolution_matrix = spec_fit.ResolMatrix(mat=R)
-            specdata.append(spec_fit.SpecData('%s' % targs_fmode_unit+'_'+s, wave_s, spec, espec, resolution=resolution_matrix, badmask=badmask))
+            template_mode = rvs_template_mode(config['template_lib'], targs_fmode_unit, s)
+            specdata.append(spec_fit.SpecData('%s' % template_mode+'_'+s, wave_s, spec, espec, resolution=resolution_matrix, badmask=badmask))
 
 
         # t1 = time.time()

@@ -1603,8 +1603,9 @@ Not done: light weights in the spectra.
 ### Fibre positions on the cube
 
 A single exposure has TARGRA/TARGDEC and FIBRERA/FIBREDEC. Where they agree, nothing is done. Where they differ
-(aps_ifu_positions) the fibres are placed by the pair the cube itself was built with, the observation is reported, and
-the patch tables carry `APSPOSOF`, `APSPOSCU`, `APSPOSPL`, `APSPOSGE` (the pair the plate geometry supports),
+(aps_ifu_positions) FIBRERA/FIBREDEC is used; the setting `fibre_placement: auto` takes the pair the cube itself was
+built with, `TARG` the other one, and `seg2d_region: contrast` always the pair of the cube. With `auto` or a region mode
+the observation is reported, and the patch tables carry `APSPOSOF`, `APSPOSCU`, `APSPOSPL`, `APSPOSGE` (the pair the plate geometry supports),
 `APSPOSGA` (Gaia stars), `CASUVERS`, `CASUDATE` and `DATE-OBS`. The world coordinates of a cube are never changed: if
 the cube follows the wrong pair, its positions on the sky are off by `APSPOSOF`.
 

@@ -16,9 +16,10 @@ Nothing here assumes which pair is right, or what CPS does, or when a fault was 
 The world coordinates of a cube are never changed here. The pair of the cube is found on the grid as CPS built it, so
 the proper-motion shift of aps_cube_corrections does not change the answer.
 
-Steps that dev had before this module (per-spaxel resolution, noise images of seg2d_mode = layered, the L1 preview) place
-fibres by TARGRA/TARGDEC unless the setting ``fibre_placement = auto`` (environment APS_FIBRE_PLACEMENT) is given:
-placement_column. The seg2d region modes that work on fibres always need the pair of the cube: cube_pair.
+Per-spaxel resolution and the L1 preview place fibres by FIBRERA/FIBREDEC. The setting ``fibre_placement = auto``
+(environment APS_FIBRE_PLACEMENT) takes the pair of the cube instead, ``TARG`` (environment APS_LSF_FIBRE_POSITION)
+always TARGRA/TARGDEC: placement_column. The noise images of seg2d_mode = layered use TARGRA/TARGDEC without auto. The
+seg2d region modes that work on fibres always need the pair of the cube: cube_pair.
 """
 import json
 import os
@@ -245,8 +246,8 @@ def follows_cube():
 
 
 def placement_column(cube_files):
-    """cube_pair with fibre_placement = auto, else "TARG" """
-    return cube_pair(cube_files) if follows_cube() else "TARG"
+    """cube_pair with fibre_placement = auto, else one pair for every cube: contrib.default_pair"""
+    return cube_pair(cube_files) if follows_cube() else contrib.default_pair()
 
 
 # ---------------------------------------------------------------- what goes with the tables
