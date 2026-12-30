@@ -27,13 +27,15 @@ from scipy import ndimage, optimize, signal, sparse
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial import cKDTree
 from scipy.stats import norm
+from scipy.stats import t as student
 
 from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_beam, aps_ifu_collapse, aps_ifu_expscale
-from PyAPS import aps_ifu_noise, aps_ifu_positions, aps_ifu_segment, aps_ifu_spaxel_contrib, aps_ifu_starfit
+from PyAPS import aps_ifu_noise, aps_ifu_positions, aps_ifu_segment, aps_ifu_slit, aps_ifu_spaxel_contrib, aps_ifu_starfit
 
 FALSE = 0.05            # false sources allowed per field and scale
 LEVEL = 2.0             # sigma: outline of a region, and what the other exposures must show of a source
 NSCALE = 4              # half, one, two and four beams
+LIMIT = 4.0             # sigma: about what the noise fields give as threshold; only for the tail of the sky level's error
 NNULL = 200             # noise fields: 10 of their peaks lie above the threshold (FALSE * NNULL)
 NNULL_FIRST = 60        # the same while the noise shape is still being cleaned of sources
 SIGMA = 2.3548          # FWHM / sigma of a Gaussian
@@ -45,7 +47,7 @@ PIXSTACK, SUBOBJECTS = 3000000, 8192
 class Field:
     """fibres of all exposures: x, y (0-based pixels), e (exposure), fid (place on the slit), v (white light), use;
     W (pixel x fibre weights of the cube), shape, pixscale, diameter, seeing (arcsec), fwhm (beam, pixels), sky (dict
-    x, y, v of the dedicated sky fibres), arms [(wave, flux, good)], sky_arms, wave weights"""
+    x, y, fid, e, v of the dedicated sky fibres), arms [(wave, flux, good)], sky_arms, wave weights"""
 
     def copy(self, **changes):
         new = Field()
@@ -115,7 +117,9 @@ def load_field(infiles, holes=(), spectra=True, **apsob_flags):
     F.x, F.y, F.fid = (np.concatenate([top[0][e][k][keep[e][0]] for e in range(len(keep))])
                        for k in ("x", "y", "place"))
     F.e = np.concatenate([np.full(k.shape[1], e) for e, k in enumerate(keep)])
-    sky = {k: np.concatenate([top[0][e][k][dark[e][0]] for e in range(len(dark))]) for k in ("x", "y")}
+    sky = {name: np.concatenate([top[0][e][k][dark[e][0]] for e in range(len(dark))])
+           for name, k in (("x", "x"), ("y", "y"), ("fid", "place"))}
+    sky["e"] = np.concatenate([np.full(k.shape[1], e) for e, k in enumerate(dark)])
     total = share = sky_total = sky_share = 0.0
     for a, (wave, parts, weight) in enumerate(per_arm):
         flux, good, sky_flux, sky_good = (
@@ -284,42 +288,12 @@ def fibre_factor(F, z, reach=3):
     return np.where(out > 1 + 2 * error, out, 1.0)[F.fid]
 
 
-def slit_pattern(F):
-    """What fibres next to each other on the slit show and the fibres beside them on the sky do not: a residual of the
-    sky subtraction or of the slit ends, in every exposure at the same fibres. Per slit place the median, over a
-    window of the slit, of each fibre minus its neighbours on the sky that sit elsewhere on the slit. Zero unless the
-    excess is beyond what one place of the whole slit would show by chance, from its own error and from the scatter
-    between slit places."""
-    places, use = np.column_stack([F.x, F.y]), np.flatnonzero(F.use)
-    near = [use[q] for q in cKDTree(places[use]).query_ball_point(places[use], 1.6 * F.diameter / F.pixscale)]
-    n = int(F.fid.max()) + 1
-    window = [np.arange(max(k - SLIT_WINDOW, 0), min(k + SLIT_WINDOW + 1, n)) for k in range(n)]
-    limit = norm.isf(0.5 * FALSE / n)
-    out, v = np.zeros(n), F.v.copy()
-    for _turn in range(4):
-        excess = np.full(len(v), np.nan)
-        for i, q in zip(use, near):
-            q = q[np.abs(F.fid[q] - F.fid[i]) > SLIT_NEAR]
-            if len(q) >= 2:
-                excess[i] = v[i] - np.median(v[q])
-        fibre = np.array([np.nanmedian(excess[F.fid == k]) if np.isfinite(excess[F.fid == k]).any() else np.nan
-                          for k in range(n)])
-        level, error = np.zeros(n), np.full(n, np.inf)
-        for k in range(n):
-            a = fibre[window[k]]
-            a = a[np.isfinite(a)]
-            if len(a) >= 5:
-                level[k], error[k] = np.median(a), 1.25 * mad(a) / np.sqrt(len(a))
-        spread = mad(level)
-        found = (np.abs(level) > limit * error) & (np.abs(level) > limit * spread)
-        if not found.any():
-            break
-        edge = (np.abs(level) > LEVEL * error) & (np.abs(level) > LEVEL * spread)
-        label, _n = ndimage.label(edge)
-        found = np.isin(label, np.unique(label[found])) & edge
-        out[found] += level[found]
-        v = v - np.where(found, level, 0.0)[F.fid]
-    return out[F.fid]
+def take_off_slit(F):
+    """(the field without the light that belongs to the slit, aps_ifu_slit; what was taken)"""
+    light, _slope, steep = light_maps(F)
+    noise = noise_law(F, other_exposures(F, F.v), light, steep)[0]
+    v, dark, info = aps_ifu_slit.slit_light(F, sky_level(F)[0], noise, steep)
+    return F.copy(v=F.v - v, sky=dict(F.sky, v=F.sky["v"] - dark), ripple=None), info
 
 
 def lone_fibres(F, d, sigma, dark, light):
@@ -640,7 +614,10 @@ def cold(noise, image, compact, zero, info=None):
     sigma, limit = noise.through(op, "cold")[0], noise.threshold(op, "cold", ok)
     sources = np.any([q["mask"] for q in compact] + [np.zeros(ok.shape, bool)], 0)
     light = smooth(fill_masked(image, ok, sources, F.fwhm / SIGMA) - zero[0], s, ok)
-    R = np.where(ok, light / np.sqrt(sigma ** 2 + zero[1] ** 2), 0)
+    # what is left of a star is no noise: fibres beside each other have the same of it, and no smoothing takes it away
+    left = getattr(F, "left", None)
+    left = 0.0 if left is None else op(np.nan_to_num(on_pixels(F, left)))
+    R = np.where(ok, light / np.sqrt(sigma ** 2 + zero[1] ** 2 + left ** 2), 0)
     area = int(np.pi * F.fwhm ** 2)                # two beams across: smaller things belong to the hot pass
     if info is not None:
         info["threshold_cold"] = round(limit, 2)
@@ -736,19 +713,21 @@ def detect(F, zero=(0.0, 0.0), info=None):
 
 
 # ---------------------------------------------------------------- catalogued stars
-def take_off_stars(F, stars):
+def take_off_stars(F, stars, zero=0.0, core=0):
     """aps_ifu_starfit.Stars of the catalogued stars [(x, y)] and the field without their light (None, F without any).
-    What the model misses of a bright star, a few per cent of its light, joins the noise of the fibres (F.extra)"""
+    The last `core` of them may be the middle of a galaxy: only those that look like the stars of the field are taken.
+    What the model misses of a bright star, a few per cent of its light, joins the noise of the fibres (F.extra) and,
+    with what is not known of the halos, the error of extended light (F.left)"""
     if not len(stars):
         return None, F
     law = noise_law(F, other_exposures(F, F.v), *light_maps(F)[::2])
-    fit = aps_ifu_starfit.Stars(F, stars, np.full(len(F.v), law[0]), aps_ifu_starfit.smooth_level(F, 4 * F.fwhm))
-    return fit, F.copy(v=F.v - fit.model, extra=fit.doubt, ripple=None)
+    fit = aps_ifu_starfit.Stars(F, stars, np.full(len(F.v), law[0]), aps_ifu_starfit.smooth_level(F, 4 * F.fwhm), zero, core)
+    return fit, F.copy(v=F.v - fit.model, extra=fit.doubt, left=np.hypot(fit.doubt, fit.halo), ripple=None)
 
 
 def star_sources(F, fit, noise, limit, others):
     """the stars that show, as sources: height over `limit` times its error. A star has the pixels where its light can
-    be seen in one beam, is brighter than the light that is left, and no other source of `others` is"""
+    be seen in one beam, is brighter than the light that is left, and no other source of `others` is."""
     if fit is None:
         return []
     ok, s = noise.ok, scales(F)
@@ -787,7 +766,11 @@ def sky_level(F):
         return float(faint), float(mad(F.v[F.use & (F.v <= np.percentile(F.v[F.use], 10))]))
     bundle = sky_bundles(F)
     level = np.array([np.median(F.sky["v"][bundle == b]) for b in np.unique(bundle)])
-    return float(np.median(level)), float(mad(level) if len(level) > 2 else mad(F.sky["v"]))
+    if len(level) < 3:
+        return float(np.median(level)), float(mad(F.sky["v"]))
+    # the scatter of a few bundles is no exact error: as wide as Student's distribution is at the level of the thresholds
+    wide = student.isf(norm.sf(LIMIT), len(level) - 1) / LIMIT
+    return float(np.median(level)), float(mad(level) * wide)
 
 
 # ---------------------------------------------------------------- one list of patches
@@ -918,13 +901,16 @@ def with_beam(F, found, observed, inside=None):
     return [dict(found[i], parent=new.get(found[i]["parent"], -1)) for i in keep]
 
 
-def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(), single_line=False,
+def segment(infiles, holes=(), children=True, observed=None, stars=(), cut=(), core=(), wings=(), single_line=False,
             own_line=True, **apsob_flags):
     """the patches of a field: (objects, segmap, areas, info), as aps_ifu_beam.segment gives them. `children`: rows for
     the sources inside a whole object as well. `observed`: spaxels with data (default: where a fibre looked). `holes`:
-    (x, y, radius) of the stars that are cut out; `stars`: (x, y) of the moving stars that stay targets;
-    `wings`: (x, y, radius) of bright stars outside the field. Extended light that peaks at a moving star or beside such
-    a wing is the halo of the star and no object. info['lines']['under_stars']: `holes` on a line source.
+    (x, y, radius) of the stars that are cut out; `cut`: (x, y) of those on the field by the catalogue; `stars`: (x, y)
+    of the moving stars that stay targets. All are fitted together: a blend is described only with all its members. A star
+    that is cut out of its galaxy has a patch of its own, which belongs to nothing;
+    `core`: (x, y) of stars on the brightest place of an extended object, which may be its middle (aps_ifu_starfit decides);
+    `wings`: (x, y, radius) of bright stars outside the field. Extended light that peaks beside such a wing or at a
+    moving star, with nothing two beams wide where no star shines, is a halo and no object. info['lines']['under_stars']: `holes` on a line source.
     `single_line` False: a source that only one emission line shows is no patch but an entry of info['candidates'];
     `own_line`: unless it lies in an object that shows the same line at other places.
     A failure
@@ -934,16 +920,22 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
     if aps_cube_corrections.ifu_mode(fits.getheader(infiles[0])) == "MIFU":
         shape, _header = aps_ifu_collapse.cube_grid(infiles)
         return aps_ifu_beam._objects([]), np.zeros(shape, np.int32), [], dict(psf_arcsec=None, mifu=True)
-    F = load_field(infiles, holes=holes, **apsob_flags)
+    F = load_field(infiles, **apsob_flags)
     if len(np.unique(F.e)) < 2:
         raise RuntimeError("one exposure: its noise cannot be measured from differences")
-    pattern = slit_pattern(F)
-    F.v = F.v - pattern
+    F, slit = take_off_slit(F)
     zero = sky_level(F)
     white_info, line_info, lines = {}, {}, dict(error=None)
+    fit, bare = take_off_stars(F, [*stars, *cut, *core], zero[0], len(core))
+    for one in (F, bare) if len(holes) else ():
+        fill_stars(one, holes)
     light = on_pixels(F, F.v) - zero[0]          # with the stars, for what is measured
-    fit, bare = take_off_stars(F, stars)
     bare.zero = zero[0]
+    if fit is not None:         # where their light is
+        every = list(zip(fit.x.tolist(), fit.y.tolist()))
+        kept = [k for k in range(len(every)) if fit.star[k]]
+        stars = [every[k] for k in kept if not len(stars) <= k < len(stars) + len(cut)]
+        every = [every[k] for k in kept]
     white, line = detect(bare, zero, white_info), ([], [])
     if fit is not None:         # a residual at the place of a star is not a second source
         white[0][:] = [q for q in white[0] if not np.any((np.hypot(fit.x - q["x"], fit.y - q["y"]) <= F.fwhm / 2)
@@ -957,16 +949,25 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
         print("WARNING: seg2d contrast: NO LINE IMAGE, patches from the white light only: %s" % lines["error"])
         traceback.print_exc()
     halos = []
+    near = np.zeros(F.shape, bool)          # within a beam of a star
+    for x, y in stars:
+        near |= np.hypot(np.arange(F.shape[1]) - x, np.arange(F.shape[0])[:, None] - y) <= F.fwhm
+    lit = np.zeros(F.shape, bool) if fit is None else np.nan_to_num(on_pixels(F, fit.model)) > LEVEL * white_info["noise"].floor
+    disc = np.zeros(F.shape, bool)          # round a bright star outside the field, which is not in the fit
+    for x, y, radius in wings:
+        disc |= np.hypot(np.arange(F.shape[1]) - x, np.arange(F.shape[0])[:, None] - y) <= radius + 2 * F.fwhm
     for kind in (white, line):
-        beside = [q for q in kind[1] if any(np.hypot(q["x"] - x, q["y"] - y) <= radius + 2 * F.fwhm
-                                            for x, y, radius in wings)
-                  or any(np.hypot(q["x"] - x, q["y"] - y) <= F.fwhm for x, y in stars)]
+        # a nebula or a galaxy may peak beside a star: a halo leaves nothing of the size of an object where no star shines.
+        # Light that lies between stars everywhere is that of the fainter stars of the same crowd
+        beside = [q for q in kind[1] if (disc[q["y"], q["x"]] or any(np.hypot(q["x"] - x, q["y"] - y) <= F.fwhm for x, y in stars))
+                  and (q["mask"] & ~(lit | disc)).sum() < np.pi * F.fwhm ** 2
+                  or (kind is white and near[q["mask"]].mean() > 0.5)]
         halos += beside
         kind[1][:] = [q for q in kind[1] if not any(q is p for p in beside)]
     image = light
     observed = np.isfinite(image) if observed is None else observed & np.isfinite(image)
     apart = []
-    found = assemble(bare, white, line, stars, None if single_line else apart,
+    found = assemble(bare, white, line, stars if fit is None else every, None if single_line else apart,
                      lambda mask, x, y: aps_ifu_linesearch.object_lines(F, line_info, mask, x, y), own_line)
     objects = {id(q): i for i, q in enumerate(found)}
     inside = [objects.get(id(q["inside"]), -1) for q in apart]
@@ -978,11 +979,12 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
     info = dict(psf_arcsec=F.fwhm * F.pixscale, seeing=F.seeing, exposures=int(len(np.unique(F.e))),
                 star_halos=len(halos), sky=list(zero),
                 star_fit=None if fit is None else dict(
-                    n=int((fit.height > 0).sum()), halo=round(fit.halo[0], 5), width=[round(w, 2) for w in fit.width.values()], slope=fit.slope,
-                    miss=round(fit.miss, 3), left=int((~fit.free).sum())),
+                    n=int((fit.height > 0).sum()), wing=[round(v, 2) for v in fit.wing], width=[round(w, 2) for w in fit.width.values()], slope=fit.slope,
+                    miss=round(fit.miss, 3), left=int((~fit.free).sum()), core=[int(fit.star[len(fit.x) - len(core):].sum()), len(core)], law=[round(v, 3) for v in fit.law],
+                    gain=[round(v, 2) for v in fit.gain.values()]),
                 noise=[float(v) for v in white_info["noise"].law], n_whole=sum(q["kind"] == "host" for q in found),
                 n_sources=n, n_children=sum(q["parent"] >= 0 for q in found),
-                slit_pattern=[int((pattern != 0).sum()), float(np.max(np.abs(pattern)))], lines=lines,
+                slit=slit, lines=lines,
                 **{k: white_info[k] for k in ("threshold", "structure", "ripple", "threshold_cold", "sky_dips",
                                               "lone_fibres", "over_subtracted", "one_exposure")})
     detection = line_info.get("detection", {}).get("image")

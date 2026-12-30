@@ -20,6 +20,9 @@ detected area (RULE: 'large' or 'compact'; TRUNCATED: it touches the edge of the
 smallest ellipse around it. The stages extract that ellipse, with no size factor; the area is the record of what was
 detected (and what "inside a patch" means, area_mask). A patch inside another one (PARENT: the id of
 that row, else 0) shares its spaxels with it: both spectra are made from them, so their fluxes must not be added.
+PARENTZ (only when parts were classified): 'same' the redshift is the parent's, 'parent' it was taken from a fit at the
+parent's redshift that is as good as the best, 'differs' the best fit is elsewhere and was kept, 'none' nothing to
+compare; DCHI2PZ: how much worse the fit at the parent's redshift is than the best (chi2 per its value per pixel).
 BLEND: the patch holds a component that was not secure enough to be a patch of its own.
 """
 import json
@@ -132,7 +135,7 @@ def build_regions(infile, rows, areas=()):
             area = areas[found]
             region.update(spaxels=np.asarray(area["spaxels"], dtype=np.int32), area=True, rule=area["rule"],
                           truncated=bool(area["truncated"]), parent=_parent(area, rows),
-                          blend=bool(area.get("blend", False)), analysis=bool(area.get("analysis", False)))
+                          blend=bool(area.get("blend", False)), parent_z=area.get("parent_z"), analysis=bool(area.get("analysis", False)))
         regions.append(region)
 
     owner = np.zeros(shape if shape is not None else (0, 0), dtype=np.int32)
@@ -180,6 +183,12 @@ def write_map(path, regions, owner, wcs2d=None, header=None, leftout=None):
                fits.Column(name="ANALYSIS", format="L",
                            array=np.array([r.get("analysis", False) for r in regions], bool)),
                fits.Column(name="SPAXELS", format="PJ()", array=spaxels)]
+    checks = [r.get("parent_z") or {} for r in regions]
+    if any(checks):             # the redshift of a part against its parent (aps_ifu_parentz)
+        columns[-1:-1] = [
+            fits.Column(name="PARENTZ", format="7A", array=np.array([c.get("status", "") for c in checks], "U7")),
+            fits.Column(name="DCHI2PZ", format="E", array=np.array(
+                [np.nan if c.get("worse") is None else c["worse"] for c in checks], dtype=np.float32))]
     table = fits.BinTableHDU.from_columns(columns, name="REGIONS")
     hdus = [primary, image, table]
     if leftout is not None:

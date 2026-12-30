@@ -5,7 +5,8 @@ import pytest
 from astropy.io import fits
 from scipy import sparse
 
-from PyAPS import aps_cube_corrections, aps_ifu_linesearch, aps_ifu_prepare, aps_ifu_sources as src
+from PyAPS import aps_cube_corrections, aps_ifu_linesearch, aps_ifu_prepare, aps_ifu_slit
+from PyAPS import aps_ifu_sources as src, aps_ifu_starfit
 from PyAPS.aps_ifu_noise import on_array
 
 SHAPE, PIX, DIAMETER = (100, 100), 0.5, 2.6
@@ -33,7 +34,7 @@ def field(light=None, seed=0, exposures=3):
     rng = np.random.default_rng(seed)
     F.v = NOISE * rng.standard_normal(len(F.x)) + (0.0 if light is None else light(F.x, F.y))
     F.sky = dict(x=np.repeat([-60.0, 160.0, 50.0], 8) + np.tile(np.arange(8), 3), y=np.repeat([50.0, 50.0, 190.0], 8),
-                 v=NOISE * rng.standard_normal(24))
+                 v=NOISE * rng.standard_normal(24), e=np.tile(np.arange(24) % exposures, 1), fid=np.arange(24) * len(x0) // 24)
     F.sky_rows, F.arms, F.sky_arms = np.ones(24, bool), [], []
     return F
 
@@ -91,15 +92,57 @@ def test_light_of_one_exposure_alone_is_no_source():
     assert not near(src.detect(F)[0], 50, 50, 6)
 
 
+def slit(F):
+    """what aps_ifu_slit finds in F: (light per fibre, per sky fibre, info)"""
+    light, _slope, steep = src.light_maps(F)
+    noise = src.noise_law(F, src.other_exposures(F, F.v), light, steep)[0]
+    return aps_ifu_slit.slit_light(F, 0.0, noise, steep)
+
+
 def test_the_slit_residual_goes_and_a_source_stays():
-    F = field(seed=4)
-    F.v = F.v + star(F, 50.0, 50.0, 30.0)
-    plain = src.slit_pattern(F)
-    assert np.abs(plain).max() == 0.0
-    F.v = F.v + 6.0 * (F.fid < 14)
-    pattern = src.slit_pattern(F)
-    assert np.median(pattern[F.fid < 14]) == pytest.approx(6.0, abs=1.2)
-    assert np.abs(pattern[F.fid > 40]).max() == 0.0
+    """six exposures, a remainder that is the same at a slit place in each, in the sky fibres as well"""
+    F = field(seed=4, exposures=6)
+    source = star(F, 50.0, 50.0, 30.0)
+    F.v = F.v + source
+    light, _dark, info = slit(F)
+    assert np.abs(light).max() < 1.0                    # nothing there: next to nothing taken
+    F.v = F.v + 6.0 * (F.fid < 40)
+    F.sky["v"] = F.sky["v"] + 6.0 * (F.sky["fid"] < 40)
+    light, dark, info = slit(F)
+    step = np.median(light[F.fid < 40]) - np.median(light[F.fid >= 40])
+    assert step == pytest.approx(6.0, abs=1.2) and info["prior"]
+    assert np.median(dark[F.sky["fid"] < 40]) - np.median(dark[F.sky["fid"] >= 40]) == pytest.approx(6.0, abs=1.5)
+    assert (light - 6.0 * (F.fid < 40))[source > 10].mean() - np.median(light[F.fid >= 40]) < 3.0
+
+
+def test_a_pattern_that_the_sky_fibres_do_not_show_is_left():
+    F = field(seed=4, exposures=6)
+    F.v = F.v + 6.0 * (F.fid < 40)
+    light, _dark, info = slit(F)
+    assert info["prior"] is None and np.abs(light).max() < 1.0
+
+
+def test_smooth_light_on_the_sky_is_no_slit_residual():
+    """neighbours on the slit side by side on the sky: a slope of the sky and one of the slit look alike"""
+    F = field(seed=4, exposures=6)
+    F.fid = np.argsort(np.argsort(F.x[F.e == 0] + 1e-3 * F.y[F.e == 0]))
+    F.fid = np.tile(F.fid, 6)
+    F.v = F.v + 0.2 * F.x
+    light, _dark, _info = slit(F)
+    assert np.polyfit(F.x, F.v - light, 1)[0] > 0.17
+
+
+def test_the_light_of_a_bright_fibre_beside_it_on_the_slit_goes():
+    F = field(seed=5, exposures=6)
+    height = 1e5
+    F.v = F.v + star(F, 50.0, 50.0, height)
+    clean = F.v.copy()
+    given = aps_ifu_slit.shares(F, 0.0, F.e, F.fid) @ aps_ifu_slit.SPREAD
+    F.v = F.v + given
+    light, _dark, info = slit(F)
+    far = (np.hypot(F.x - 50, F.y - 50) > 20) & (given > 10)
+    assert far.sum() > 5 and np.abs(F.v - light - clean)[far].mean() < 0.2 * given[far].mean()
+    assert info["spread"] == pytest.approx(list(aps_ifu_slit.SPREAD * 1e4), rel=0.4)
 
 
 def test_a_split_needs_a_significant_dip():
@@ -277,7 +320,6 @@ def test_a_galaxy_always_has_a_patch_on_its_nucleus_and_its_spectrum_is_taken_th
 
 def real_star(F, x, y, height, slope=2.5):
     """a star with wings: Moffat of slope 2.5, of a different width in each exposure"""
-    from PyAPS import aps_ifu_starfit
     r, out = np.hypot(F.x - x, F.y - y) * PIX, np.zeros(len(F.x))
     tables = [aps_ifu_starfit.profile(width, slope, DIAMETER) for width in (0.8, 1.1, 1.4)]
     for e, table in enumerate(tables):                      # the same light in every exposure
@@ -311,18 +353,56 @@ def test_a_star_field_is_no_extended_object(monkeypatch):
     assert sum(p["star"] for p in info["patches"]) >= 0.9 * len(places) and len(info["patches"]) <= 1.1 * len(places)
 
 
-def test_a_star_at_the_edge_is_found_beside_its_catalogued_place_and_what_is_no_star_is_not_taken_off():
-    from PyAPS import aps_ifu_starfit
+def test_a_star_at_the_edge_is_found_beside_its_catalogued_place_and_wide_light_at_a_star_stays():
     F = field(seed=13)
     edge = F.x.max() - 2.0
     blob = 900 * np.exp(-0.5 * np.hypot(F.x - 40, F.y - 40) ** 2 / 14.0 ** 2)          # far wider than a star
     F.v = F.v + real_star(F, edge, 50.0, 3000.0) + blob
     level = aps_ifu_starfit.smooth_level(F, 4 * F.fwhm)
-    fit = aps_ifu_starfit.Stars(F, [(edge - 2.0, 51.5), (40.0, 40.0)], np.ones(len(F.v)), level)
+    fit = aps_ifu_starfit.Stars(F, [(edge - 2.0, 51.5), (38.0, 41.5)], np.ones(len(F.v)), level)
     assert np.hypot(fit.x[0] - edge, fit.y[0] - 50.0) < 0.8 and abs(fit.height[0] / 3000.0 - 1) < 0.15
-    assert list(fit.free) == [True, False] and fit.model[np.hypot(F.x - 40, F.y - 40) < 5].max() < 30
+    assert list(fit.star) == [True, False] and fit.height[1] == 0          # its light stays
     near = F.use & (np.hypot(F.x - edge, F.y - 50) < F.fwhm)
     assert np.abs(F.v - fit.model)[near].max() < 0.15 * 3000
+
+
+def test_the_stars_of_a_blend_keep_the_places_of_the_catalogue_and_exposures_their_own_gain_and_shift():
+    F, near_, far = field(seed=14), (46.0, 50.0), (52.5, 53.0)
+    gain, move = np.array([0.7, 1.0, 1.3]), np.array([[0.6, 0.0], [-0.3, 0.5], [-0.3, -0.5]])
+    for (x, y), height in ((near_, 9000.0), (far, 5000.0), ((20.0, 75.0), 3000.0), ((78.0, 30.0), 2000.0)):
+        for e in range(3):
+            m = F.e == e
+            F.v[m] += gain[e] * real_star(F, x + move[e, 0], y + move[e, 1], height)[m]
+    level = aps_ifu_starfit.smooth_level(F, 4 * F.fwhm)
+    # catalogue and cube differ by one shift
+    fit = aps_ifu_starfit.Stars(F, [(x + 1.2, y - 0.8) for x, y in (near_, far, (20.0, 75.0), (78.0, 30.0))], np.ones(len(F.v)), level)
+    assert fit.height / np.array([9000.0, 5000.0, 3000.0, 2000.0]) == pytest.approx(1.0, abs=0.1)
+    assert np.array(list(fit.gain.values())) / np.mean(list(fit.gain.values())) == pytest.approx(gain, abs=0.08)
+    assert fit.free.all() and fit.miss < 0.1
+
+
+def test_a_star_at_the_middle_of_an_object_is_one_only_when_it_looks_like_the_others():
+    F = field(seed=16)
+    others = [(20.0, 75.0, 3000.0), (78.0, 30.0, 2000.0), (75.0, 78.0, 2500.0)]
+    bright, middle = (48.0, 60.0, 9000.0), (40.0, 30.0)
+    for x, y, height in (*others, bright):
+        F.v = F.v + real_star(F, x, y, height)
+    F.v = F.v + 3000.0 * np.exp(-np.hypot(F.x - middle[0], F.y - middle[1]) / 6.0)        # a galaxy
+    level = aps_ifu_starfit.smooth_level(F, 4 * F.fwhm)
+    places = [q[:2] for q in others] + [bright[:2], middle]
+    fit = aps_ifu_starfit.Stars(F, places, np.ones(len(F.v)), level, core=2)
+    assert list(fit.star) == [True] * 4 + [False] and fit.height[4] == 0
+    assert fit.model[np.hypot(F.x - middle[0], F.y - middle[1]) < 6].max() < 100
+
+
+def test_a_star_on_a_galaxy_is_taken_off_and_has_a_patch_of_its_own(monkeypatch):
+    monkeypatch.setattr(aps_ifu_linesearch, "detect_lines", lambda *a, **k: ([], []))
+    F = field(galaxy, seed=15)
+    F.v = F.v + real_star(F, 66.0, 50.0, 2500.0)
+    _objects, _segmap, areas, info = segment(monkeypatch, F, cut=[(66.0, 50.0)], holes=[(66.0, 50.0, 9.0)])
+    stars = [p for p in info["patches"] if p["star"]]
+    assert len(stars) == 1 and np.hypot(stars[0]["x"] - 66, stars[0]["y"] - 50) < 2 and stars[0]["parent"] == -1
+    assert info["n_whole"] == 1 and sum(p["kind"] == "host" for p in info["patches"]) == 1
 
 
 def test_the_lines_of_an_object_come_from_the_light_round_a_knot_and_no_sky_line():

@@ -222,7 +222,7 @@ def search(F, nnull=2):
         _w, dark, dark_good = F.sky_arms[arm] if len(F.sky_arms) > arm else (None, np.zeros((0, len(wave))), None)
         if len(dark) >= 20:
             dark = np.where(dark_good, dark - continuum(np.where(dark_good, dark, 0), dark_good, step)[0], 0)
-        arms[-1]["dark"] = dark
+        arms[-1]["dark"] = dark[F.sky_rows] if len(dark) == len(F.sky_rows) else dark       # the fibres of F.sky, without dead ones
         for width in WIDTHS:
             stride = max(width // 3, 1)
             ch = np.arange(stride // 2, len(wave), stride)
@@ -583,12 +583,13 @@ def lone_line(F, info, q):
     lines, weight = info["lines"], info["weight"]
     arm = np.array([l["arm"] for l in lines])
     channel = np.array([0.5 * (l["start"] + l["stop"]) for l in lines])
-    k = min(q["scale"], src.NSCALE - 1)
+    k = q["scale"]
     parts = info.setdefault("parts", {})
     if k not in parts:          # every line through the filter the source was found with
         images = [src.on_pixels(F, info["values"][:, i] * w) for i, w in enumerate(weight)]
         ok = np.isfinite(images[0])
-        op = src.contrast(k, src.scales(F), ok)
+        op = src.contrast(k, src.scales(F), ok) if k < src.NSCALE else (    # extended light: as aps_ifu_sources.cold sees it
+            lambda image: np.nan_to_num(src.smooth(image, 2 * F.fwhm / src.SIGMA, ok)))
         parts[k] = np.array([op(np.where(ok, np.nan_to_num(image), 0)) for image in images])
     light = parts[k][:, q["y"], q["x"]]
     if light.sum() <= 0:

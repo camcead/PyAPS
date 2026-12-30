@@ -65,6 +65,13 @@ All notable changes to PyAPS are documented here. The format follows
 - Catalogued stars are fitted and taken off before the detection; an object has a source and its class spectrum on its
   nucleus; `seg2d_own_line_knots` (on, only with this mode): a single-line knot on a line of its own galaxy is a patch.
 
+- Stars, second version: all stars of a field in one fit with the relative places of the catalogue and a shift, transmission
+  and width per exposure, so that bright blends leave no false object; a foreground star on a galaxy has its own patch.
+- Light of the slit, second version (`aps_ifu_slit.py`): what bright fibres give their neighbours, and the remainder of the sky
+  subtraction, both measured where exposures overlap. The noise between the fibres falls by 10 to 40 %.
+- The redshift of a part of an object is held against that of the object (`aps_ifu_parentz.py`; columns `PARENTZ` and
+  `DCHI2PZ` of the patch map).
+
 ### Changed (IFU, 2026-12-30)
 
 - With the shipped settings seg2d works as before 2026-12-29: `seg2d_star_mask`, `seg2d_star_radius` (`auto`: only with
