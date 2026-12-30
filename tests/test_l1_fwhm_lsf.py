@@ -487,8 +487,8 @@ def test_lsf_merged_interp_func_matches_reference_overlap_and_gap():
 # --------------------------------------------------------------------------- #
 
 L1_HR_2ARM_FILES = [
-    PYAPS_DATA + "/L1/20240915/single_3077580.fit",
-    PYAPS_DATA + "/L1/20240915/single_3077579.fit",
+    PYAPS_DATA + "/L1/20230621/single_3013227.fit",
+    PYAPS_DATA + "/L1/20230621/single_3013226.fit",
 ]
 CALDIR = PYAPS_DATA + "/CAL"
 CATDIR = PYAPS_DATA + "/CAT"
@@ -530,8 +530,8 @@ def test_process_arms_serial_threaded_preserves_order_and_correctness():
         for t in targs:
             assert len(t.spectra) == 2
             wave0, wave1 = t.spectra[0].wave, t.spectra[1].wave
-            # GREENH11 (file 0, single_3077580.fit) and REDH11 (file 1,
-            # single_3077579.fit) occupy disjoint wavelength windows — if
+            # GREENH11 (file 0, single_3013227.fit) and REDH11 (file 1,
+            # single_3013226.fit) occupy disjoint wavelength windows — if
             # arm_results ever got scrambled by the thread pool, a target's
             # spectra[0]/[1] would show the wrong (or overlapping) ranges.
             assert wave0.max() < 5600.0, f"aps_id={t.aps_id}: arm 0 wave range looks wrong: {wave0.min()}-{wave0.max()}"
