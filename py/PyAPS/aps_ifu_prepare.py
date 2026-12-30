@@ -621,6 +621,7 @@ class ifu_seg2d ():
     region = 'ellipse'
     area_regions = ()
     segment_areas = ()
+    class_at = ()       # (aperture, ra, dec): where the spectrum for class and redshift of a row is taken
     candidates = None   # of seg2d_region = contrast: sources of one emission line, without a patch
     margin = False
     children = False
@@ -1072,7 +1073,13 @@ class ifu_seg2d ():
         extc_mask[np.isnan(extc_data)] = np.nan
 
         if self.star_mask:
-            extc_data = self._mask_stars(extc_data, extc_wcs, ext_thresh, minarea)
+            try:
+                extc_data = self._mask_stars(extc_data, extc_wcs, ext_thresh, minarea)
+            except Exception as _e:
+                print("WARNING: seg2d star mask failed, no star is masked: %s: %s" % (type(_e).__name__, _e))
+                traceback.print_exc()
+                self.star_holes, self.star_discs, self.star_mask = [], [], False
+                self.field_rules.exclude({}, np.zeros(len(self.field_rules.stars['ra']), bool))
 
         if mask_stars and self.gaia_stars is not None:
 
@@ -1180,7 +1187,14 @@ class ifu_seg2d ():
                   "by their own light above the dip" % (before, len(objects), len(self.touch_own)))
 
         if self.lines and segmented is None and str(self.whiteimage).endswith('_white.fits'):
-            objects, segmap = self._add_line_sources(objects, segmap, extc_wcs)
+            before = objects, segmap, dict(self.touch_own)
+            try:
+                objects, segmap = self._add_line_sources(objects, segmap, extc_wcs)
+            except Exception as _e:         # the detections of the white image stay as they were
+                print("WARNING: seg2d lines failed, no line source is added: %s: %s" % (type(_e).__name__, _e))
+                traceback.print_exc()
+                (objects, segmap, self.touch_own), self.line_regions = before, []
+                self.line_summary = dict(error="%s: %s" % (type(_e).__name__, _e))
 
         if unscaled is not None and len(objects) and 'flux' in (objects.dtype.names or ()):
             # fluxes are measured on the image as observed, not on the detection copy
@@ -1528,8 +1542,8 @@ class ifu_seg2d ():
             region = c.pop('inside')
             aperture = None if region is None else next(
                 (a['aperture'] for a in self.area_regions if a.get('region') is region), None)
-            c['parent_id'] = 0 if aperture is None else next(
-                (int(row['id']) for row in patch_table if aps_ifu_patchmap.aperture_of(row) == aperture), 0)
+            c['parent_id'] = aps_ifu_patchmap.id_of(aperture, patch_table)
+            c['parent_aperture'] = aperture
             ra, dec = [float(v) for v in self.extc_wcs.pixel_to_world_values(c['x'], c['y'])]
             rows.append((k + 1, ra, dec, c['x'], c['y'], c['a_arcsec'], c['b_arcsec'], c['angle'], c['n_spaxels'],
                          c['wave'], c['sn'], c['extended'], c['parent_id']))
@@ -1705,7 +1719,7 @@ class ifu_seg2d ():
         knots = {}
         for k in targets:
             area = area_of(k)
-            if area is not None and any(area.get('region') is r for r in self.line_regions):
+            if area is not None and any(np.array_equal(area.get('own', area.get('region')), r) for r in self.line_regions):
                 knots[k] = area
         parents = {k: pixels(k) for k in targets if k not in knots}
         links, grown = {}, {}
@@ -1832,7 +1846,7 @@ class ifu_seg2d ():
             aperture = aps_ifu_patchmap.aperture_of(row)
             self.area_regions = [a for a in self.area_regions if a['aperture'] != aperture]
             self.area_regions.append(dict(aperture=aperture, spaxels=np.flatnonzero(analysis), rule='field',
-                                          truncated=True, parent_id=0, blend=False, analysis=True, region=analysis))
+                                          truncated=True, parent_id=0, parent_aperture=None, blend=False, analysis=True, region=analysis))
             summary.update(patch_id=int(row['id']), n_spaxels=int(analysis.sum()))
             print("seg2d whole field: patch id=%d covers %.0f%% of the observed field (more than %.0f%%): ExGal and "
                   "Gal take %d of its %d spaxels" % (row['id'], 100 * share, 100 * self.whole_field_share,
@@ -1882,7 +1896,7 @@ class ifu_seg2d ():
             patch_table['angle'][k] = angle
             self.area_regions.append(dict(aperture=aps_ifu_patchmap.aperture_of(patch_table[k]),
                                           spaxels=np.flatnonzero(region), rule='touch', truncated=False, parent_id=0,
-                                          blend=True, region=region))
+                                          blend=True, region=region, own=own))
             if self.map_extra is None:
                 self.map_extra = dict(header={}, leftout=None)
 
@@ -2131,8 +2145,9 @@ class ifu_seg2d ():
         if self.field_rules is not None:
             if fibre_areas:
                 # what is extended is known from the detection: a galaxy is, a child is not; else its light tells
-                self.field_rules.known_extended = [(a['aperture'], False if a['rule'] == 'child' else True)
-                                                   for a in self.area_regions if a['rule'] == 'child' or a.get('smooth')]
+                self.field_rules.known_extended = [(a['aperture'], a['rule'] not in ('child', 'nucleus'))
+                                                   for a in self.area_regions
+                                                   if a['rule'] in ('child', 'nucleus') or a.get('smooth')]
             patch_table = self._apply_field_rules(patch_table, extc_table)
 
         if areas and self.region == 'segment':
@@ -2148,11 +2163,14 @@ class ifu_seg2d ():
         if self.line_regions:
             self._link_lines(patch_table)
         patch_table = self._drop_empty(patch_table)
+        aps_ifu_patchmap.name_parents(self.area_regions, patch_table)
         if self.candidates is not None:
             self._write_candidates(patch_table)
         self._whole_field(patch_table, self.extc_wcs, getattr(self, 'observed', None))
 
         ### Step 5 (method 1): Create empty columns for redshift/classification info
+        self.class_at = [(a['aperture'], *(float(v) for v in self.extc_wcs.pixel_to_world_values(*a['spectrum_at'])))
+                         for a in self.area_regions if a.get('spectrum_at') is not None]
         # patch_table.add_column(np.nan, name='Z')
         # patch_table.add_column(np.nan, name='ZERR')
         # patch_table.add_column(np.nan, name='ZWARN')
@@ -2303,6 +2321,10 @@ def _patch_map(wanted, infiles, outpath, headname, patch_file, mod_patch_file, a
     cannot be written is reported and removed: the stages then use the ellipses of the table."""
     if wanted:
         try:
+            extra = dict(extra or {})
+            if areas:       # the ids of the final table, which the classification made
+                extra["header"] = aps_ifu_patchmap.renumber(outpath, headname, Table.read(str(mod_patch_file)), areas,
+                                                            extra.get("header") or {})
             aps_ifu_patchmap.write_for_tables(aps_cube_corrections.reference_cube(infiles), outpath, headname, mod_patch_file, [patch_file], areas, **(extra or {}))
             return
         except Exception as err:
@@ -2337,10 +2359,13 @@ def excluded_star_areas(field_rules, row, patch_table):
 
 def ifu_class(infiles, headname, patch_file, class_templates, class_templates_ARC=None,\
     aps_ids=None, mask_aps_ids=None ,z_rad=1.5, wlranges= None,figdir= None, ncpus=2, arms_ratio=None,join_arms=False, class_ntop=1, catdir=None, caldir=None, IFU_config_dir=None,targclass=None,targsrvy=None,
-    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None ):
+    spaxel_weighted_lsf=True, patch_errors=None, field_rules=None, class_at=()):
     """
     patch_errors : list, optional
         Gets one entry per patch without a redshift (see aps_ifu_patch_status).
+    class_at : list of (aperture, ra, dec)
+        Where the spectrum of a row with that aperture is taken: the ellipse round an area need not be centred on the
+        light, and the spectrum of a galaxy belongs on its nucleus. Default: the centre of the row.
     spaxel_weighted_lsf : bool, optional
         Per-spaxel LSF for the collapsed classification/redshift spectrum
         this function builds -- **default `True`** as of v1.9 (all IFU
@@ -2454,6 +2479,11 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
             area = [trgs['RA_icrs'],trgs['DEC_icrs'],Z_diam,Z_diam,0]
             if field_rules is not None:
                 area[0], area[1] = field_rules.class_area(trgs)
+            for aperture, ra, dec in class_at:
+                if str(trgs['type']).strip() == 'T' and aps_ifu_patchmap.same(aperture, aps_ifu_patchmap.aperture_of(trgs)):
+                    area[0], area[1] = ra, dec
+                    print('The spectrum is taken at the light of the patch: RA = %f DEC = %f' % (ra, dec))
+                    break
 
             print('**************************************************************')
             print('Adding class and redshift info to the patch %d' %(trgs['id']))
@@ -2918,7 +2948,7 @@ def ifu_worker_prepare(
     if seg2d_region != 'ellipse' and not patch_map:
         print("INFO: seg2d_region = %s needs the patch map: patch_map is switched on" % seg2d_region)
         patch_map = True
-    field_rules = None
+    field_rules, class_at = None, ()
     if seg2d:
         print("INFO: Running 2D segmentation...")
         ifu_seg2d_out = ifu_seg2d(
@@ -2970,6 +3000,7 @@ def ifu_worker_prepare(
                   "switched on")
             patch_map = True
         field_rules = getattr(ifu_seg2d_out, "field_rules", None)
+        class_at = getattr(ifu_seg2d_out, "class_at", ())
         class_patch = True   # always classify after segmentation
 
         if seg2d_fibre_noise or seg2d_beam:       # beside the patch table, which it does not change
@@ -3128,7 +3159,7 @@ def ifu_worker_prepare(
             catdir=catdir, caldir=caldir,
             IFU_config_dir=IFU_config_dir,targclass=targclass,targsrvy=targsrvy,
             patch_errors=patch_errors,
-            field_rules=field_rules
+            field_rules=field_rules, class_at=class_at
         )
 
     # ------------------------------------------------------------------

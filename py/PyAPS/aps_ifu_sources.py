@@ -758,8 +758,8 @@ def assemble(F, white, line, stars=(), candidates=None):
 
     What overlaps of the extended light of the two images is one object. A line source and a white one are the same
     when each region holds the peak of the other or they peak within half a beam. A source whose peak, or most of
-    whose region, lies in extended light belongs to it, and its region is part of that object; the one at the peak of
-    the light is its centre and no source of its own. Position decides, never a redshift; only a catalogued moving
+    whose region, lies in extended light belongs to it, and its region is part of that object. Every object seen in white
+    light has a source at its centre (`nucleus`). Position decides, never a redshift; only a catalogued moving
     star of `stars` [(x, y)] belongs to nothing. `candidates`: a list that takes what only the line image shows and only
     one line carries (`one_line`); it is no object then, and `inside` is the object it lies in."""
     (white_hot, white_cold), (line_hot, line_cold) = white, line
@@ -800,17 +800,40 @@ def assemble(F, white, line, stars=(), candidates=None):
     for q in apart:
         own = [p for p in hosts if p["mask"][q["y"], q["x"]]]
         candidates.append(dict(q, inside=min(own, key=lambda p: p["mask"].sum()) if own else None))
-    centres = []
+    level = smooth(on_pixels(F, F.v), F.fwhm / SIGMA / 2) if hosts else None
     for i, p in enumerate(hosts):
         p.update(kind="host", parent=-1)
-        kids = [q for q in sources if q["parent"] == i]
-        near = [q for q in kids if np.hypot(q["x"] - p["x"], q["y"] - p["y"]) <= F.fwhm and q["light"] != "line"]
-        if near:
-            centres.append(id(min(near, key=lambda q: np.hypot(q["x"] - p["x"], q["y"] - p["y"]))))
+        if p["light"] != "line":
+            sources += nucleus(F, i, p, sources, level)
     for q in sources:
         if q["parent"] >= 0:
             hosts[q["parent"]]["mask"] = hosts[q["parent"]]["mask"] | q["mask"]
-    return hosts + sorted((q for q in sources if id(q) not in centres), key=lambda q: -q["sn"])
+    return hosts + sorted(sources, key=lambda q: -q["sn"])
+
+
+def nucleus(F, i, host, sources, level):
+    """marks the source at the centre of object number `i` with nucleus=True, or gives a new one: [] or [source]. The
+    centre of the extended light is known to two beams (it was smoothed over that); the nucleus is the brightest white
+    source within them, else the highest place of the light `level` there, one beam wide."""
+    yy, xx = np.indices(F.shape)
+    central = np.hypot(xx - host["x"], yy - host["y"]) <= 2 * F.fwhm
+    near = [q for q in sources if q["parent"] == i and q["light"] != "line" and not q["star"]
+            and central[q["y"], q["x"]]]
+    if near:
+        q = max(near, key=lambda q: np.nan_to_num(level[q["y"], q["x"]], nan=-np.inf))
+        q["nucleus"] = True
+        host.update(at=(q["x"], q["y"]))
+        return []
+    taken = np.any([q["mask"] for q in sources] + [np.zeros(F.shape, bool)], 0)
+    free = central & host["mask"] & np.isfinite(level)
+    free = free & ~taken if (free & ~taken).any() else free
+    if not free.any():
+        return []
+    y, x = (int(v) for v in np.unravel_index(np.argmax(np.where(free, level, -np.inf)), F.shape))
+    host.update(at=(x, y))
+    disc = np.hypot(xx - x, yy - y) <= F.fwhm / 2
+    return [dict(x=x, y=y, sn=host["sn"], scale=0, light="white", kind="source", parent=i, star=False, nucleus=True,
+                 mask=disc & host["mask"] & ~taken | (disc & (np.hypot(xx - x, yy - y) < 1)))]
 
 
 def with_beam(F, found, observed, inside=None):
@@ -894,19 +917,20 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
     info["images"] = dict(WHITE=np.where(observed, white_info["image"] - zero[0], np.nan))
     if detection is not None:
         info["images"]["LINES"] = np.where(observed, detection - line_info["zero"][0], np.nan)
-    if not children:
-        found = [q for q in found if q["parent"] < 0]
+    if not children:                    # an object keeps its nucleus
+        found = [q for q in found if q["parent"] < 0 or q.get("nucleus")]
     edge = observed & ~ndimage.binary_erosion(aps_ifu_segment.field_outline(observed), iterations=2)
     rows, areas, segmap = [], [], np.zeros(F.shape, np.int32)
     for i, q in enumerate(found):
         rows.append(aps_ifu_beam._object(q["mask"], float(q["x"]), float(q["y"]), image, F.pixscale))
         host = q["kind"] == "host"
-        areas.append(dict(region=q["mask"], rule="child" if q["parent"] >= 0 else "parent", parent=q["parent"],
+        rule = "nucleus" if q.get("nucleus") else "child" if q["parent"] >= 0 else "parent"
+        areas.append(dict(region=q["mask"], rule=rule, parent=q["parent"], spectrum_at=q.get("at", (q["x"], q["y"])),
                           truncated=bool((q["mask"] & edge).any()), blend=False, smooth=host, margin=0.0,
                           light=q["light"], peaks=[(q["x"], q["y"])]))
         segmap[q["mask"] & ((segmap == 0) | (not host))] = i + 1
     info["patches"] = [dict(x=q["x"], y=q["y"], sn=round(q["sn"], 1), light=q["light"], kind=q["kind"],
-                            parent=q["parent"], line=q.get("single"), star=q.get("star", False)) for q in found]
+                            parent=q["parent"], line=q.get("single"), star=q.get("star", False), nucleus=q.get("nucleus", False)) for q in found]
     info["candidates"] = []
     for q, i in zip(apart, inside):
         if (q["mask"] & observed).any():

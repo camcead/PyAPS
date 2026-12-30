@@ -22,6 +22,8 @@ detected (and what "inside a patch" means, area_mask). A patch inside another on
 that row, else 0) shares its spaxels with it: both spectra are made from them, so their fluxes must not be added.
 BLEND: the patch holds a component that was not secure enough to be a patch of its own.
 """
+import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -39,11 +41,68 @@ def aperture_of(row, factor=1.0):
             float(row["B_world"]) * 3600.0 * factor, float(row["angle"])]
 
 
+def same(one, two):
+    """whether two apertures are one"""
+    return bool(np.allclose(one, two, rtol=0.0, atol=_SAME))
+
+
 def _find(apertures, aperture):
     for index, known in enumerate(apertures):
-        if np.allclose(known, aperture, rtol=0.0, atol=_SAME):
+        if same(known, aperture):
             return index
     return None
+
+
+def _parent(area, rows):
+    """id of the parent of an area among `rows` = [(id, type, aperture), ...]"""
+    if "parent_aperture" not in area:
+        return int(area.get("parent_id", 0))
+    if area["parent_aperture"] is None:
+        return 0
+    found = _find([aperture for _id, _type, aperture in rows], area["parent_aperture"])
+    return 0 if found is None else int(rows[found][0])
+
+
+def id_of(aperture, rows):
+    """the id of the first of the table `rows` with this aperture, 0 without one. The classification renumbers the rows
+    and splits them by class, so a parent is known by its aperture, never by an earlier id."""
+    if aperture is None:
+        return 0
+    found = _find([aperture_of(row) for row in rows], aperture)
+    return 0 if found is None else int(rows[found]["id"])
+
+
+def name_parents(areas, table):
+    """put the aperture of its parent (parent_id: an id of `table`) on every area that has one"""
+    for area in areas:
+        parent = int(area.get("parent_id", 0) or 0)
+        area["parent_aperture"] = next((aperture_of(row) for row in table if parent and int(row["id"]) == parent), None)
+
+
+def renumber(outpath, headname, table, areas, header):
+    """After the classification: the ids of the final `table` in what was written before it. Returns `header` with the
+    id of the whole-field patch (WFID); <head>_seg2d_candidates.fits gets PARENT and <head>_seg2d_summary.json the same
+    two."""
+    whole = next((id_of(a["aperture"], table) for a in areas if a.get("analysis")), 0)
+    header = dict(header, WFID=whole) if "WFID" in header else header
+    summary = Path(outpath) / (headname + "_seg2d_summary.json")
+    if not summary.is_file():
+        return header
+    record = json.loads(summary.read_text())
+    if record.get("whole_field", {}).get("patch_id"):
+        record["whole_field"]["patch_id"] = whole
+    listed = record.get(record.get("region") or "", {})
+    listed = listed.get("candidates") if isinstance(listed, dict) else None
+    for candidate in listed or []:
+        candidate["parent_id"] = id_of(candidate.get("parent_aperture"), table)
+    path = Path(outpath) / (headname + "_seg2d_candidates.fits")
+    if listed and path.is_file():
+        with fits.open(path) as hdus:
+            hdus[1].data["PARENT"] = [candidate["parent_id"] for candidate in listed]
+            hdus.writeto(str(path) + ".tmp", overwrite=True, checksum=True)
+        os.replace(str(path) + ".tmp", path)
+    summary.write_text(json.dumps(record, indent=1, sort_keys=True))
+    return header
 
 
 def build_regions(infile, rows, areas=()):
@@ -72,7 +131,7 @@ def build_regions(infile, rows, areas=()):
         if found is not None:
             area = areas[found]
             region.update(spaxels=np.asarray(area["spaxels"], dtype=np.int32), area=True, rule=area["rule"],
-                          truncated=bool(area["truncated"]), parent=int(area.get("parent_id", 0)),
+                          truncated=bool(area["truncated"]), parent=_parent(area, rows),
                           blend=bool(area.get("blend", False)), analysis=bool(area.get("analysis", False)))
         regions.append(region)
 

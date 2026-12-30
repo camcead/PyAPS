@@ -424,8 +424,11 @@ def build_white(infiles, headname, outpath, *, weighting: str = "common",
     if interpolate:
         interpolate_white(outfile, maps_file)
     elif exposure_scale:        # a field with holes keeps its interpolated image
-        write_detection(infiles, headname, outpath, arms, aps_ids, shape, header, weighting, min_coverage,
-                        apsob_flags)
+        try:
+            write_detection(infiles, headname, outpath, arms, aps_ids, shape, header, weighting, min_coverage,
+                            apsob_flags)
+        except Exception as err:        # the detection then runs on the white image, as without the setting
+            print("WARNING: exposure scale failed, not used: %s: %s" % (type(err).__name__, err))
     ranges = ", ".join(f"{w[0]:.0f}-{w[-1]:.0f}" for w, _f, _i in arms)
     print(f"APS white image: {len(arms)} arm(s) [{ranges}] A, weighting={weighting}, "
           f"{int(np.isfinite(white.image).sum())} of {shape[0] * shape[1]} pixels filled -> {outfile}")

@@ -59,8 +59,11 @@ def test_a_line_knot_makes_its_galaxy_grow_and_is_its_child(monkeypatch):
         o.extc_wcs, o.observed, o.infiles, o.map_extra = wcs, np.ones(SHAPE, bool), [], None
         yy, xx = np.indices(SHAPE)
         o.line_regions = [np.hypot(xx - x, yy - 50) <= 4 for x in (58, 90)]
-        o.area_regions = [dict(aperture=aps_ifu_patchmap.aperture_of(table[k]), region=r, parent_id=0)
-                          for k, r in zip((1, 2), o.line_regions)]
+        # the areas are made by the step that runs before the links: it grows each region into an array of its own
+        o.area_regions, o.seg2d_summary = [], dict(psf_arcsec=3.0)
+        o.touch_own = {k: r for k, r in zip((1, 2), o.line_regions)}
+        o._touch_ellipses(table, Table(dict(id=[1, 2, 3], label=[1, 2, 3])))
+        assert len(o.area_regions) == 2 and all(a["region"] is not r for a in o.area_regions for r in o.line_regions)
         o.line_children = children
         o._link_lines(table)
         galaxy = aps_ifu_gaia.ellipse_pixels(wcs, SHAPE, table["RA_icrs"][0], table["DEC_icrs"][0],

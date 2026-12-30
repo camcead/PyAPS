@@ -199,7 +199,7 @@ def test_a_failed_line_image_is_recorded_and_the_white_patches_stay(monkeypatch,
     monkeypatch.setattr(aps_ifu_linesearch, "detect_lines", broken)
     objects, segmap, areas, info = segment(monkeypatch, F)
     assert info["lines"]["error"] == "ValueError: no spectra" and "NO LINE IMAGE" in capsys.readouterr().out
-    assert len(objects) == len(areas) >= 2 and [a["rule"] for a in areas[:2]] == ["parent", "child"]
+    assert len(objects) == len(areas) >= 2 and sorted(a["rule"] for a in areas) == ["child"] * (len(areas) - 2) + ["nucleus", "parent"]
     assert areas[1]["parent"] == 0 and set(np.unique(segmap)) == set(range(len(areas) + 1))
     alone = segment(monkeypatch, F, children=False)
     assert [a["rule"] for a in alone[2]] == ["parent"]
@@ -227,7 +227,7 @@ def test_a_row_without_data_leaves_the_patch_table():
              CD1_1=-PIX / 3600, CD2_2=PIX / 3600, CUNIT1="deg", CUNIT2="deg", RADESYS="ICRS")
     s = object.__new__(aps_ifu_prepare.ifu_seg2d)
     s.extc_wcs, s.white_fill, s.area_regions = WCS(h), 1.0, []
-    s.observed = np.indices(SHAPE)[1] > 60
+    s.observed, s.region = np.indices(SHAPE)[1] > 60, "contrast"
     ra, dec = s.extc_wcs.pixel_to_world_values([80.0, 20.0], [50.0, 50.0])
     table = Table(dict(id=[1, 2], RA_icrs=ra, DEC_icrs=dec, A_world=[5 / 3600] * 2, B_world=[5 / 3600] * 2,
                        angle=[0.0, 0.0], type=["T", "T"]))
@@ -242,3 +242,25 @@ def test_sky_fibres_inside_the_array_belong_to_it():
     assert on_array(ra, dec, use).tolist() == [True] * 100 + [False] * 6
     bundles = np.r_[np.zeros(7), np.ones(7), 2 * np.ones(7)]        # mIFU: no group holds most fibres
     assert on_array(150 + bundles, 30 + np.tile(np.arange(7), 3) / 3600.0, np.array(["T"] * 14 + ["S"] * 7)).sum() == 14
+
+
+@pytest.mark.parametrize("cusp", [0.0, 120.0])
+def test_a_galaxy_always_has_a_patch_on_its_nucleus_and_its_spectrum_is_taken_there(monkeypatch, cusp):
+    """a lopsided galaxy, smooth or with a bright nucleus: the ellipse round it is not centred on the nucleus"""
+    def light(x, y):
+        return 300.0 * np.exp(-np.hypot(x - 35, y - 50) / np.where(x > 35, 22.0, 6.0))
+
+    F = field(light, seed=3)
+    F.v = F.v + star(F, 35.0, 50.0, max(cusp, 1e-3))
+    for children in (True, False):
+        monkeypatch.setattr(aps_ifu_linesearch, "detect_lines", lambda *a, **k: ([], []))
+        _objects, _segmap, areas, info = segment(monkeypatch, F.copy(v=F.v.copy()), children=children)
+        assert [a["rule"] for a in areas].count("parent") == 1
+        galaxy = next(a for a in areas if a["rule"] == "parent")
+        nucleus = [a for a in areas if a["rule"] == "nucleus"]
+        assert len(nucleus) == 1 and nucleus[0]["parent"] == areas.index(galaxy) or nucleus[0]["parent"] == 0
+        for area in (galaxy, nucleus[0]):
+            assert np.hypot(area["spectrum_at"][0] - 35, area["spectrum_at"][1] - 50) <= 2.5
+        assert nucleus[0]["region"][50, 35]
+        ys, xs = np.nonzero(galaxy["region"])
+        assert abs(xs.mean() - 35) > 4                      # where the spectrum was taken before
