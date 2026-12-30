@@ -14,18 +14,23 @@ Sections 1 to 4 were written before the first run on data. A later change is add
 
 ## 2. Search
 
-1. **Area.** Half a beam and more from every patch, one beam from the edge and from any spot never observed (beam: fibre and
-   seeing). Fibres inside a patch are not used at all.
-2. **Wavelengths.** Left out: 100 A at both arm ends, sky lines, fixed instrument wavelengths, at low resolution all that
-   both arms cover.
+1. **Area.** Half a beam and more from every seg2d source and masked star, one beam from the edge and from any spot never observed
+   (beam: fibre and seeing). The faint light of a whole object is searched where its continuum is below 1.5 times the noise of one
+   fibre and channel. Fibres on a source or on brighter light are not used at all.
+2. **Wavelengths.** Left out: 100 A at both arm ends, sky lines, fixed instrument wavelengths, 12 A (HR 5 A) round detector gaps, at
+   low resolution all that both arms cover.
 3. **Spectra.** Running median continuum (120 A) and slit residual taken off; line filters of the instrument profile and
    broadened by 100 and 250 km/s.
-4. **Fit.** At each place and channel a point source (seeing and fibre) on a constant level, in every exposure alone. The noise is
-   the measured scatter per channel, fibre, place; the S/N has unit scatter by construction.
-5. **A line:** S/N >= 4.5; >= 2.5 without any one exposure; >= 2 without any one physical fibre; fluxes of the exposures
-   agree (p > 0.01); at least 3 exposures cover the place; no line 10 times brighter within 3 places on the slit.
-6. **A source:** two or more such lines within 1.3 arcsec, not the same line twice. Combined S/N of the best two >= 8 and
-   above everything the controls of the field give.
+4. **Fit.** At each place and channel a point source (seeing, at least 1 arcsec, and fibre) on a constant level, in every exposure
+   alone. The noise is the measured scatter per channel, fibre and place, and within 60 A of the line.
+5. **A line** has S/N >= 4.5 and
+   - >= 3 without any one exposure, and not much less than a steady source leaves there; >= 2.5 without any one physical fibre;
+   - fluxes that agree between the exposures (p > 0.01);
+   - S/N >= 3 also without taking off the level round it (a gap in extended light is no source when the sign is turned);
+   - a profile not narrower than the instrument (cosmic rays are);
+   - no dip beside it, no line 10 times brighter within 3 places on the slit.
+6. **A source:** two such lines of S/N >= 5.5 each, measured at the same place, more than 30 A apart. Together >= 8 and above
+   everything the controls of the field give.
 
 No redshift, line list, catalogue or single line enters. Two lines may be at any two wavelengths.
 
@@ -65,3 +70,14 @@ others, run once with the frozen code. One visit per pointing is searched (the d
 
 **Completeness.** Point sources with two lines put into the fibre spectra on searched places, S/N 5 to 12 per line. Reported, not
 a criterion.
+
+## 5. Changes before the evaluation (30 December 2026)
+
+Made on the 26 pointings that set up the method, before any of the others was searched. Reasons:
+- Galaxy fields left no place to search because the whole object covers them: its faint light is searched now (2.1).
+- Both lines are measured at one place; before, each had its own peak and real pairs fell apart.
+- One exposure 3 instead of 2.5, one fibre 2.5 instead of 2, second line 5.5 instead of 4.5, 30 A apart, narrow and dip tests, gaps: each
+  removed sources that the second visit did not show, or structure near 5600 A that both signs had.
+- Confirmation: fibres on seg2d sources are left out in the other visits too; the 200 chance wavelengths avoid other lines of the place.
+
+The pass criteria of section 4 are unchanged. After this commit the search is frozen for the evaluation.

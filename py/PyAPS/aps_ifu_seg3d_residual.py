@@ -14,28 +14,46 @@ to be believed, not to be complete: most fields give nothing.
 
 Lengths are pixels of the cube grid unless a name says arcsec."""
 import numpy as np
+from astropy.io import fits
 from astropy.table import Table
+from astropy.wcs import WCS
 from scipy import ndimage
-from scipy.spatial import cKDTree
 from scipy.stats import chi2
 
+from PyAPS import aps_cube_corrections
 from PyAPS import aps_ifu_linesearch as ls
 from PyAPS import aps_ifu_sources as src
 
-LINE_SNR = 4.5              # of each line, all exposures
-WITHOUT_ONE_EXPOSURE = 2.5  # of each line, whichever exposure is left out
-WITHOUT_ONE_FIBRE = 2.0     # the same for a physical fibre (a detector defect follows its fibre through the dithers)
+LINE_SNR = 4.5              # a line, all exposures
+PAIR_LINE_SNR = 5.5         # each of the two lines that make a source: beside one strong line, chance gives a second one
+                            # of 4.5 to 5.4 somewhere in the spectrum too often
+WITHOUT_ONE_EXPOSURE = 3.0  # of each line, whichever exposure is left out,
+LEAST_SHARE = 0.85          # and at least this part, less two sigma, of what is left of a steady source there: a cosmic
+                            # ray stands in one exposure
+WITHOUT_ONE_FIBRE = 2.5     # the same for a physical fibre (a detector defect follows its fibre through the dithers)
+ABOVE_SKY = 3.0             # S/N of the line without taking off the level round it: a gap in extended light is no dark source
+NARROW = 6.0                # chi-square by which a line may prefer to be narrower than the instrument (cosmic rays do)
+NARROW_BELOW = 0.75         # of the instrument profile
 AGREE_P = 0.01              # the fluxes of the exposures agree: chi-square not rarer than this
-FLUX_ERROR = 0.15           # of one exposure against another (level, seeing), for that chi-square
+FLUX_ERROR = 0.3            # of one exposure against another (level, seeing, place between two fibres), for it
 PAIR_SNR = 8.0              # root of the sum of the squares of the two best lines, at least
-PAIR_REACH_ARCSEC = 1.3     # the two lines lie within one fibre radius
-MIN_EXPOSURES = 3           # exposures that cover the place: full dithering
+LINES_APART_A = 30.0        # the two lines: structure of the instrument is not two sources of light
+BESIDE_A = 60.0             # spectrum of the place beside a line: its scatter counts as noise,
+DIP = 0.6                   # and it has no dip deeper than this part of the line (or DIP_SNR)
+DIP_SNR = 4.0
+FAINT = 1.5                 # continuum of a searched place, in units of the noise of one fibre and channel: then the
+                            # lines and bands of the stars in it lie below the noise
+MIN_EXPOSURES = 3           # of the field: full dithering
+MIN_COVER = 2               # exposures that can see a source at the place
+SEEING_MIN = 1.0            # arcsec: stars in the single exposures are wider than a smaller value of the header
 MAX_HOLES = 0.10            # share of the field never observed
-COVER = 0.5                 # an exposure covers the place: its weight at least this part of the mean
+COVER = 0.02                # an exposure can see it: its weight at least this part of the best one (a fibre
+                            # centred on the source weighs ten times one at its side)
 SLIT_BESIDE = 3             # places on the slit whose light can leak into a fibre
 SLIT_TIMES = 10.0           # and how much brighter their line must be to be suspected
 VELOCITIES_KMS = (0.0, 100.0, 250.0)     # FWHM of the lines looked for, on top of the instrument profile
-RESOLVING_POWER = {"LOWRES": 2500.0, "HIGHRES": 10000.0}      # LIFU, when no calibration is given
+PROFILE_A = {"LOWRES": 2.4, "HIGHRES": 0.65}      # FWHM of the instrument (LIFU), middle of the calibration LSF
+GAP_A = {"LOWRES": 12.0, "HIGHRES": 5.0}
 ARM_TRIM_A = 100.0          # left out at both ends of an arm
 NSLIDE = 8                  # shifted copies of the exposures
 SLIDE_A = 65.0
@@ -66,7 +84,7 @@ def searched_waves(waves, mode):
     for a, wave in enumerate(waves):
         ok = (wave > wave[0] + ARM_TRIM_A) & (wave < wave[-1] - ARM_TRIM_A)
         for line in SKY_LINES_A:
-            ok &= np.abs(wave - line) > 1.5 * line / RESOLVING_POWER["LOWRES" if mode == "LOWRES" else "HIGHRES"]
+            ok &= np.abs(wave - line) > 1.5 * PROFILE_A[mode]
         for lo, hi in FIXED_WAVES_A[mode]:
             ok &= (wave < lo) | (wave > hi)
         for b, other in enumerate(waves):
@@ -79,7 +97,7 @@ def searched_waves(waves, mode):
 def widths_of(wave, mode, lsf=None):
     """FWHM in channels of the line templates of an arm. `lsf`: function wavelength -> FWHM in A of the calibration"""
     step, centre = abs(float(wave[1] - wave[0])), float(np.median(wave))
-    profile = centre / RESOLVING_POWER[mode] if lsf is None else float(np.nanmedian(lsf(wave)))
+    profile = PROFILE_A[mode] if lsf is None else float(np.nanmedian(lsf(wave)))
     out = []
     for v in VELOCITIES_KMS:
         w = max(np.hypot(profile, centre * v / C_KMS) / step, 2.0)
@@ -95,7 +113,7 @@ class Residual:
     def __init__(self, F, mode, free=None, lsf=None):
         self.F, self.mode, self.arms = F, mode, []
         self.use = F.use.copy() if free is None else F.use & free
-        self.profile = src.point_source(F)
+        self.profile = src.point_source(F.copy(seeing=max(F.seeing, SEEING_MIN)))
         self.exposure = np.unique(F.e, return_inverse=True)[1]
         self.nexp = int(self.exposure.max()) + 1
         self.slit = ls.SlitResidual(F, F.use)
@@ -106,9 +124,25 @@ class Residual:
             step = abs(wave[1] - wave[0])
             level, _b = ls.continuum(np.where(good, flux, 0), good, step)
             rest = np.where(good & F.use[:, None], flux - level, 0).astype("f4")
-            ok = ok & (good[F.use].mean(0) > 0.5)
-            self.arms.append(dict(wave=wave, rest=rest, ok=ok, step=step, widths=widths_of(wave, mode, lsf)))
+            seen = good[F.use].mean(0)          # and nothing within GAP_A of a gap of the detector
+            ok = ok & ~ndimage.binary_dilation(seen < 0.5 * np.median(seen), iterations=max(int(GAP_A[mode] / step), 1))
+            self.arms.append(dict(wave=wave, rest=rest, ok=ok, step=step, widths=widths_of(wave, mode, lsf),
+                                  level=np.median(level[:, ok], 1) if ok.any() else np.zeros(len(level))))
         self.cache = {}
+
+    def restrict(self, free):
+        """use only these fibres from now on"""
+        self.use = self.F.use & free
+        self.cache = {}
+
+    def continuum(self):
+        """per fibre the continuum in units of the noise of one channel after the narrowest line filter, brighter arm"""
+        out = []
+        for a, A in enumerate(self.arms):
+            g, s0, _factor, _nb = self.filtered(a, A["widths"][0])
+            quiet = self.F.use & (A["level"] <= np.percentile(A["level"][self.F.use], 40))
+            out.append(A["level"] / np.median(ls.robust(g[quiet][:, A["ok"]])))
+        return np.max(out, 0)
 
     def filtered(self, arm, width):
         """(values, noise of a channel, noise factor of a fibre there) after the line filter"""
@@ -118,7 +152,9 @@ class Residual:
             g = ndimage.gaussian_filter1d(A["rest"], width / src.SIGMA, axis=1)
             g = np.where(self.F.use[:, None], self.slit(g), 0).astype("f4")
             quiet = self.use if self.use.sum() > 50 else self.F.use
+            quiet = quiet & (A["level"] <= np.percentile(A["level"][quiet], 60))
             s0 = ls.robust(g[quiet])
+            s0 = np.maximum(s0, 0.5 * ndimage.median_filter(s0, int(100 / A["step"]) | 1))
             nb = max(int(400 / A["step"]), 50)
             factor = np.ones(g.shape, "f4")
             edges = list(range(0, g.shape[1], nb))
@@ -182,8 +218,8 @@ def local_scale(S, ok, nb):
 
 
 def grid(F, open_area):
-    """the places searched: steps of a third of the beam"""
-    step = max(F.fwhm / 3.0, 1.0)
+    """the places searched: steps of a quarter of the beam"""
+    step = max(F.fwhm / 4.0, 1.0)
     x, y = np.meshgrid(np.arange(0, F.shape[1] - 0.5, step), np.arange(0, F.shape[0] - 0.5, step))
     inside = open_area[np.round(y).astype(int), np.round(x).astype(int)]
     return np.column_stack([x[inside], y[inside]]).astype("f4")
@@ -198,54 +234,58 @@ def open_area(F, patches, holes=None):
     return out if holes is None else out & ~holes
 
 
-def _peaks(S, ok, near, half, level=PEAK):
-    """(place, channel) of the local maxima in place and wavelength"""
+def _peaks(S, ok, half, level):
+    """(place, channel) of the local maxima in wavelength above `level`"""
     ii, jj = np.nonzero((S > level) & ok)
-    if not len(ii):
-        return ii, jj
-    n = S.shape[1]
-    top = np.ones(len(ii), bool)
-    here = S[ii, jj]
+    top, here = np.ones(len(ii), bool), S[ii, jj]
     for shift in range(-half, half + 1):
-        c = np.clip(jj + shift, 0, n - 1)
         if shift:
-            top &= here >= S[ii, c]
-    ii, jj, here = ii[top], jj[top], here[top]
-    top = np.ones(len(ii), bool)
-    for k in range(1, near.shape[1]):
-        for shift in (-1, 0, 1):
-            top &= here >= S[near[ii, k], np.clip(jj + shift, 0, n - 1)]
+            top &= here >= S[ii, np.clip(jj + shift, 0, S.shape[1] - 1)]
     return ii[top], jj[top]
 
 
+def beside(S, ok, channel, width, step):
+    """(scatter of the S/N of a place beside a line, never below one; whether it has a dip too deep for noise)"""
+    reach, own = int(BESIDE_A / step), int(np.ceil(1.5 * width))
+    c = np.arange(max(channel - reach, 0), min(channel + reach + 1, len(S)))
+    v = S[c[ok[c] & (np.abs(c - channel) > own)]]
+    if len(v) < 20:
+        return np.inf, True
+    return max(1.4826 * float(np.median(np.abs(v))), 1.0), bool(v.min() < -max(DIP * S[channel], DIP_SNR))
+
+
 def exposures_agree(a, q):
-    """(lowest S/N without one exposure, p of the chi-square of their fluxes, exposures that cover the place)"""
+    """(lowest S/N without one exposure, what a steady source would leave there, p of the chi-square of their fluxes,
+    exposures that can see the place)"""
     have = q > 0
     if have.sum() < 2:
-        return -np.inf, 0.0, int(have.sum())
+        return -np.inf, np.inf, 0.0, int(have.sum())
     a, q = a[have], q[have]
     low = min(float((a * q)[m].sum() / np.sqrt(q[m].sum())) for m in (np.arange(len(a)) != k for k in range(len(a))))
     mean = float((a * q).sum() / q.sum())
     v = 1 / q + (FLUX_ERROR * mean) ** 2
     mean = float((a / v).sum() / (1 / v).sum())
     p = float(chi2.sf(((a - mean) ** 2 / v).sum(), len(a) - 1))
-    return low, p, int((q > COVER * q.mean()).sum())
+    expected = float((a * q).sum() / np.sqrt(q.sum()) * np.sqrt(max(1 - q.max() / q.sum(), 0)))
+    return low, expected, p, int((q > COVER * q.max()).sum())
 
 
-def without_a_fibre(R, arm, width, place, channel, sign):
-    """(lowest S/N when any one physical fibre is left out, a much brighter line beside its fibres on the slit)"""
+def without_a_fibre(R, arm, width, place, channel, sign, slide=None):
+    """(lowest S/N when any one physical fibre is left out, a much brighter line beside its fibres on the slit).
+    `slide`: channels by which each exposure of a shifted copy was moved"""
     g, s0, factor, _nb = R.filtered(arm, width)
     F = R.F
+    at_ = np.array([(channel - k) % g.shape[1] for k in (slide or [0] * R.nexp)])
     close = np.flatnonzero(R.use & (np.hypot(*(R.xy - place).T) < R.reach))
     strong = close[np.argsort(-src.fibre_response(F, R.profile, *(R.xy[close] - place).T))][:12]
     low = np.inf
     for fid in np.unique(F.fid[strong]):
         num = den = 0.0
-        for rows, K, info in R.kernels(place[None], factor[:, channel], R.use & (F.fid != fid)):
-            num += float(K[0] @ g[rows, channel]) * info[0]
-            den += info[0]
-        low = min(low, sign * num / np.sqrt(max(den, 1e-9)) / s0[channel])
-    light = sign * g[:, channel]
+        for e, (rows, K, info) in enumerate(R.kernels(place[None], factor[:, channel], R.use & (F.fid != fid))):
+            num += float(K[0] @ g[rows, at_[e]]) * info[0] / s0[at_[e]] ** 2
+            den += info[0] / s0[at_[e]] ** 2
+        low = min(low, sign * num / np.sqrt(max(den, 1e-30)))
+    light = sign * g[np.arange(len(g)), at_[R.exposure]]
     own = max(float(light[strong].max()), 1e-9)
     beside = np.zeros(len(F.x), bool)
     for i in strong[:6]:
@@ -254,11 +294,42 @@ def without_a_fibre(R, arm, width, place, channel, sign):
     return low, bool((light[beside] > SLIT_TIMES * own).any())
 
 
+def above_sky(R, arm, width, place, channel, sign, slide):
+    """S/N of the line when no level round the place is taken off"""
+    g, s0, factor, _nb = R.filtered(arm, width)
+    num = den = 0.0
+    for e in range(R.nexp):
+        c = (channel - slide[e]) % g.shape[1]
+        i = np.flatnonzero(R.use & (R.exposure == e) & (np.hypot(*(R.xy - place).T) < R.reach))
+        P = src.fibre_response(R.F, R.profile, *(R.xy[i] - place).T)
+        w = 1 / (factor[i, channel] * s0[c]) ** 2
+        num, den = num + float((w * P * g[i, c]).sum()), den + float((w * P * P).sum())
+    return sign * num / np.sqrt(max(den, 1e-30))
+
+
+def narrow(R, arm, place, channel, exposure, sign, slide):
+    """chi-square by which the line prefers, in the exposure that shows it best, a profile narrower than the instrument"""
+    A = R.arms[arm]
+    profile = A["widths"][0]
+    c, half = (channel - slide[exposure]) % len(A["wave"]), int(BESIDE_A / A["step"])
+    factor = R.filtered(arm, profile)[2]
+    rows, K, _info = R.kernels(place[None], factor[:, channel])[exposure]
+    lo, hi = max(c - half, 0), min(c + half + 1, len(A["wave"]))
+    y, x = sign * (K[0] @ A["rest"][rows, lo:hi]), np.arange(lo, hi) - c
+    noise = max(1.4826 * float(np.median(np.abs(y[np.abs(x) > 2 * profile]))), 1e-9)
+    gain = {True: 0.0, False: 0.0}
+    for share in (0.3, 0.45, 0.6, NARROW_BELOW, 1.0, 1.3, 1.8, 2.5, 4.0):
+        for middle in np.arange(-1.5, 1.6, 0.5):
+            T = np.exp(-0.5 * ((x - middle) * src.SIGMA / (share * profile)) ** 2)
+            gain[share < NARROW_BELOW] = max(gain[share < NARROW_BELOW], max(float(T @ y), 0) ** 2 / (T @ T))
+    return (gain[True] - gain[False]) / noise ** 2
+
+
 def lines_of(R, at, nslide=NSLIDE, level=LINE_SNR):
-    """lines at the places `at`: {"data": [...], "flipped": [...], "slid": [[...] per shift]}; each line a dict"""
-    near = cKDTree(at).query(at, k=min(20, len(at)), distance_upper_bound=0.5 * R.F.fwhm + 1)[1]
-    near = np.where(near == len(at), np.arange(len(at))[:, None], near)
+    """lines at the places `at`: {"data": [...], "flipped": [...], "slid": [[...] per shift]}; each line a dict. The
+    tests that need single fibres are left to `pairs`"""
     out = dict(data=[], flipped=[], slid=[[] for _ in range(nslide)])
+    still = [0] * R.nexp
     for arm, A in enumerate(R.arms):
         for width in A["widths"]:
             a, q = R.amplitudes(arm, width, at)
@@ -266,72 +337,100 @@ def lines_of(R, at, nslide=NSLIDE, level=LINE_SNR):
             S = combine(a, q)
             scale = local_scale(S, A["ok"], nb)
 
-            def collect(a_, q_, S_, sign, store, fibres):
-                # `scale` is of the data: the noise of a shifted copy is its own
-                ii, jj = _peaks(sign * S_, A["ok"], near, half, level)
+            def collect(a_, q_, S_, sign, store, slide):
+                ii, jj = _peaks(sign * S_, A["ok"], half, level)
                 for i, j in zip(ii, jj):
-                    low, p, n = exposures_agree(sign * a_[:, i, j], q_[:, i, j] / scale[i, j] ** 2)
-                    if low < WITHOUT_ONE_EXPOSURE or p < AGREE_P or n < MIN_EXPOSURES:
+                    noisy, dip = beside(sign * S_[i], A["ok"], j, width, A["step"])
+                    sn = float(sign * S_[i, j] / noisy)
+                    if sn < level or dip:
                         continue
-                    line = dict(arm=arm, channel=int(j), width=float(width), place=int(i), x=float(at[i, 0]),
-                                y=float(at[i, 1]), wave=float(A["wave"][j]), sn=float(sign * S_[i, j]), low=low, p=p,
-                                each=[float(v) for v in sign * a_[:, i, j] * np.sqrt(q_[:, i, j]) / scale[i, j]])
-                    if fibres:
-                        line["fibre"], line["leak"] = without_a_fibre(R, arm, width, at[i].astype(float), j, sign)
-                        line["fibre"] /= float(scale[i, j])
-                        if line["fibre"] < WITHOUT_ONE_FIBRE or line["leak"]:
-                            continue
-                    store.append(line)
+                    noise = float(scale[i, j] * noisy)
+                    low, left, p, n = exposures_agree(sign * a_[:, i, j], q_[:, i, j] / noise ** 2)
+                    if low < max(WITHOUT_ONE_EXPOSURE, LEAST_SHARE * left - 2) or p < AGREE_P or n < MIN_COVER:
+                        continue
+                    store.append(dict(
+                        arm=arm, channel=int(j), width=float(width), place=int(i), x=float(at[i, 0]), y=float(at[i, 1]),
+                        wave=float(A["wave"][j]), sn=sn, low=low, p=p, sign=sign, slide=slide, noise=noise,
+                        flux=float(sign * (a_[:, i, j] * q_[:, i, j]).sum() / q_[:, i, j].sum()),
+                        each=[float(v) for v in sign * a_[:, i, j] * np.sqrt(q_[:, i, j]) / noise]))
 
-            collect(a, q, S / scale, 1, out["data"], True)
-            collect(a, q, S / scale, -1, out["flipped"], True)
+            collect(a, q, S / scale, 1, out["data"], still)
+            collect(a, q, S / scale, -1, out["flipped"], still)
             for k in range(nslide):
-                shift = int(round(SLIDE_A * (k + 1) / A["step"]))
-                b = np.stack([np.roll(a[e], (e - R.nexp // 2) * shift, axis=1) for e in range(R.nexp)])
-                c = np.stack([np.roll(q[e], (e - R.nexp // 2) * shift, axis=1) for e in range(R.nexp)])
-                good = np.all([np.roll(A["ok"], (e - R.nexp // 2) * shift) for e in range(R.nexp)], 0)
+                slide = [(e - R.nexp // 2) * int(round(SLIDE_A * (k + 1) / A["step"])) for e in range(R.nexp)]
+                b, c = (np.stack([np.roll(v[e], slide[e], axis=1) for e in range(R.nexp)]) for v in (a, q))
+                good = np.all([np.roll(A["ok"], d) for d in slide], 0)
                 T = combine(b, c)
-                collect(b, c, np.where(good, T / local_scale(T, A["ok"] & good, nb), 0), 1, out["slid"][k], False)
+                collect(b, c, np.where(good, T / local_scale(T, A["ok"] & good, nb), 0), 1, out["slid"][k], slide)
             del a, q, S
-    for key in ("data", "flipped"):
-        out[key] = one_per_line(out[key], R)
-    out["slid"] = [one_per_line(v, R) for v in out["slid"]]
     return out
 
 
-def one_per_line(lines, R):
-    """the best width and place of every line"""
+def stands(R, line):
+    """whether a line passes the tests on single fibres; what they give is kept in it"""
+    if "stands" not in line:
+        place = np.array([line["x"], line["y"]])
+        here = (R, line["arm"], line["width"], place, line["channel"], line["sign"], line["slide"])
+        line["fibre"], leak = without_a_fibre(*here)
+        line["fibre"] /= line["noise"]
+        line["stands"] = line["fibre"] >= WITHOUT_ONE_FIBRE and not leak
+        if line["stands"]:
+            line["above"] = above_sky(*here) / line["noise"]
+            line["narrow"] = narrow(R, line["arm"], place, line["channel"], int(np.argmax(line["each"])), line["sign"],
+                                    line["slide"])
+            line["stands"] = line["above"] >= ABOVE_SKY and line["narrow"] <= NARROW
+    return line["stands"]
+
+
+def one_per_line(lines):
+    """the best width of every line of one place, strongest first"""
     kept = []
     for q in sorted(lines, key=lambda q: -q["sn"]):
         if not any(p["arm"] == q["arm"] and abs(p["channel"] - q["channel"]) <= 1.5 * max(p["width"], q["width"])
-                   and np.hypot(p["x"] - q["x"], p["y"] - q["y"]) < R.F.fwhm for p in kept):
+                   for p in kept):
             kept.append(q)
     return kept
 
 
-def pairs(lines, F):
-    """sources: places with two or more lines, strongest first. sn: of the two best lines together"""
-    reach = PAIR_REACH_ARCSEC / F.pixscale
-    out, taken = [], set()
-    found = []
-    for i, p in enumerate(lines):
-        for j in range(i + 1, len(lines)):
-            q = lines[j]
-            apart = 3 * max(p["width"], q["width"])
-            same = abs(p["wave"] - q["wave"]) <= 5.0 or (p["arm"] == q["arm"]
-                                                         and abs(p["channel"] - q["channel"]) <= apart)
-            if not same and np.hypot(p["x"] - q["x"], p["y"] - q["y"]) <= reach:
-                found.append((float(np.hypot(p["sn"], q["sn"])), i, j))
-    for sn, i, j in sorted(found, reverse=True):
-        if i in taken or j in taken:
+def best_pair(lines):
+    """the strongest two lines above PAIR_LINE_SNR and further apart than LINES_APART_A, or None"""
+    lines = [q for q in lines if q["sn"] >= PAIR_LINE_SNR]
+    for n, q in enumerate(lines):
+        for p in lines[:n]:
+            if abs(p["wave"] - q["wave"]) > LINES_APART_A:
+                return p, q                          # lines are sorted: the first partner of the first pair
+    return None
+
+
+def pairs(R, lines):
+    """sources: places where two or more lines stand, both measured at that place; strongest first, one per beam.
+    sn: of the two best lines together"""
+    places = {}
+    for q in lines:
+        places.setdefault(q["place"], []).append(q)
+    todo, out = [], []
+    for k, v in places.items():
+        v = one_per_line(v)
+        pair = best_pair(v)
+        if pair:
+            todo.append([float(np.hypot(pair[0]["sn"], pair[1]["sn"])), k, v])
+    todo.sort(key=lambda t: -t[0])
+    while todo:
+        sn, k, v = todo.pop(0)
+        x, y = v[0]["x"], v[0]["y"]
+        if any(np.hypot(x - q["x"], y - q["y"]) < R.F.fwhm for q in out):
             continue
-        p, q = lines[i], lines[j]
-        w = np.array([p["sn"], q["sn"]]) ** 2
-        x, y = (float(np.average([p[k], q[k]], weights=w)) for k in ("x", "y"))
-        members = [k for k, l in enumerate(lines) if k not in taken and np.hypot(l["x"] - x, l["y"] - y) <= reach]
-        taken.update(members + [i, j])
-        out.append(dict(x=x, y=y, sn=sn, lines=[lines[k] for k in sorted(set(members + [i, j]),
-                                                                         key=lambda k: -lines[k]["sn"])]))
+        fallen = [q for q in best_pair(v) if not stands(R, q)]
+        if fallen:                                   # the next best pair of this place waits for its turn
+            v = [q for q in v if not any(q is p for p in fallen)]
+            pair = best_pair(v)
+            if pair:
+                todo.append([float(np.hypot(pair[0]["sn"], pair[1]["sn"])), k, v])
+                todo.sort(key=lambda t: -t[0])
+            continue
+        pair = best_pair(v)
+        rest = [q for q in v if not any(q is p for p in pair) and stands(R, q)]
+        out.append(dict(x=x, y=y, sn=sn, lines=list(pair) + rest))
     return out
 
 
@@ -344,8 +443,8 @@ def search(R, area, nslide=NSLIDE):
     if len(at) < 20:
         return empty
     found = lines_of(R, at, nslide)
-    return dict(sources=pairs(found["data"], R.F), flipped=pairs(found["flipped"], R.F),
-                slid=[pairs(v, R.F) for v in found["slid"]], n_lines=len(found["data"]),
+    return dict(sources=pairs(R, found["data"]), flipped=pairs(R, found["flipped"]),
+                slid=[pairs(R, v) for v in found["slid"]], n_lines=len(found["data"]),
                 n_flipped=len(found["flipped"]), n_slid=float(np.mean([len(v) for v in found["slid"]] or [0])),
                 places=len(at), lines=found["data"], flipped_lines=found["flipped"])
 
@@ -358,11 +457,13 @@ def accepted(result, floor=PAIR_SNR):
 
 
 def forced(R, x, y, lines, shifts_A=(0.0,), wander=1.0, sign=1):
-    """The lines of a source measured in another field (visit) at its place: array shift x line of S/N. The place may
-    move by `wander` pixels and the wavelength by one channel; the combined S/N picks the place"""
+    """The lines of a source measured in another field (visit) at its place: (S/N, expected S/N), arrays shift x line.
+    The place may move by `wander` pixels and the wavelength by one channel; the combined S/N picks the place. The
+    same is done at wavelengths `shifts_A` away: the chance rate"""
     d = np.array([(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1)], float) * wander
     at = (np.array([x, y]) + d).astype("f4")
     out = np.full((len(shifts_A), len(lines), len(at)), np.nan)
+    depth = np.full_like(out, np.nan)
     for n, line in enumerate(lines):
         for arm, A in enumerate(R.arms):
             if not A["wave"][0] < line["wave"] < A["wave"][-1] or (arm != line["arm"] and len(R.arms) > line["arm"]):
@@ -370,14 +471,16 @@ def forced(R, x, y, lines, shifts_A=(0.0,), wander=1.0, sign=1):
             width = min(A["widths"], key=lambda w: abs(w - line["width"]))
             a, q = R.amplitudes(arm, width, at)
             S = sign * combine(a, q)
-            S = S / local_scale(S, A["ok"], R.filtered(arm, width)[3])
+            scale = local_scale(S, A["ok"], R.filtered(arm, width)[3])
+            S = S / scale
             for k, shift in enumerate(shifts_A):
                 c = int(round((line["wave"] + shift - A["wave"][0]) / (A["wave"][1] - A["wave"][0])))
                 if 2 <= c < len(A["wave"]) - 2 and A["ok"][c - 1:c + 2].all():
                     out[k, n] = S[:, c - 1:c + 2].max(1)
+                    depth[k, n] = line.get("flux", np.nan) * np.sqrt(q[:, :, c].sum(0)) / scale[:, c]
     total = np.where(np.isfinite(out).all(1), (np.maximum(out, 0) ** 2).sum(1), -1)      # shift x place
     best = total.argmax(1)
-    return np.take_along_axis(out, best[:, None, None], 2)[:, :, 0]
+    return tuple(np.take_along_axis(v, best[:, None, None], 2)[:, :, 0] for v in (out, depth))
 
 
 def line_map(R, source):
@@ -407,6 +510,69 @@ def region_of(R, source, area):
     label = ndimage.label((image > 0.5 * image[beam].max()) & (r < 2 * R.F.fwhm))[0]
     own = [k for k in np.unique(label[beam]) if k]
     return beam | (np.isin(label, own) & area)
+
+
+def patch_mask(shape, regions, stars=()):
+    """(pixels of the sources of seg2d and of its masked stars (x, y, radius), pixels of its whole objects). A whole
+    object is a region that holds another region of the list: its faint light is searched, its sources are not"""
+    regions = [np.asarray(r, bool) for r in regions]
+    sources, objects = np.zeros(shape, bool), np.zeros(shape, bool)
+    for i, r in enumerate(regions):
+        whole = any(k != i and q.sum() < r.sum() and (q & r).sum() >= 0.9 * q.sum() > 0 for k, q in enumerate(regions))
+        (objects if whole else sources)[r] = True
+    y, x = np.mgrid[:shape[0], :shape[1]]
+    for star in stars:
+        sources |= np.hypot(x - star[0], y - star[1]) <= star[2]
+    return sources, objects
+
+
+def search_field(F, mode, sources, nslide=NSLIDE, lsf=None):
+    """(Residual, area, result of `search`) of a Field and the pixels of its seg2d sources; None without full
+    dithering"""
+    if len(np.unique(F.e)) < MIN_EXPOSURES:
+        return None
+    ix = np.clip(np.round(F.x).astype(int), 0, F.shape[1] - 1)
+    iy = np.clip(np.round(F.y).astype(int), 0, F.shape[0] - 1)
+    R = Residual(F, mode, lsf=lsf)
+    bright = R.continuum()
+    lit = np.nan_to_num(src.on_pixels(F, bright, F.use)) > FAINT
+    free = ~sources[iy, ix] & (bright <= 2 * FAINT)
+    if free.sum() < 50:
+        return R, np.zeros(F.shape, bool), search(R, np.zeros(F.shape, bool), nslide)
+    R.restrict(free)
+    area = open_area(F, sources) & ~lit
+    return R, area, search(R, area, nslide)
+
+
+def run(infiles, headname, outpath, regions, stars=(), holes=0.0, **apsob_flags):
+    """The step of the pipeline: writes <headname>_seg3d_residual.fits (table of the accepted sources, map of their
+    pixels, the area searched) and returns the table, or None when the field is not searched. It changes no patch"""
+    header = fits.getheader(infiles[0])
+    if aps_cube_corrections.ifu_mode(header) == "MIFU" or holes > MAX_HOLES:
+        print("INFO: seg3d_residual: not searched (mIFU, or part of the field was not observed)")
+        return None
+    F = src.load_field(infiles, **apsob_flags)
+    mode = "HIGHRES" if "HIGH" in str(header.get("MODE", "")).upper() else "LOWRES"
+    done = search_field(F, mode, patch_mask(F.shape, regions, stars)[0])
+    if done is None:
+        print("INFO: seg3d_residual: not searched (fewer than %d exposures)" % MIN_EXPOSURES)
+        return None
+    R, area, result = done
+    sources, limit = accepted(result)
+    grid_header = fits.getheader(aps_cube_corrections.reference_cube(infiles), 1)
+    wcs = WCS(grid_header).celestial
+    table = table_of(sources, wcs, limit, result, F)
+    label = np.zeros(F.shape, np.int16)
+    for n, q in enumerate(sources):
+        label[region_of(R, q, area) & (label == 0)] = n + 1
+    name = "%s/%s_seg3d_residual.fits" % (outpath, headname)
+    fits.HDUList([fits.PrimaryHDU(), fits.table_to_hdu(table), fits.ImageHDU(label, wcs.to_header(), name="PATCH"),
+                  fits.ImageHDU(area.astype(np.uint8), wcs.to_header(), name="SEARCHED")]).writeto(name, overwrite=True)
+    print("INFO: seg3d_residual: %d source(s) above S/N %.1f; turned spectra: %d place(s) with two lines, highest %.1f; "
+          "shifted exposures: %.2f per copy, highest %.1f" % (
+              len(sources), limit, len(result["flipped"]), table.meta["S3FLIPSN"], table.meta["S3SLID"],
+              table.meta["S3SLIDSN"]))
+    return table
 
 
 def table_of(sources, wcs, limit, result, F):
