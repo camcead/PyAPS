@@ -45,6 +45,16 @@ def test_nothing_else_is_served(explorer, name):
     assert answer.status_code in (301, 308, 404) and b"secret" not in answer.data
 
 
+def test_a_link_out_of_the_folder_is_not_followed(explorer, tmp_path):
+    (explorer.SKY.folder / "Norder3/Dir0/Npix14.jpg").symlink_to(tmp_path / "secret.jpg")
+    (explorer.SKY.folder / "Norder4").symlink_to(tmp_path)
+    (tmp_path / "Dir0").mkdir()
+    (tmp_path / "Dir0/Npix1.jpg").write_text("secret")
+    client = explorer.app.server.test_client()
+    for name in ("Norder3/Dir0/Npix14.jpg", "Norder4/Dir0/Npix1.jpg"):
+        assert client.get("/_sky/" + name).status_code == 404
+
+
 def test_without_a_copy(explorer, monkeypatch):
     monkeypatch.setattr(explorer.SKY, "folder", None)
     assert explorer.SKY.url is None

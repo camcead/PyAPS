@@ -52,7 +52,7 @@ from werkzeug.local import LocalProxy
 import PyAPS
 from PyAPS import aps_constants
 from PyAPS import aps_explorer_session as _sess
-from PyAPS.aps_explorer_data import file_stamp, shared
+from PyAPS.aps_explorer_data import file_stamp, load_unchanged, shared
 from PyAPS.apsPlot import style
 from PyAPS.aps_utils import (
     APSOB,
@@ -417,13 +417,18 @@ def _build_dataset(args):
     return data
 
 
-def _dataset_key(args):
-    """Identity of an L1 load: every option, and every file named by one as it is on disk now."""
+def _files_of(args):
+    """Every file an L1 load reads the data from."""
     files = list(args.infiles or []) + [f for f in (args.infiles_list, args.l1_reference, args.l2_reference) if f]
     if args.infiles_list and os.path.isfile(args.infiles_list):
         files += [f for group in read_infiles_list(args.infiles_list) for f in group]
+    return [f for f in files if os.path.isfile(f)]
+
+
+def _dataset_key(args):
+    """Identity of an L1 load: every option, and every file named by one as it is on disk now."""
     options = sorted((k, repr(v)) for k, v in vars(args).items() if k not in ("port", "debug"))
-    return "l1", tuple(options), tuple(file_stamp(f) for f in files if os.path.isfile(f))
+    return "l1", tuple(options), tuple(file_stamp(f) for f in _files_of(args))
 
 
 class AppState:
@@ -642,7 +647,7 @@ class AppState:
         self.color_vmax = None
         self.color_by = "flux"
         self.color_scale = "linear"
-        self._dataset = shared(_dataset_key(args), lambda: _build_dataset(args))
+        self._dataset = shared(_dataset_key(args), lambda: load_unchanged(_files_of(args), lambda: _build_dataset(args)))
         data = self._dataset.value
         self.targs = data["targs"]
         self.apsob = data["apsob"]
@@ -915,9 +920,12 @@ def _color_by_values(st, color_by):
     if color_by in st._color_by_cache:
         return st._color_by_cache[color_by]
 
-    shared_values = st.derived.get(color_by)  # one computation for all sessions that show this dataset
+    # One computation for all sessions that show this dataset. Both parts are taken from one object: `st` can get another dataset
+    # at any moment, and values of one must not be kept with the other.
+    data = st._dataset.value if st._dataset is not None else {"targs": st.targs, "derived": st.derived}
+    shared_values = data["derived"].get(color_by)
     if shared_values is None:
-        shared_values = st.derived[color_by] = _target_values(st.targs, color_by)
+        shared_values = data["derived"][color_by] = _target_values(data["targs"], color_by)
     out = shared_values.copy()
     st._color_by_cache[color_by] = out
     return out

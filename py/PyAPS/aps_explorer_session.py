@@ -347,7 +347,36 @@ def claim_session_for_user(user, sid):
 
 
 _TAB_ID = re.compile(r"[A-Za-z0-9-]{8,40}")
-MAX_TABS = 8  # per browser session; beyond that the one not used for longest is forgotten
+MAX_TABS = 8  # tabs of one browser session with a dataset
+_MAX_ENTRIES = 32  # tabs known of one browser session; one without a dataset needs next to no memory
+# Memory of all datasets one person has open. An L1 cube of a large field takes 3.5 GB: two of those fit.
+MAX_BYTES = float(os.environ.get("PYAPS_EXPLORER_MAX_GB_PER_USER", 8)) * 1e9
+
+
+def hold(bundle, dataset):
+    """Note that `bundle` now shows `dataset` (it has a `size` in bytes). If the person then has more than MAX_BYTES or MAX_TABS open,
+    the datasets opened first are closed; the new one always stays. A dataset in several tabs counts once."""
+    bundle.slots.pop("_closed", None)
+    bundle.slots["_held"] = (time.time(), dataset)
+    if bundle.key is None:  # one user on the own machine
+        return
+    with _sessions_lock:
+        sid = bundle.key.partition("/")[0]
+        others = sorted((b for k, b in _sessions.items() if k.partition("/")[0] == sid and b is not bundle and "_held" in b.slots),
+                        key=lambda b: b.slots["_held"][0])
+
+        def size():
+            shown = [dataset] + [b.slots["_held"][1] for b in others]
+            return sum({id(d): d.size for d in shown}.values())
+
+        closed = False
+        while others and (len(others) >= MAX_TABS or size() > MAX_BYTES):
+            old, closed = others.pop(0), True
+            old.slots = {k: v for k, v in old.slots.items() if k == "log"} | {"_closed": (
+                "This dataset was closed because you have opened more than the server keeps for one person. "
+                "Close a tab you do not need and open this dataset again with its link.")}
+    if closed:
+        _release_later()
 
 
 def bind_request(cookie_sid, tab=None):
@@ -382,8 +411,8 @@ def bind_request(cookie_sid, tab=None):
         if tab and _TAB_ID.fullmatch(tab):
             key = f"{sid}/{tab}"
             if key not in _sessions:
-                tabs = sorted((b.last_accessed, k) for k, b in _sessions.items() if k.startswith(f"{sid}/"))
-                for _, old in tabs[:max(0, len(tabs) - MAX_TABS + 1)]:
+                tabs = sorted(("_held" in b.slots, b.last_accessed, k) for k, b in _sessions.items() if k.startswith(f"{sid}/"))
+                for _, _, old in tabs[:max(0, len(tabs) - _MAX_ENTRIES + 1)]:
                     del _sessions[old]
                 _sessions[key] = SessionBundle()
             bundle = _sessions[key]

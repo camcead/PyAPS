@@ -37,6 +37,11 @@ All notable changes to PyAPS are documented here. The format follows
   exposure shared by two surveys opens for the members of either; before, L1 files needed both.
 - The sky map no longer reports its use to the makers of Aladin Lite.
 - A failed link or load says why.
+- A product that is written over while somebody looks at it gives a message to open it again, not new spectra under old names; the
+  surveys are checked again at every reload.
+- On a shared server one person can have 8 GB of datasets open (`PYAPS_EXPLORER_MAX_GB_PER_USER`); the ones opened first are closed.
+- Cube blocks at the edge of a field keep their brightness; the cube axes count from the field centre, so that spaxels are drawn
+  with equal width.
 
 ### Security (lock file: certifi 2026.11.20, pillow 13.0.0, 2026-12-29)
 

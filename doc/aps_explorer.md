@@ -388,6 +388,7 @@ address only, so no other pod can open it; the proxy and your login are the only
 | `PYAPS_EXPLORER_DEFAULT_CALDIR` / `_DEFAULT_CATDIR` | — | Deployment-wide fallback `caldir`/`catdir` used when a load doesn't specify its own — lets a shared server hide these paths from a locked session's own load form while still resolving LSF/calibration files correctly. |
 | `PYAPS_EXPLORER_IDLE_TIMEOUT_MINUTES` | `10` | Minutes of genuine client-side inactivity (no mouse/keyboard/click/scroll) before a session's server-side memory is freed. |
 | `PYAPS_EXPLORER_SESSION_TTL_SECONDS` | `14400` (4h) | Passive backstop session lifetime for the rarer case that client-side JS never runs at all (disabled JS, a tab killed outright). |
+| `PYAPS_EXPLORER_MAX_GB_PER_USER` | `8` | Memory of all datasets one person may have open (an L1 cube of a large field takes 3.5 GB). Above it, and above 8 tabs with a dataset, the ones opened first are closed; their tabs say so. A single larger dataset still opens. |
 | `PYAPS_CONFIGDIR` | — | Real, writable, persistent config/cache directory — needed whenever the repo-bundled `configs/ExGal_configs` isn't shipped with a deployment. Also where LSF/FWHM interpolator cache pickles end up. |
 
 ## Known limitations / experimental features

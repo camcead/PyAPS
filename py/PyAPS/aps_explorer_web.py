@@ -32,14 +32,15 @@ _MIN_BYTES = 1024
 # Content-Security-Policy. Dash writes scripts and styles into the page and evaluates some; the sky map runs WebAssembly and workers.
 _ONLY_HERE = ("default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; "
               "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; "
-              "object-src 'none'; base-uri 'self'; form-action 'self'")
+              "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
 _TEXT = ("text/", "application/json", "application/javascript", "image/svg+xml")
 
 # Dash puts version and modification time in the address of its scripts: dash_core_components.v4_4_1m1764000000.js
 _FINGERPRINT = re.compile(r"\.v[\w-]+m\d+\.")
 
-_packed = {}
+_packed = {}  # compressed scripts by the digest of their content: addresses are free to choose, contents are not
 _packed_lock = threading.Lock()
+_MAX_PACKED = 300  # more than there are scripts
 
 
 def versioned(url, path):
@@ -70,11 +71,13 @@ def _compress(response, static):
     if len(data) < _MIN_BYTES:
         return
     if static:
-        key = request.full_path
+        key = hashlib.blake2b(data, digest_size=16).digest()
         packed = _packed.get(key)
         if packed is None:
             packed = gzip.compress(data, compresslevel=6, mtime=0)
             with _packed_lock:
+                if len(_packed) >= _MAX_PACKED:
+                    _packed.clear()
                 _packed[key] = packed
     else:
         # level 1: the answers are mostly numbers, higher levels take several times longer for a few per cent
@@ -170,9 +173,10 @@ class LocalSky:
             path = self.folder / "Norder{}/Dir{}/Npix{}.jpg".format(*map(int, tile.groups()))
         else:
             return Response(status=404)
-        if not path.is_file():
+        path = path.resolve()  # a link in the folder must not lead out of it
+        if not path.is_file() or not path.is_relative_to(self.folder.resolve()):
             return Response(status=404)
-        answer = send_file(path.absolute(), mimetype="image/jpeg" if tile else "text/plain")
+        answer = send_file(path, mimetype="image/jpeg" if tile else "text/plain")
         answer.headers["Cache-Control"] = _WEEK  # not for the properties, see install()
         return answer
 

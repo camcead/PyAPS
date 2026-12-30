@@ -47,7 +47,7 @@ from PyAPS.apsPlot.datatable_export import csv_export_row
 from PyAPS.apsPlot.live import live_figure
 from PyAPS.aps_utils import get_column_unit
 from PyAPS import aps_explorer_session as _sess
-from PyAPS.aps_explorer_data import SpectrumTable, read_rec, shared_product
+from PyAPS.aps_explorer_data import FileChanged, SpectrumTable, file_stamp, read_rec, shared_product
 
 _GRAPH_CONFIG = style.GRAPH_CONFIG
 
@@ -140,6 +140,7 @@ def _load_aps_fits(dirprefix):
     # below the tabs can show everything available for the current
     # selection without needing to know column names up front.
     st["patch_table_rec"] = table
+    st["stamp"] = file_stamp(aps_file)
     st["galaxy_table_rec"] = aps_gal_table
     try:
         st["pixelsize"] = float(patch_header["PIXSIZE"])
@@ -1008,6 +1009,8 @@ def _source_path_line(path, locked=False):
 def _processing_history_tab_content(locked=False):
     if not STATE.loaded() or not STATE.outpath or not STATE.headname:
         return html.Div("Processing-history location unknown for this dataset.")
+    if "stamp" in STATE.data and file_stamp(STATE.data["aps_file"]) != STATE.data["stamp"]:
+        raise FileChanged(STATE.data["aps_file"])  # its header leads to the folder that is shown here
     patch_headname = STATE.headname
     parent = _parent_headname(patch_headname)
     outpath = _prep_dir(STATE.outpath, STATE.data["aps_file"])

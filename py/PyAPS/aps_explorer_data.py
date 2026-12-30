@@ -4,8 +4,9 @@ Data access of the explorer: read only what a plot needs, and keep one copy of a
 **Reading.** A merged `_APS.fits` product is mostly spectra (`CLASS_SPEC`, `STAR_SPEC`, `GALAXY_SPEC`, `PATCH_BINSPEC`): up to
 several GB, of which one selected target needs a few hundred kB. `SpectrumTable` opens such an extension without reading it and
 fetches single cells (one target, one column) when they are asked for. It uses positioned reads on one open file and not a memory
-map: when a product is replaced or truncated on the archive while somebody looks at it, a read fails with an error message for that
-person, whereas a page of a memory map that is gone kills the whole server with everybody's session.
+map: when a product is truncated on the archive while somebody looks at it, a read fails with an error message for that person, whereas a
+page of a memory map that is gone kills the whole server with everybody's session. Every read looks at the time and size of the file:
+spectra of a file that was written over are never shown under the names and redshifts of the old one.
 
 **Sharing.** `shared(key, load)` gives every session that shows the same dataset the same object, so a second person opening it
 costs neither the loading time nor the memory. The registry holds *weak* references: a dataset lives exactly as long as some
@@ -17,11 +18,13 @@ stays in the session's own state objects.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import gc
 import os
 import re
 import threading
+import types
 import weakref
 
 import numpy as np
@@ -31,6 +34,13 @@ from astropy.table import Table
 
 _VARIABLE = re.compile(r"\d*([PQ])([BIJKED])")
 _ELEMENT = {"B": "u1", "I": ">i2", "J": ">i4", "K": ">i8", "E": ">f4", "D": ">f8"}
+
+
+class FileChanged(OSError):
+    """The file is not the one that was loaded."""
+
+    def __init__(self, path):
+        super().__init__(f"{os.path.basename(path)} has changed on disk since it was opened. Please open it again.")
 
 
 class SpectrumColumn:
@@ -87,8 +97,9 @@ class SpectrumTable:
         self.path, self.extname = str(path), extname
         self._fd = os.open(self.path, os.O_RDONLY)
         self._close = weakref.finalize(self, os.close, self._fd)
+        self._stamp = _stamp(os.fstat(self._fd))
         self._kept = {}
-        with fits.open(self.path, memmap=True) as hdul:
+        with self._opened() as hdul:
             hdu = hdul[extname]
             self.columns = _Columns(hdu.columns)
             self.units = {c.name: c.unit for c in hdu.columns}
@@ -111,11 +122,22 @@ class SpectrumTable:
             header = hdu.header
             self.meta = {k: header[k] for k in ("VACUUM",) if k in header}
 
+    @contextlib.contextmanager
+    def _opened(self):
+        """The file for astropy, if its name still leads to the file this table belongs to, before and after the use."""
+        with open(self.path, "rb") as f:
+            if _stamp(os.fstat(f.fileno())) != self._stamp:
+                raise FileChanged(self.path)
+            with fits.open(f, memmap=True) as hdul:
+                yield hdul
+        if _stamp(os.stat(self.path)) != self._stamp:
+            raise FileChanged(self.path)
+
     def _read(self, where, dtype):
         want = dtype.itemsize
         data = os.pread(self._fd, want, where)
-        if len(data) != want:
-            raise OSError(f"{os.path.basename(self.path)}[{self.extname}] ended early; the file has changed, load it again")
+        if len(data) != want or _stamp(os.fstat(self._fd)) != self._stamp:  # after the read: what was read is of the old file
+            raise FileChanged(self.path)
         value = np.frombuffer(data, dtype=dtype.base).reshape(dtype.shape)
         return value.astype(dtype.base.newbyteorder("="))
 
@@ -131,7 +153,7 @@ class SpectrumTable:
         if name in self._fields:
             return SpectrumColumn(self, name)
         if name in self.units:
-            with fits.open(self.path, memmap=True) as hdul:
+            with self._opened() as hdul:
                 self._kept[name] = np.array(hdul[self.extname].data[name])
             return self._kept[name]
         raise KeyError(name)
@@ -215,10 +237,45 @@ def read_rec(path, extname):
 # --------------------------------------------------------------------------- #
 
 class _Dataset:
-    __slots__ = ("value", "__weakref__")
+    __slots__ = ("value", "size", "__weakref__")
 
     def __init__(self, value):
         self.value = value
+        self.size = memory_of(value)
+
+
+def memory_of(value):
+    """Bytes of all arrays that can be reached from `value`."""
+    total, seen, keep, todo = 0, set(), [], [value]
+    while todo:
+        item = todo.pop()
+        if item is None or isinstance(item, (str, bytes, int, float, np.generic, type, types.FunctionType, types.ModuleType)):
+            continue
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        keep.append(item)  # or its id could be given to another object
+        if isinstance(item, np.ndarray):
+            if isinstance(item.base, np.ndarray):
+                todo.append(item.base)
+            else:
+                total += item.nbytes
+            if isinstance(item, np.ma.MaskedArray):
+                todo.append(item.mask)
+            if item.dtype == object:
+                todo.extend(item.ravel().tolist())
+        elif isinstance(item, dict):
+            todo.extend(item.values())
+        elif isinstance(item, (list, tuple, set)):
+            todo.extend(item)
+        elif isinstance(item, Table):
+            todo.extend(item.columns.values())
+        elif hasattr(item, "memory_usage"):  # pandas
+            total += int(np.sum(item.memory_usage(index=False)))
+        else:
+            todo.extend(getattr(item, "__dict__", {}).values())
+            todo.extend(getattr(item, name, None) for name in getattr(type(item), "__slots__", ()) if name != "__weakref__")
+    return total
 
 
 _datasets = weakref.WeakValueDictionary()
@@ -226,10 +283,23 @@ _loading = {}
 _lock = threading.Lock()
 
 
+def _stamp(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
 def file_stamp(path):
     """What makes a file on disk *this* file: a product that is written anew gets another stamp, so it is loaded anew."""
-    st = os.stat(path)
-    return os.path.realpath(path), st.st_ino, st.st_size, st.st_mtime_ns
+    return (os.path.realpath(path),) + _stamp(os.stat(path))
+
+
+def load_unchanged(files, load):
+    """`load()`, unless one of the `files` was replaced or written while it ran: its parts could come from different versions."""
+    before = [file_stamp(f) for f in files]
+    value = load()
+    for path, stamp in zip(files, before):
+        if file_stamp(path) != stamp:
+            raise FileChanged(path)
+    return value
 
 
 def shared(key, load):
@@ -260,7 +330,7 @@ def shared_product(kind, dirprefix, load):
     aps_file = dirprefix + "_APS.fits"
     if not os.path.isfile(aps_file):
         raise FileNotFoundError(f"No such file: {aps_file}")
-    return shared((kind, dirprefix, file_stamp(aps_file)), lambda: load(dirprefix))
+    return shared((kind, dirprefix, file_stamp(aps_file)), lambda: load_unchanged([aps_file], lambda: load(dirprefix)))
 
 
 def few_memory_pools():

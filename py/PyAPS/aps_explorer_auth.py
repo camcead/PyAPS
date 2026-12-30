@@ -251,6 +251,10 @@ def check_load_authorized(bundle, kind, **fields):
     return None
 
 
+class Refused(Exception):
+    """A file this person may not open. The text is for the user."""
+
+
 def verify_surveys_allowed(found_surveys, allowed_surveys):
     """Second check of a weaveOR link, against the file itself: `found_surveys` are the survey codes in the file,
     `allowed_surveys` those of the person in the token. Returns None if the file may be opened, else the message for the user.

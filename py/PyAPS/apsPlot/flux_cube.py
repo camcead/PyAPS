@@ -231,6 +231,12 @@ class CubeBins:
     member_column: np.ndarray | None = None
 
     @property
+    def origin(self):
+        """Position the drawn coordinates count from. The graphics card has single precision: at RA 350 that is 0.1 arcsec, too
+        coarse for a spaxel."""
+        return round(float(self.ra.mean()), 3), round(float(self.dec.mean()), 3)
+
+    @property
     def bin_centres(self):
         return (self.wave_edges[:-1] + self.wave_edges[1:]) / 2.0
 
@@ -319,26 +325,28 @@ def reduce_cube(ra, dec, wave, flux_rows, items, *, shape="circle", n_wave_bins=
         return CubeBins(ra[use], dec[use], items[use], binned_rows(use), wave_edges, n_all)
 
     total = np.zeros((len(columns), len(edges) - 1))
+    counted = np.zeros_like(total)  # spaxels with data: a missing one must not make the block fainter
     brightest, best = np.zeros(len(columns), dtype=np.int64), np.full(len(columns), -np.inf)
     for k in range(0, len(use), 512):
         part, where = binned_rows(use[k:k + 512]), column[k:k + 512]
         np.add.at(total, where, part)
+        np.add.at(counted, where, part != 0)  # the sum is exactly 0 only where every sample is missing or 0
         for j, (c, light) in enumerate(zip(where.tolist(), np.nan_to_num(part.sum(axis=1), nan=-np.inf).tolist())):
             if light > best[c]:
                 best[c], brightest[c] = light, use[k + j]
-    total /= np.bincount(column)[:, None]
+    total /= np.maximum(counted, 1)
     return CubeBins(x0 + (cx + 0.5) * side / cos_dec, y0 + (cy + 0.5) * side, items[brightest], total, wave_edges, n_all,
                     block, half_side, items[use], column)
 
 
 def selected_marker(cube, selected_item, outline):
-    """The coordinates of the markers around the column of the selected item, one outline per wavelength bin. `outline` holds the
+    """The coordinates (counted from `cube.origin`) of the markers around the column of the selected item, one outline per wavelength bin. `outline` holds the
     offsets (dra, ddec) of the corners or ring points. Empty lists if nothing is selected."""
     column = cube.column_of(selected_item) if selected_item is not None else None
     if column is None:
         return dict(x=[], y=[], z=[])
-    z = cube.bin_centres
-    return dict(x=np.tile(cube.ra[column] + outline[0], len(z)), y=np.tile(cube.dec[column] + outline[1], len(z)),
+    z, (ra0, dec0) = cube.bin_centres, cube.origin
+    return dict(x=np.tile(cube.ra[column] - ra0 + outline[0], len(z)), y=np.tile(cube.dec[column] - dec0 + outline[1], len(z)),
                 z=np.repeat(z, len(outline[0])))
 
 
@@ -675,13 +683,14 @@ def flux_cube_figure(ra=None, dec=None, wave=None, flux_matrix=None, items=None,
     r, dx, dy = cube_outline(cube, shape, fibre_radius_deg)
     vdx, vdy, upper, triangles = _solid(dx, dy, shape, depth_mode)
     grid = (n_items, n_bins, len(vdx))
+    ra0, origin_dec = cube.origin
     z_of_bin = np.where(upper, wave_edges[1:, None], wave_edges[:-1, None]) if depth_mode == "cube" else np.repeat(
         bin_centers_wave[:, None], len(vdx), axis=1)
     corners = triangles[None] + (np.arange(n_items * n_bins) * len(vdx))[:, None, None]
     # Single precision is what the graphics card gets anyway, and half the size on the way to the browser.
     fig.add_trace(go.Mesh3d(
-        x=np.broadcast_to(ra[:, None, None] + vdx, grid).ravel().astype(np.float32),
-        y=np.broadcast_to(dec[:, None, None] + vdy, grid).ravel().astype(np.float32),
+        x=np.broadcast_to((ra - ra0)[:, None, None] + vdx, grid).ravel().astype(np.float32),
+        y=np.broadcast_to((dec - origin_dec)[:, None, None] + vdy, grid).ravel().astype(np.float32),
         z=np.broadcast_to(z_of_bin[None], grid).ravel().astype(np.float32),
         i=corners[..., 0].ravel().astype(np.int32), j=corners[..., 1].ravel().astype(np.int32),
         k=corners[..., 2].ravel().astype(np.int32),
@@ -715,8 +724,8 @@ def flux_cube_figure(ra=None, dec=None, wave=None, flux_matrix=None, items=None,
     z_pad = max((z_hi - z_lo) * 0.04, 1.0)
     zaxis_range = [z_lo - z_pad, z_hi + z_pad]
     # As on the sky map: east (larger RA) on the left, and one arcsecond as long in Dec as in RA.
-    xaxis_range = [float(np.nanmax(ra)) + r / cos_dec, float(np.nanmin(ra)) - r / cos_dec]
-    yaxis_range = [float(np.nanmin(dec)) - r, float(np.nanmax(dec)) + r]
+    xaxis_range = [float(np.nanmax(ra)) - ra0 + r / cos_dec, float(np.nanmin(ra)) - ra0 - r / cos_dec]
+    yaxis_range = [float(np.nanmin(dec)) - origin_dec - r, float(np.nanmax(dec)) - origin_dec + r]
     width_ra, width_dec = (xaxis_range[0] - xaxis_range[1]) * cos_dec, yaxis_range[1] - yaxis_range[0]
     longest = max(width_ra, width_dec)
     # a very elongated field is not squeezed beyond 1:4, or nothing could be picked in it
@@ -755,8 +764,8 @@ def flux_cube_figure(ra=None, dec=None, wave=None, flux_matrix=None, items=None,
             # the same call would collide over which one actually defines
             # `scene.xaxis`/`scene.yaxis`. See xaxis_range/yaxis_range's
             # own comment above for why this needs to be fixed at all.
-            xaxis=dict(title="RA (deg)", range=xaxis_range, autorange=False),
-            yaxis=dict(title="Dec (deg)", range=yaxis_range, autorange=False),
+            xaxis=dict(title=f"RA − {ra0:.3f} (deg)", range=xaxis_range, autorange=False),
+            yaxis=dict(title=f"Dec {-origin_dec:+.3f} (deg)".replace("-", "− ").replace("+", "+ "), range=yaxis_range, autorange=False),
             zaxis=dict(title="Wavelength (Å)", range=zaxis_range, autorange=False),
             # See _Z_ASPECT_STRETCH's own comment — a non-cubic bounding
             # box, z drawn longer than x/y, rather than the previous

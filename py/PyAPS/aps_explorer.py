@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -85,12 +86,12 @@ import PyAPS
 # doesn't.
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
-from dash import ALL, MATCH, Dash, Input, Output, Patch, State, ctx, dash_table, dcc, html, no_update
+from dash import ALL, MATCH, Dash, Input, Output, Patch, State, ctx, dash_table, dcc, html, no_update, set_props
 from flask import request as flask_request, g as flask_g
 from werkzeug.local import LocalProxy
 
 from PyAPS import aps_constants
-from PyAPS.aps_explorer_data import FluxRows
+from PyAPS.aps_explorer_data import FileChanged, FluxRows, load_unchanged
 from PyAPS.aps_utils import none_or_str, aps_file_info, l1_fileinfo
 from PyAPS import aps_l1_preview as l1_mod
 from PyAPS import aps_IFUviewer as ifu_mod
@@ -372,6 +373,68 @@ _SECTION_CARD_STYLE = {
 }
 
 
+def _state():
+    """The state object of the kind of dataset now shown, or None."""
+    module = {"l1": l1_mod, "ifu": ifu_mod, "mos": mos_mod}.get(EXPLORER.kind)
+    return module.STATE if module else None
+
+
+@contextlib.contextmanager
+def _new_dataset():
+    """Around every load. `slots["_held"]` names the dataset of this session and is absent while it is being exchanged; so whoever
+    works out something that is kept with the shared dataset can tell whether it still is the same one (_binned_cube)."""
+    bundle = _sess.current_bundle()
+    before = bundle.slots.pop("_held", None)
+    try:
+        yield
+    except BaseException:
+        state = _state()
+        if before and state is not None and state._dataset is before[1]:
+            bundle.slots["_held"] = before  # nothing was exchanged
+        raise
+    if bundle.key is not None:  # a server: a dataset of another kind this tab had before is given back
+        for kind in {"l1", "ifu", "mos"} - {EXPLORER.kind}:
+            bundle.slots.pop(kind, None)
+    _sess.hold(bundle, _state()._dataset)
+
+
+def _load_allowed(files, surveys, allowed, load):
+    """`load()` for a dataset opened from weaveOR: only if the surveys in the files are among the `allowed` ones of this person, and
+    only if the files stay the same from that check to the end of the load. `surveys()` gives the survey codes of every file (None:
+    has none by design)."""
+    if not _auth.REQUIRE_WEAVEOR_AUTH:
+        return load()
+
+    def check_and_load():
+        for found in surveys():
+            refusal = None if found is None else _auth.verify_surveys_allowed(found, allowed)
+            if refusal:
+                raise _auth.Refused(refusal)
+        return load()
+
+    return load_unchanged(files, check_and_load)
+
+
+def _load_l2_allowed(outpath, headname, allowed, load):
+    return _load_allowed([str(Path(outpath) / headname) + "_APS.fits"], lambda: [_l2_surveys(outpath, headname)], allowed, load)
+
+
+def _load_l1_allowed(infiles, caldir, catdir, allowed, load):
+    return _load_allowed(infiles, lambda: (l1_fileinfo([f], catdir=catdir, caldir=caldir).get("srvys") for f in infiles), allowed, load)
+
+
+def _reload_failed(bundle, error):
+    """The answer of the "Load / Reload" buttons when the load does not work."""
+    print(f">>> Load failed: {error}")
+    shown = no_update
+    if isinstance(error, (_auth.Refused, FileChanged)):  # what was shown belongs to a file that is not there any more
+        _forget_dataset(bundle, with_authorization=isinstance(error, _auth.Refused))
+        shown = _main_panel_style(False)
+    else:
+        traceback.print_exc()
+    return _load_panel_style(True), shown, no_update, no_update, _redact_paths(f"Load failed: {error}")
+
+
 def _route_and_load_l2(outpath, headname):
     """Build the `_APS.fits` path, classify it with `aps_file_info()`
     (extensions + header content only — never the filename/headname), and
@@ -384,21 +447,22 @@ def _route_and_load_l2(outpath, headname):
     info = aps_file_info(aps_file)
     schema = info["schema"]
     print(f">>> Detected schema={schema} obsmode={info['obsmode']}")
-    if schema == "mos":
-        mos_mod.STATE.load(outpath, headname)
-        EXPLORER.kind = "mos"
-        initial_item = _central_item("mos")
-        mos_mod.STATE.selected_aps_id = initial_item
-    elif schema in ("ifu_exgal", "ifu_gal"):
-        ifu_mod.STATE.load(outpath, headname)
-        EXPLORER.kind = "ifu"
-        initial_item = _central_item("ifu")
-    else:
-        raise ValueError(
-            f"Unrecognized L2 schema for {aps_file} (extensions: {info['extensions']}) — "
-            "expected a mosL2merge, ifuExGalL2merge, or ifuGalL2merge product."
-        )
-    EXPLORER.file_info = info
+    with _new_dataset():
+        if schema == "mos":
+            mos_mod.STATE.load(outpath, headname)
+            EXPLORER.kind = "mos"
+            initial_item = _central_item("mos")
+            mos_mod.STATE.selected_aps_id = initial_item
+        elif schema in ("ifu_exgal", "ifu_gal"):
+            ifu_mod.STATE.load(outpath, headname)
+            EXPLORER.kind = "ifu"
+            initial_item = _central_item("ifu")
+        else:
+            raise ValueError(
+                f"Unrecognized L2 schema for {aps_file} (extensions: {info['extensions']}) — "
+                "expected a mosL2merge, ifuExGalL2merge, or ifuGalL2merge product."
+            )
+        EXPLORER.file_info = info
     print(">>> Load complete.")
     return initial_item
 
@@ -420,9 +484,10 @@ def _load_l1(args):
     `aps_l1_preview._build_arg_parser`/`load_from_form_fields`). Raises
     on a load error; caller decides how to surface that."""
     print(f">>> Loading L1 dataset: {args.infiles or args.infiles_list}")
-    l1_mod.STATE.load(args)
-    EXPLORER.kind = "l1"
-    EXPLORER.file_info = None
+    with _new_dataset():
+        l1_mod.STATE.load(args)
+        EXPLORER.kind = "l1"
+        EXPLORER.file_info = None
     print(">>> Load complete.")
     return _central_item("l1")
 
@@ -1607,22 +1672,23 @@ def _flux_cube_data():
 def _binned_cube(bin_width_angstrom):
     """(`CubeBins`, radius, shape) of the dataset for one bin width, or None. Summing the bins is the expensive part of the 3D view
     and depends on neither colours nor selection, so the last few results stay with the (shared) dataset."""
+    slots = _sess.current_bundle().slots
+    held = slots.get("_held")
+    cubes = held[1].value.setdefault("_cubes", {}) if held else {}
+    kept = cubes.get(bin_width_angstrom)
+    if kept is not None:
+        return kept
     data = _flux_cube_data()
     if data is None:
         return None
     ra, dec, wave, flux, items, radius, shape = data
-    if EXPLORER.kind == "l1":
-        kept = l1_mod.STATE.derived
-    else:
-        kept = (mos_mod if EXPLORER.kind == "mos" else ifu_mod).STATE.data
-    cubes = kept.setdefault("_cubes", {})
-    if bin_width_angstrom not in cubes:
-        cube = reduce_cube(ra, dec, wave, flux, items, shape=shape, wave_bin_width_angstrom=bin_width_angstrom,
-                           max_items=_CUBE_MAX_SPAXELS if shape == "square" else _CUBE_MAX_ITEMS)
+    cube = reduce_cube(ra, dec, wave, flux, items, shape=shape, wave_bin_width_angstrom=bin_width_angstrom,
+                       max_items=_CUBE_MAX_SPAXELS if shape == "square" else _CUBE_MAX_ITEMS)
+    if held and slots.get("_held") is held:  # else this tab got another dataset meanwhile, and the cube may be of that one
         while len(cubes) >= 3:
             cubes.pop(next(iter(cubes)), None)
-        cubes[bin_width_angstrom] = cube
-    return cubes[bin_width_angstrom], radius, shape
+        cubes[bin_width_angstrom] = cube, radius, shape
+    return cube, radius, shape
 
 
 _CUBE_MAX_SPAXELS = 2500  # a flat plate has 4 corners, a disc 11
@@ -2695,6 +2761,8 @@ def serve_layout():
         # the much longer SESSION_TTL_SECONDS passive sweep.
         dcc.Store(id="idle-kill-trigger"),
         html.Div(id="idle-kill-status", style={"display": "none"}),
+        dcc.Store(id="session-closed"),
+        html.Div(id="session-closed-dummy", style={"display": "none"}),
         # aladin-target/aladin-div below are the embedded Aladin Lite (JS)
         # sky-view panel — clicking a point on the map recenters it, and
         # clicking a point in it selects that target on the map (see the
@@ -3516,6 +3584,21 @@ if _sess.MULTI_SESSION:
                 var IDLE_MIN = %(idle_min)d;
                 var lastActivity = Date.now();
                 var killed = false;
+                window.PyAPSEnded = function(text) {
+                    if (killed) { return; }
+                    killed = true;
+                    window.dash_clientside.set_props("log-poll", {disabled: true});
+                    cover(text);
+                };
+                function cover(text) {
+                    var overlay = document.createElement("div");
+                    overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;" +
+                        "background:rgba(255,255,255,0.97);z-index:99999;display:flex;" +
+                        "align-items:center;justify-content:center;font-family:sans-serif;" +
+                        "font-size:16px;color:#333;text-align:center;padding:20px;white-space:pre-line;";
+                    overlay.textContent = text;
+                    document.body.appendChild(overlay);
+                }
                 ["mousemove", "keydown", "click", "scroll", "touchstart"].forEach(function(evt) {
                     window.addEventListener(evt, function() { lastActivity = Date.now(); }, {passive: true});
                 });
@@ -3531,14 +3614,7 @@ if _sess.MULTI_SESSION:
                         }
                     }
                     trySet(30);
-                    var overlay = document.createElement("div");
-                    overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;" +
-                        "background:rgba(255,255,255,0.97);z-index:99999;display:flex;" +
-                        "align-items:center;justify-content:center;font-family:sans-serif;" +
-                        "font-size:16px;color:#333;text-align:center;padding:20px;";
-                    overlay.innerHTML = "<div>Session ended after " + IDLE_MIN +
-                        " minutes of inactivity.<br>Refresh the page to start a new one.</div>";
-                    document.body.appendChild(overlay);
+                    cover("Session ended after " + IDLE_MIN + " minutes of inactivity.\\nRefresh the page to start a new one.");
                 }, 15000);
             })();
         </script>
@@ -3945,6 +4021,9 @@ _LOG_POLL_BUSY_MS, _LOG_POLL_QUIET_MS = 1000, 5000
 def update_log_panel(n_intervals, seen=None, interval=None):
     """The log, if there is anything new since the version the page has. While lines arrive the page asks every second, otherwise
     every five (the page itself switches back to one second when a load starts)."""
+    closed = _sess.current_bundle().slots.get("_closed")  # by the server, see aps_explorer_session.hold()
+    if closed:
+        set_props("session-closed", {"data": closed})
     version, age = LOG.version, time.monotonic() - LOG.changed
     pace = _LOG_POLL_BUSY_MS if age < 15 else _LOG_POLL_QUIET_MS
     if seen == version:
@@ -4004,6 +4083,10 @@ def handle_idle_kill(_data):
         print(f">>> Session ended after {_sess.IDLE_TIMEOUT_MINUTES} min of inactivity.")
         _sess.end_session(key)
     return ""
+
+
+app.clientside_callback("function(text) { if (text && window.PyAPSEnded) { window.PyAPSEnded(text); } return ''; }",
+                        Output("session-closed-dummy", "children"), Input("session-closed", "data"))
 
 
 # The sky map lives in assets/explorer_sky.js; these only hand it the values.
@@ -4381,11 +4464,11 @@ def handle_l2_load(run_clicks, fullfile, outpath, headname, version):
     if auth_error:
         return _load_panel_style(True), no_update, no_update, no_update, auth_error
     try:
-        initial_item = _route_and_load_l2(outpath, headname)
+        # The same file name can hold another product by now, so the surveys are looked at again.
+        initial_item = _load_l2_allowed(outpath, headname, (_auth.current_auth(bundle) or {}).get("allowed_surveys"),
+                                        lambda: _route_and_load_l2(outpath, headname))
     except Exception as e:
-        print(f">>> Load failed: {e}")
-        traceback.print_exc()
-        return _load_panel_style(True), no_update, no_update, no_update, _redact_paths(f"Load failed: {e}")
+        return _reload_failed(bundle, e)
     return _load_panel_style(False), _main_panel_style(True), initial_item, (version or 0) + 1, ""
 
 
@@ -4478,7 +4561,8 @@ def handle_l1_load(run_clicks, infiles_text, infiles_list, l1ref, l2ref, apsids,
     # default is configured for this deployment.
     caldir = caldir or _sess.DEFAULT_CALDIR
     catdir = catdir or _sess.DEFAULT_CATDIR
-    try:
+
+    def load():
         l1_mod.load_from_form_fields(infiles_text, infiles_list, l1ref, l2ref, apsids, targsrvy, targclass,
                                       maskids, area, mask_areas, wlranges, arms_ratio, caldir, catdir,
                                       configdir, flags, advanced_flags=advanced_flags, lsftype=lsftype,
@@ -4488,11 +4572,13 @@ def handle_l1_load(run_clicks, infiles_text, infiles_list, l1ref, l2ref, apsids,
                                       decimate_stride=decimate_stride)
         EXPLORER.kind = "l1"
         EXPLORER.file_info = None
+
+    try:
+        with _new_dataset():
+            _load_l1_allowed(infiles_for_auth, caldir, catdir, (_auth.current_auth(bundle) or {}).get("allowed_surveys"), load)
         initial_item = _central_item("l1")
     except Exception as e:
-        print(f">>> Load failed: {e}")
-        traceback.print_exc()
-        return _load_panel_style(True), no_update, no_update, no_update, _redact_paths(f"Load failed: {e}")
+        return _reload_failed(bundle, e)
     print(">>> Load complete.")
     return _load_panel_style(False), _main_panel_style(True), initial_item, (version or 0) + 1, ""
 
@@ -4624,7 +4710,7 @@ def _l1_args_for(infiles, caldir, catdir):
 
 def _forget_dataset(bundle, with_authorization=False):
     """Back to "nothing loaded" for this session."""
-    for slot in ("explorer", "l1", "ifu", "mos") + ((_auth._AUTH_SLOT,) if with_authorization else ()):
+    for slot in ("explorer", "l1", "ifu", "mos", "_held") + ((_auth._AUTH_SLOT,) if with_authorization else ()):
         bundle.slots.pop(slot, None)
 
 
@@ -4696,28 +4782,24 @@ def handle_url_handoff(search, version):
             _sess.claim_session_for_user(claims.get("user"), this_sid)
         kind = claims.get("kind")
         try:
-            # The surveys in the file are checked before anything of it is loaded or recorded for this session.
-            err = None
+            bundle.slots.pop("_closed", None)
+            allowed = claims.get("allowed_surveys")
+
+            def load():  # comes after the check: a refused dataset is never recorded for this session
+                _auth.apply_token(bundle, claims)
+                return _route_and_load_l2(claims["outpath"], claims["headname"]) if kind == "l2" else _load_l1(l1_args)
+
             if kind == "l2":
-                if _auth.REQUIRE_WEAVEOR_AUTH:
-                    found = _l2_surveys(claims["outpath"], claims["headname"])
-                    err = None if found is None else _auth.verify_surveys_allowed(found, claims.get("allowed_surveys"))
+                initial_item = _load_l2_allowed(claims["outpath"], claims["headname"], allowed, load)
             elif kind == "l1":
                 l1_args = _l1_args_for(claims.get("infiles"), claims.get("caldir"), claims.get("catdir"))
-                for infile in l1_args.infiles if _auth.REQUIRE_WEAVEOR_AUTH else ():
-                    found = l1_fileinfo([infile], catdir=l1_args.catdir, caldir=l1_args.caldir).get("srvys")
-                    err = err or _auth.verify_surveys_allowed(found, claims.get("allowed_surveys"))
+                initial_item = _load_l1_allowed(l1_args.infiles, l1_args.caldir, l1_args.catdir, allowed, load)
             else:
                 raise ValueError(f"unknown kind {kind!r} in handoff token")
-            if err:
-                print(f">>> WeaveOR handoff rejected: {err}")
-                _forget_dataset(bundle, with_authorization=True)
-                return _handoff_failed(err)
-            _auth.apply_token(bundle, claims)
-            if kind == "l2":
-                initial_item = _route_and_load_l2(claims["outpath"], claims["headname"])
-            else:
-                initial_item = _load_l1(l1_args)
+        except _auth.Refused as e:
+            print(f">>> WeaveOR handoff rejected: {e}")
+            _forget_dataset(bundle, with_authorization=True)
+            return _handoff_failed(str(e))
         except Exception as e:
             print(f">>> Handoff load failed: {e}")
             traceback.print_exc()

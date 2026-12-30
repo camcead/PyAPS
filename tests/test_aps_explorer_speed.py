@@ -6,6 +6,7 @@ import base64
 import gc
 import gzip
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -73,13 +74,54 @@ def test_a_truncated_file_is_an_error_and_not_zeros(product):
     table = SpectrumTable(product, "SPEC")
     with open(product, "r+b") as fh:
         fh.truncate(table._start + 10)
-    with pytest.raises(OSError, match="load it again"):
+    with pytest.raises(OSError, match="open it again"):
         table.FLUX[3]
 
 
 # --------------------------------------------------------------------------- #
 # Datasets shared between sessions
 # --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("how", ["over", "renamed"])
+def test_a_file_written_over_is_an_error_and_not_the_spectra_of_another(tmp_path, how):
+    from PyAPS import aps_explorer_data as d
+
+    def write(path, value):
+        spec = fits.BinTableHDU.from_columns([
+            fits.Column("APS_ID", "J", array=np.arange(5)), fits.Column("FLUX", "4E", array=np.full((5, 4), value)),
+            fits.Column("FLAG", "4L", array=np.full((5, 4), value > 1))], name="CLASS_SPEC")
+        fits.HDUList([fits.PrimaryHDU(), spec]).writeto(path)
+
+    path, new = tmp_path / "a.fits", tmp_path / "b.fits"
+    write(path, 1), write(new, 3)
+    table = d.SpectrumTable(path, "CLASS_SPEC")
+    assert table.FLUX[2].tolist() == [1] * 4
+    if how == "over":  # the same file, other content
+        with open(path, "r+b") as f:
+            f.write(new.read_bytes())
+        with pytest.raises(d.FileChanged, match="a.fits has changed"):
+            table.FLUX[2]
+    else:  # another file under the same name: the open one still has the old spectra
+        os.replace(new, path)
+        assert table.FLUX[2].tolist() == [1] * 4
+    with pytest.raises(d.FileChanged):  # a column that is read through the name of the file
+        table["FLAG"]
+
+
+def test_a_file_that_changes_while_it_is_loaded_is_not_used(tmp_path):
+    from PyAPS import aps_explorer_data as d
+
+    path = tmp_path / "a_APS.fits"
+    path.write_bytes(b"1")
+
+    def load(prefix):
+        path.write_bytes(b"22")
+        return "half old, half new"
+
+    with pytest.raises(d.FileChanged):
+        d.shared_product("mos", str(tmp_path / "a"), load)
+    assert d.shared_product("mos", str(tmp_path / "a"), lambda p: "new").value == "new"
+
 
 def test_a_dataset_is_loaded_once_and_freed_with_its_last_session():
     from PyAPS import aps_explorer_data as d
@@ -175,9 +217,84 @@ def test_a_session_id_from_outside_is_never_accepted(sessions):
 
 def test_the_number_of_tabs_is_limited(sessions):
     _, sid = _bind(sessions, None)
-    for i in range(3 * sessions.MAX_TABS):
+    for i in range(3 * sessions._MAX_ENTRIES):
         _bind(sessions, sid, f"tab-{i:08d}")
-    assert len(sessions.bundles_of(sid)) <= sessions.MAX_TABS + 1
+    assert len(sessions.bundles_of(sid)) <= sessions._MAX_ENTRIES + 1
+
+
+class _Data:
+    def __init__(self, gigabytes):
+        self.size, self.value = gigabytes * 1e9, {}
+
+
+def _open(sessions, sid, tab, dataset):
+    bundle, sid = _bind(sessions, sid, f"tab-{tab:08d}")
+    sessions.hold(bundle, dataset)
+    return bundle
+
+
+def test_one_person_cannot_fill_the_memory(sessions, monkeypatch):
+    monkeypatch.setattr(sessions, "MAX_BYTES", 8e9)
+    _, sid = _bind(sessions, None)
+    _, other = _bind(sessions, None)
+    colleague = _open(sessions, other, 0, _Data(7))
+    tabs = [_open(sessions, sid, i, _Data(3.5)) for i in range(4)]
+    assert ["_held" in b.slots for b in tabs] == [False, False, True, True]
+    assert "closed" in tabs[0].slots["_closed"] and set(tabs[0].slots) <= {"_closed", "log"}  # nothing of the data is left
+    assert "_held" in colleague.slots
+    huge = _open(sessions, sid, 9, _Data(20))  # one that is too large alone still opens, and only it stays
+    assert "_held" in huge.slots and not any("_held" in b.slots for b in tabs)
+    again = _open(sessions, sid, 0, _Data(1))
+    assert "_closed" not in again.slots and "_held" not in huge.slots
+
+
+def test_the_same_dataset_in_several_tabs_counts_once(sessions, monkeypatch):
+    monkeypatch.setattr(sessions, "MAX_BYTES", 8e9)
+    _, sid = _bind(sessions, None)
+    same = _Data(5)
+    tabs = [_open(sessions, sid, i, same) for i in range(4)]
+    assert all("_held" in b.slots for b in tabs)
+
+
+def test_many_small_datasets_and_tabs_that_go_on_asking(sessions):
+    """Open pages ask for the log all the time. A page whose dataset was closed must not push out the others by that."""
+    _, sid = _bind(sessions, None)
+    n = sessions.MAX_TABS + 3
+    tabs = [_open(sessions, sid, i, _Data(0.01)) for i in range(n)]
+    for _ in range(3):
+        for i in range(n):
+            assert _bind(sessions, sid, f"tab-{i:08d}")[0] is tabs[i]
+    assert ["_held" in b.slots for b in tabs] == [False] * 3 + [True] * sessions.MAX_TABS
+
+
+def test_the_page_is_told_that_its_dataset_was_closed(monkeypatch):
+    from PyAPS import aps_explorer as ex
+
+    told = []
+    monkeypatch.setattr(ex, "set_props", lambda name, props: told.append((name, props)))
+    ex.update_log_panel(0)
+    assert not told
+    monkeypatch.setitem(ex._sess.current_bundle().slots, "_closed", "why")
+    ex.update_log_panel(0)
+    assert told == [("session-closed", {"data": "why"})]
+
+
+def test_the_size_of_a_dataset():
+    from PyAPS.aps_explorer_data import memory_of
+
+    class Holder:
+        pass
+
+    class Slots:
+        __slots__ = ("x", "y")
+
+    flux = np.zeros(1000)
+    a, b = Holder(), Slots()
+    a.flux, a.view, a.self, a.text = flux, flux[::2], a, "text"
+    b.x = [np.zeros(10, np.float32), {"k": np.ma.masked_array(np.zeros(4), mask=[0, 1, 0, 1])}]
+    boxed = np.empty(1, dtype=object)
+    boxed[0] = np.zeros(5)
+    assert memory_of([a, b, flux, boxed]) == 8000 + 40 + 32 + 4 + 8 + 40
 
 
 # --------------------------------------------------------------------------- #
@@ -199,6 +316,19 @@ def test_scripts_are_kept_by_the_browser_and_data_never(client):
     assert layout.headers["Cache-Control"].startswith("no-store")
     logo = client.get(ex._WEAVE_LOGO_URI)
     assert "max-age=31536000" in logo.headers["Cache-Control"]
+
+
+def test_invented_addresses_do_not_fill_the_memory(client):
+    """Anybody can ask for a script with any mark behind it, without signing in."""
+    from PyAPS import aps_explorer_web as web
+
+    client.get("/assets/explorer_ui.js?v=0", headers={"Accept-Encoding": "gzip"})
+    before = len(web._packed)
+    for i in range(50):
+        for address in (f"/assets/explorer_ui.js?v={i}", f"/assets/explorer_ui.js?m={i}&x={i}",
+                        f"/_dash-component-suites/dash/dcc/dash_core_components.v{i}m{i}.js"):
+            assert client.get(address, headers={"Accept-Encoding": "gzip"}).headers["Content-Encoding"] == "gzip"
+    assert len(web._packed) <= before + 1
 
 
 def test_answers_are_compressed_only_when_asked(client):
@@ -243,17 +373,19 @@ def _handoff(monkeypatch, claims):
         ex._sess._current_bundle.reset(token)
 
 
-def test_an_exposure_of_other_surveys_is_not_even_loaded(monkeypatch):
+def test_an_exposure_of_other_surveys_is_not_even_loaded(monkeypatch, tmp_path):
     from PyAPS import aps_explorer as ex
 
+    infile = tmp_path / "single_1.fit"
+    infile.touch()
     loaded = []
     monkeypatch.setattr(ex._auth, "REQUIRE_WEAVEOR_AUTH", True)
     monkeypatch.setattr(ex, "_load_l1", lambda args: loaded.append(args) or 1)
     monkeypatch.setattr(ex, "l1_fileinfo", lambda *a, **k: {"srvys": ["SURVEYA", "SURVEYB"]})
-    claims = {"user": "u", "kind": "l1", "infiles": ["/x/single_1.fit"], "allowed_surveys": ["SURVEYC"]}
+    claims = {"user": "u", "kind": "l1", "infiles": [str(infile)], "allowed_surveys": ["SURVEYC"]}
     answer, bundle = _handoff(monkeypatch, claims)
     assert not loaded and ex._auth._AUTH_SLOT not in bundle.slots
-    assert "handoff-error" in str(answer) and "/x/" not in str(answer)
+    assert "handoff-error" in str(answer) and str(tmp_path) not in str(answer)
     # an exposure shared by two surveys opens for the members of either, as in weaveOR
     for n, person in enumerate((["SURVEYA"], ["SURVEYB"], ["SURVEYA", "SURVEYB"]), 1):
         _, bundle = _handoff(monkeypatch, {**claims, "allowed_surveys": person})
@@ -289,6 +421,93 @@ def test_an_l2_mos_file_is_checked_before_it_is_loaded(monkeypatch, tmp_path, co
     assert ("handoff-error" in str(answer)) is not opens and str(tmp_path) not in str(answer)
 
 
+def _in_session(monkeypatch, bundle, call, *args, **kw):
+    from PyAPS import aps_explorer as ex
+
+    token = ex._sess._current_bundle.set(bundle)
+    try:
+        with ex.app.server.test_request_context("/"):
+            return call(*args, **kw)
+    finally:
+        ex._sess._current_bundle.reset(token)
+
+
+@pytest.mark.parametrize("now, opens", [("SURVEYB", False), ("SURVEYA", True)])
+def test_a_reload_looks_at_the_surveys_again(monkeypatch, tmp_path, now, opens):
+    """The name of the file is allowed; what is in it now may be another product."""
+    from PyAPS import aps_explorer as ex
+
+    _l2_file(tmp_path, [["SURVEYA"] * 3])
+    loaded = []
+    monkeypatch.setattr(ex._auth, "REQUIRE_WEAVEOR_AUTH", True)
+    monkeypatch.setattr(ex, "aps_file_info", lambda path: {"schema": "mos"})
+    monkeypatch.setattr(ex, "_route_and_load_l2", lambda *a: loaded.append(a) or 1)
+    claims = {"user": "u", "kind": "l2", "outpath": str(tmp_path), "headname": "x", "allowed_surveys": ["SURVEYA"]}
+    _, bundle = _handoff(monkeypatch, claims)
+    assert len(loaded) == 1
+    (tmp_path / "x_APS.fits").unlink()
+    _l2_file(tmp_path, [[now] * 3])
+    answer = _in_session(monkeypatch, bundle, ex.handle_l2_load, 1, None, None, None, 1)
+    assert (len(loaded) == 2) is opens and (ex._auth._AUTH_SLOT in bundle.slots) is opens
+    assert ("not authorized" in str(answer)) is not opens
+
+
+def test_a_file_exchanged_between_check_and_load_is_not_shown(monkeypatch, tmp_path):
+    from PyAPS import aps_explorer as ex
+
+    _l2_file(tmp_path, [["SURVEYA"] * 3])
+    monkeypatch.setattr(ex._auth, "REQUIRE_WEAVEOR_AUTH", True)
+    monkeypatch.setattr(ex, "aps_file_info", lambda path: {"schema": "mos"})
+
+    def load(*_):
+        (tmp_path / "x_APS.fits").unlink()
+        _l2_file(tmp_path, [["SURVEYB"] * 3])
+        ex._sess.current_bundle().slots["mos"] = "the other survey"
+        return 1
+
+    monkeypatch.setattr(ex, "_route_and_load_l2", load)
+    claims = {"user": "u", "kind": "l2", "outpath": str(tmp_path), "headname": "x", "allowed_surveys": ["SURVEYA"]}
+    answer, bundle = _handoff(monkeypatch, claims)
+    assert "has changed" in str(answer) and "mos" not in bundle.slots
+
+
+def test_a_cube_is_not_kept_with_a_dataset_it_is_not_of(monkeypatch):
+    """The tab gets another dataset while the cube of the first one is worked out."""
+    from PyAPS import aps_explorer as ex
+
+    bundle, a, b = ex._sess.SessionBundle(), _Data(1), _Data(1)
+    monkeypatch.setattr(ex, "_flux_cube_data", lambda: (0, 0, 0, 0, 0, 0.1, "circle"))
+    ex._sess.hold(bundle, a)
+    monkeypatch.setattr(ex, "reduce_cube", lambda *args, **kw: "cube of a")
+    assert _in_session(monkeypatch, bundle, ex._binned_cube, 50)[0] == "cube of a"
+    assert a.value["_cubes"][50][0] == "cube of a"
+
+    def slow(*args, **kw):
+        ex._sess.hold(bundle, b)
+        return "cube of a"
+
+    monkeypatch.setattr(ex, "reduce_cube", slow)
+    _in_session(monkeypatch, bundle, ex._binned_cube, 20)
+    assert not a.value["_cubes"].get(20) and not b.value.get("_cubes")
+
+
+def test_l1_values_are_kept_with_the_dataset_they_are_of(monkeypatch):
+    from PyAPS import aps_l1_preview as l1
+
+    st, a, b = l1.AppState(), _Data(1), _Data(1)
+    a.value.update(targs="a", derived={})
+    b.value.update(targs="b", derived={})
+    st._dataset, st.targs, st.derived = a, "a", a.value["derived"]
+
+    def slow(targs, color_by):
+        st._dataset, st.targs, st.derived = b, "b", b.value["derived"]
+        return np.array([ord(targs)])
+
+    monkeypatch.setattr(l1, "_target_values", slow)
+    l1._color_by_values(st, "flux")
+    assert not b.value["derived"] and a.value["derived"]["flux"] == ord("a")
+
+
 def test_l2_files_without_the_survey_column(monkeypatch, tmp_path):
     from PyAPS import aps_explorer as ex
 
@@ -299,16 +518,18 @@ def test_l2_files_without_the_survey_column(monkeypatch, tmp_path):
     assert ex._l2_surveys(tmp_path, "x") is None  # IFU products never have one: left to weaveOR
 
 
-def test_every_l1_file_of_a_link_needs_a_survey(monkeypatch):
+def test_every_l1_file_of_a_link_needs_a_survey(monkeypatch, tmp_path):
     from PyAPS import aps_explorer as ex
 
-    loaded, surveys = [], {"/x/a.fit": ["SURVEYA"], "/x/b.fit": []}
+    a, b = str(tmp_path / "a.fit"), str(tmp_path / "b.fit")
+    (tmp_path / "a.fit").touch(), (tmp_path / "b.fit").touch()
+    loaded, surveys = [], {a: ["SURVEYA"], b: []}
     monkeypatch.setattr(ex._auth, "REQUIRE_WEAVEOR_AUTH", True)
     monkeypatch.setattr(ex, "_load_l1", lambda args: loaded.append(args) or 1)
     monkeypatch.setattr(ex, "l1_fileinfo", lambda files, **k: {"srvys": [s for f in files for s in surveys[f]]})
-    claims = {"user": "u", "kind": "l1", "infiles": ["/x/a.fit", "/x/b.fit"], "allowed_surveys": ["SURVEYA"]}
+    claims = {"user": "u", "kind": "l1", "infiles": [a, b], "allowed_surveys": ["SURVEYA"]}
     assert "No survey" in str(_handoff(monkeypatch, claims)[0]) and not loaded
-    surveys["/x/b.fit"] = ["SURVEYA"]
+    surveys[b] = ["SURVEYA"]
     _handoff(monkeypatch, claims)
     assert len(loaded) == 1
 
@@ -506,3 +727,28 @@ def test_a_click_on_a_target_map_finds_its_number():
 def test_the_sky_map_reports_nothing_to_its_makers():
     import PyAPS.aps_explorer_web as web
     assert "log: false" in (Path(web.__file__).parent / "assets" / "explorer_sky.js").read_text()
+
+
+def test_a_missing_spaxel_does_not_make_its_block_fainter():
+    from PyAPS.apsPlot.flux_cube import reduce_cube
+
+    y, x = np.divmod(np.arange(400), 20)
+    flux = np.full((400, 10), 2.0)
+    flux[y % 2 == 1] = np.nan
+    cube = reduce_cube(150 + x / 3600, y / 3600, np.arange(10.0), flux, np.arange(400), shape="square", n_wave_bins=2, max_items=100)
+    assert cube.block == 2
+    np.testing.assert_allclose(cube.binned, 10)
+
+
+def test_spaxels_are_drawn_with_equal_width_at_any_ra():
+    from PyAPS.apsPlot.flux_cube import flux_cube_figure
+
+    y, x = np.divmod(np.arange(100), 10)
+    side = 0.5 / 3600
+    fig = flux_cube_figure(350 + x * side, y * side, np.arange(10.0), np.ones((100, 10)), np.arange(100), shape="square",
+                           selected_item=5, n_wave_bins=1)
+    corners = np.unique(np.asarray(fig.data[0].x, dtype=np.float32))
+    edges = corners[np.r_[True, np.diff(corners) > side / 10]]
+    np.testing.assert_allclose(np.diff(edges.astype(float)) * 3600, 0.5, atol=0.002)
+    lo, hi = sorted(fig.layout.scene.xaxis.range)
+    assert lo < min(fig.data[1].x) and max(fig.data[1].x) < hi and "350.001" in fig.layout.scene.xaxis.title.text
