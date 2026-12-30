@@ -163,7 +163,7 @@ def query_gaia(ra, dec, radius_deg, read=_read):
 
 
 # ---------------------------------------------------------------------- saved catalogue
-RETRY_SECONDS = 20.0         # wait before the services are asked a second time
+RETRY_SECONDS = (20.0, 120.0, 300.0)      # waits before the services are asked again: without stars a field gets other patches
 
 
 def _table(rows):
@@ -213,14 +213,15 @@ def get_catalogue(ra, dec, radius_deg, path, query=query_gaia):
                   "request": adql(float(ra), float(dec), float(radius_deg)),
                   "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
     try:
-        try:
-            rows, service, text = query(ra, dec, radius_deg)
-        except CatalogueError as error:          # an archive that is busy often answers a little later
-            if "truncated" in str(error):
-                raise
-            print("Gaia catalogue: %s; asked once more in %.0f s" % (error, RETRY_SECONDS))
-            time.sleep(RETRY_SECONDS)
-            rows, service, text = query(ra, dec, radius_deg)
+        for wait in (*RETRY_SECONDS, None):
+            try:
+                rows, service, text = query(ra, dec, radius_deg)
+                break
+            except CatalogueError as error:      # an archive that is busy often answers a little later
+                if wait is None or "truncated" in str(error):
+                    raise
+                print("Gaia catalogue: %s; asked again in %.0f s" % (error, wait), flush=True)
+                time.sleep(wait)
     except CatalogueError as error:
         print("WARNING: no Gaia catalogue for this field: %s" % error)
         provenance["error"] = str(error)

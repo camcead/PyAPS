@@ -67,6 +67,13 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
   writes the reason to the log. Before, only an extension without any input file was flagged.
 - The log of the MOS emission-line stage says how many targets failed and why.
 
+### Changed (IFU: the release settings, 2026-12-30)
+
+- `seg3d` finds are patches of the field, with their pixels in the patch map (`aps_ifu_seg3d_residual.add_patches`).
+- `seg2d_white_src` other than `APS`: one SEP pass with ellipses, with a line in the log.
+- The Gaia services are asked four times over about seven minutes (before: twice, 20 s apart). A field without a catalogue has
+  no star masked, and the light of bright stars can then leave false sources; run it again later (`GAIACAT = failed` in `<head>_gaia_sources.fits`).
+
 ### Fixed (FERRE: runs of ferre.x that do not finish, 2026-12-30)
 
 - **An older fault, in every version so far:** when a `ferre.x` died before its end (killed for memory, for example), the results

@@ -202,6 +202,12 @@ def test_a_busy_archive_is_asked_once_more(tmp_path, monkeypatch):
         return [], "service", "query"
 
     table, provenance = cat.get_catalogue(150.0, 30.0, 0.02, str(tmp_path / "g.json"), query=query)
-    assert table is not None and "error" not in provenance and waits == [cat.RETRY_SECONDS] and len(calls) == 2
+    assert table is not None and "error" not in provenance and waits == [cat.RETRY_SECONDS[0]] and len(calls) == 2
     again, _provenance = cat.get_catalogue(150.0, 30.0, 0.02, str(tmp_path / "g.json"), query=None)
     assert len(again) == 0
+
+    def down(*a):
+        raise cat.CatalogueError("HTTP Error 503")
+    waits.clear()
+    table, provenance = cat.get_catalogue(150.0, 30.0, 0.02, str(tmp_path / "h.json"), query=down)
+    assert table is None and "503" in provenance["error"] and waits == list(cat.RETRY_SECONDS)

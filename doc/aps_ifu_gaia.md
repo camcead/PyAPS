@@ -38,8 +38,9 @@ ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
 * The sidecar says `STARMASK = on` and lists `excluded` and `light_seen` for every star. Without a catalogue no star is
   masked, the log says `Gaia catalogue: NONE for this field`, the other settings apply as before and the sidecar says `GAIACAT = failed`, `STARMASK = off`.
   `star_mask` of `<head>_seg2d_summary.json` then has `on: false` and `catalogue_ok: false`. The services are asked
-  twice, 20 s apart. The answer is kept as `<head>_gaia.json` with the products and used again by the next run, so a
+  four times, over about seven minutes. The answer is kept as `<head>_gaia.json` with the products and used again by the next run, so a
   rerun has the same stars and the same patches; delete the file to ask again.
+  A field whose sidecar says `GAIACAT = failed` should be prepared again later: the light left by a bright star can be taken for a source.
 * Not for mIFU bundles (one patch each) and not where the SEP pass with ellipses is used.
 
 Only Gaia entries on the observed field (the footprint of the data, not the rectangle of the image) enter: the others
