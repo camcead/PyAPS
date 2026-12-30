@@ -19,6 +19,7 @@ import functools
 import json
 import re
 import sys
+import time
 import traceback
 import warnings
 from collections import OrderedDict
@@ -373,16 +374,23 @@ def _keeps_switches(func):
 
 def _use_profile(name, files, given):
     """Set the module switches of profile `name` for the mode of `files`, except those in `given`."""
+    global _RR_PROFILE
     if name not in _PROFILES:
         raise ValueError("rr_profile must be one of %s, not %r" % (tuple(_PROFILES), name))
     if not _PROFILES[name]['MOS']:
         return {}
     first = files if isinstance(files, (str, os.PathLike)) else next(iter(files), None)
-    try:
-        mode = str(fits.getheader(first, 0).get('OBSMODE', '')).strip().upper()
-    except (OSError, TypeError, ValueError) as e:       # the reader reports the same file with the error handling of the caller
-        print("  WARNING: Redrock profile %s not applied, no header of the first file: %s" % (name, e))
-        return {}
+    for last_try in (False, True):
+        try:
+            mode = str(fits.getheader(first, 0).get('OBSMODE', '')).strip().upper()
+            break
+        except (OSError, TypeError, ValueError) as e:   # the reader reports the same file with the error handling of the caller
+            if isinstance(e, OSError) and not last_try:
+                time.sleep(1.0)                         # a short fault of a network disk
+                continue
+            print("  WARNING: Redrock profile %s not applied (RRPROF = none), no header of the first file: %s" % (name, e))
+            _RR_PROFILE = ''                            # should the reader succeed after all, the product says what was used
+            return {}
     values = {k: v for k, v in _PROFILES[name]['MOS' if mode == 'MOS' else 'IFU'].items()
               if k not in given and 'APS' + k not in _os.environ}
     globals().update(values)

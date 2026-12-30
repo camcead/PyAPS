@@ -1342,7 +1342,7 @@ the arms, some of them without a warning. Red arm alone: see below.
 
 **Header keys.** Both extensions of every Redrock product say how it was made: `RRPROF` (profile), `RRSOLVER`, `RRARMBAL`,
 `RRSKYVAR`, `RRSKYN` (number of sky residual shapes fitted), `RRDUST`, `RRRANGE`, `RRSWAP`, `RRCONFL`, `RRGAPCUT`,
-`RRTCHINT`, `RRASHINT`.
+`RRTCHINT`, `RRASHINT`. `RRPROF = none`: the header of the first file could not be read (two tries), so no profile was used.
 
 **CHI2 and DELTACHI2 are on another scale with this profile.** Without the arm balancing they use the errors of the L1
 files (plus the sky residual variance), and the tied solver adds the penalty of the level terms to chi2 and does not

@@ -166,6 +166,40 @@ def test_profile_by_mode(tmp_path, monkeypatch):
         aps_rr._use_profile("nonsense", [], set())
 
 
+@pytest.mark.parametrize("failures, solver, card", [(0, "tied", "measured"), (1, "tied", "measured"), (2, "perarm", "none")])
+def test_header_names_the_profile_that_was_used(failures, solver, card, tmp_path, monkeypatch):
+    """The header read fails `failures` times, the reader then works: settings and RRPROF must agree."""
+    for name in aps_rr._SWITCHES:
+        monkeypatch.delenv("APS" + name, raising=False)
+    monkeypatch.setattr(aps_rr, "_RR_SOLVER", "perarm")
+    monkeypatch.setattr(aps_rr, "_RR_PROFILE", "measured")
+    real, left, seen = aps_rr.fits.getheader, [failures], {}
+
+    def getheader(*args, **kwargs):
+        if left[0]:
+            left[0] -= 1
+            raise OSError("network fault")
+        return real(*args, **kwargs)
+
+    def reader(*args, **kwargs):
+        seen.update(solver=aps_rr._RR_SOLVER, card=aps_rr._switch_cards()["RRPROF"][0])
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(aps_rr.fits, "getheader", getheader)
+    monkeypatch.setattr(aps_rr.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(aps_rr, "read_spectra", reader)
+    with pytest.raises(RuntimeError):
+        aps_rr.rrweave_worker([str(mode_file(tmp_path / "MOS.fits", "MOS"))], None, raise_errors=True)
+    assert seen == dict(solver=solver, card=card)
+    assert aps_rr._RR_PROFILE == "measured"                                    # the next call has its own chance
+
+
+@pytest.mark.parametrize("name", ["", "none", "off"])
+def test_a_profile_without_a_name_is_an_error(name):
+    with pytest.raises(ValueError, match="rr_profile must be one of"):
+        aps_rr.rrweave_worker([], None, rr_profile=name)
+
+
 def test_options_do_not_act_on_the_next_call(tmp_path, monkeypatch):
     """rrweave_worker puts every switch back, also when it fails, and gives Redrock its own functions back."""
     import redrock.fitz as fitz
