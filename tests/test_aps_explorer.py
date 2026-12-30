@@ -40,8 +40,8 @@ MOS_HEADNAME = "single_3029717__single_3029716"
 IFU_EXGAL_OUTPATH = PYAPS_DATA + "/L2/20230514"
 IFU_EXGAL_HEADNAME = "LWVE_12141807+5936554_01_BR_L1_P0001"
 
-IFU_GAL_OUTPATH = PYAPS_DATA + "/L2/20240715"
-IFU_GAL_HEADNAME = "LWVE_19592005+4044163_01_BR_L1_P0002"
+IFU_GAL_OUTPATH = PYAPS_DATA + "/L2/20230621"
+IFU_GAL_HEADNAME = "LWVE_22144819+1350039_01_GR_H1_P0002"
 
 # Small MOS-mode L1 file (~960 fibres) — fast enough for the LSF/FWHM test;
 # a full LIFU stackcube (~29k spaxels) takes minutes to build the FWHM cache.
@@ -53,7 +53,7 @@ CATDIR = PYAPS_DATA + "/CAT"
 # confirmed real per-fibre NSPEC) — the "L1 at fibre level (MOS or IFU)"
 # case the Slit Explorer/true-fibre-size features explicitly target,
 # distinct from L1_SMALL_FILE's plain MOS mode.
-L1_MOSLIFU_FILE = PYAPS_DATA + "/L1/20250702/single_3096266.fit"
+L1_MOSLIFU_FILE = PYAPS_DATA + "/L1/20231027/single_3029717.fit"
 
 # Real stacked/co-added LIFU cube (mode=LIFU, ~31k spaxels/arm, 2 arms) —
 # the "not fibre-level" case both features must gracefully decline for
@@ -2148,8 +2148,8 @@ def test_serve_layout_includes_aladin_legend():
 # --------------------------------------------------------------------------- #
 
 L1_HR_2ARM_FILES = [
-    PYAPS_DATA + "/L1/20240915/single_3077580.fit",
-    PYAPS_DATA + "/L1/20240915/single_3077579.fit",
+    PYAPS_DATA + "/L1/20230621/single_3013227.fit",
+    PYAPS_DATA + "/L1/20230621/single_3013226.fit",
 ]
 
 
