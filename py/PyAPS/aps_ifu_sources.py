@@ -978,7 +978,7 @@ def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(),
     info = dict(psf_arcsec=F.fwhm * F.pixscale, seeing=F.seeing, exposures=int(len(np.unique(F.e))),
                 star_halos=len(halos), sky=list(zero),
                 star_fit=None if fit is None else dict(
-                    n=int((fit.height > 0).sum()), width=[round(w, 2) for w in fit.width.values()], slope=fit.slope,
+                    n=int((fit.height > 0).sum()), halo=round(fit.halo[0], 5), width=[round(w, 2) for w in fit.width.values()], slope=fit.slope,
                     miss=round(fit.miss, 3), left=int((~fit.free).sum())),
                 noise=[float(v) for v in white_info["noise"].law], n_whole=sum(q["kind"] == "host" for q in found),
                 n_sources=n, n_children=sum(q["parent"] >= 0 for q in found),

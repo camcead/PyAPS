@@ -19,6 +19,7 @@ SLOPES = (1.6, 2.0, 2.5, 3.0, 4.0, 5.0)         # Moffat beta
 STEP, HALF = 0.1, 40.0                          # arcsec, of the profile
 POOR = 0.3                                      # of its light: a star the model misses by more is not taken off
 WIDER = 1.5                                     # times the narrowest star of the field, fitted alike: no star
+HALO_FROM, FALL = 5.0, 10.0                     # arcsec; a star whose light 1000 times down is a tenth of sigma or more
 SHAPE_STARS = 6                                 # the shape comes from this many stars at most
 
 
@@ -70,6 +71,7 @@ class Stars:
         n = len(self.x)
         self.height, self.error = np.zeros(n), np.full(n, np.inf)
         self.model, self.each, self.miss, self.doubt = np.zeros(len(F.v)), {}, 0.0, np.zeros(len(F.v))
+        self.halo = (0.0, 2.0)
         self.free, self.misses, self.start = np.ones(n, bool), np.zeros(n), (self.x.copy(), self.y.copy())
         self.width, self.slope = {int(e): F.seeing for e in np.unique(F.e)}, 3.0
         if n:
@@ -86,12 +88,46 @@ class Stars:
         sector = np.floor(angle / (np.pi / 2)).astype(int) % 4
         return all(len(np.unique(sector[near & (F.e == e)])) >= 2 for e in self.width)
 
+    def _miss(self, F):
+        """`misses`: the part of the light of every bright star that the model leaves (median); which stars are bright"""
+        left, bright = np.abs(F.v - self.model - self.level), self.height > 30 * self.error
+        self.misses[:] = 0.0
+        for k in np.flatnonzero(bright):
+            lit = F.use & (self.each[k] > 0.1)
+            self.misses[k] = np.median(left[lit]) / np.median(self.height[k] * self.each[k][lit]) if lit.any() else 1.0
+        return bright
+
+    def _halo(self, F, sigma):
+        """the faint halo far from a star, which falls much slower than the wings of its image: one size and one power for
+        the field, from the fibres 5 arcsec and more from the stars bright enough to show it"""
+        best = (np.inf, 0.0, 2.0)
+        bright = np.flatnonzero((self.height > 1e3 * np.median(sigma) / FALL) & (self.misses <= POOR))
+        if len(bright) < 3:         # one or two stars cannot tell a halo from the light of a galaxy beside them
+            return
+        near = np.min([self._distance(F, k) for k in range(len(self.x))], 0)
+        rest, m = F.v - self.model, F.use & (near >= HALO_FROM)
+        if m.sum() < 30:
+            return
+        for power in (1.0, 1.5, 2.0, 2.5, 3.0):
+            p = np.sum([self.height[k] * (np.maximum(self._distance(F, k), HALO_FROM) / HALO_FROM) ** -power
+                        for k in bright], 0)[m]
+            # near the stars against far from them: a level of the whole field is no halo
+            high, low = rest[m][p > np.percentile(p, 67)], rest[m][p < np.percentile(p, 33)]
+            across = np.median(p[p > np.percentile(p, 67)]) - np.median(p[p < np.percentile(p, 33)])
+            error = 1.25 * 1.4826 * np.sqrt(sum(np.median(np.abs(q - np.median(q))) ** 2 / len(q) for q in (high, low)))
+            size = float(np.median(high) - np.median(low))
+            size = size / across if size > 2 * error else 0.0
+            left = rest[m] - size * p
+            best = min(best, (float(np.median(np.abs(left - np.median(left)))), size, power))
+        self.halo = best[1:]
+
     def _light(self, F, k):
         r, out = self._distance(F, k), np.zeros(len(F.v))
         for e, table in self.tables.items():
             m = F.e == e
             out[m] = at(table, r[m]) / self.top
-        return out
+        size, power = self.halo
+        return out + size * (np.maximum(r, HALO_FROM) / HALO_FROM) ** -power
 
     def _set_tables(self, F):
         self.tables = {e: profile(self.width[e], self.slope, F.diameter) for e in self.width}
@@ -112,26 +148,16 @@ class Stars:
             for k in order[self.height[order] > 30 * self.error[order]]:
                 self._centre(F, k, sigma)
             self._heights(F, sigma, background)
-        left_in = {}
-        while True:
-            left, poor = np.abs(F.v - self.model - self.level), {}
-            for k in np.flatnonzero(self.height > 30 * self.error):
-                lit = F.use & (self.each[k] > 0.1)
-                self.misses[k] = np.median(left[lit]) / np.median(self.height[k] * self.each[k][lit]) if lit.any() else 1.0
-                if self.misses[k] > POOR:
-                    poor[k] = self.misses[k]
-            if not poor:
-                break
-            k = max(poor, key=poor.get)
-            self.free[k], left_in[k] = False, (self.height[k], self.error[k])
-            self._heights(F, sigma, background)
-        bright = self.height > 30 * self.error
+        self._miss(F)
+        self._halo(F, sigma)
+        self._heights(F, sigma, background)
+        bright = self._miss(F)
+        self.free = self.misses <= POOR         # the others are not what a star looks like: not taken off, but their light,
+        light = {k: self.height[k] * self.each[k] for k in np.flatnonzero(self.height)}         # rings and halo are theirs
+        self.model = np.sum([v for k, v in light.items() if self.free[k]] + [np.zeros(len(F.v))], 0)
         self.miss = float(1.4826 * np.median(self.misses[bright])) if bright.any() else 0.0
-        self.doubt = np.sum([1.4826 * self.misses[k] * self.height[k] * self.each[k]
-                             for k in np.flatnonzero(self.height)] + [np.zeros(len(F.v))], 0)
-        for k, (height, error) in left_in.items():      # not taken off, but its light, rings and halo are its own
-            self.height[k], self.error[k] = height, error
-            self.doubt = self.doubt + height * self.each[k]
+        self.doubt = np.sum([v * (1.4826 * self.misses[k] if self.free[k] else 1.0) for k, v in light.items()]
+                            + [np.zeros(len(F.v))], 0)
 
     def _shape(self, F, clear, sigma):
         """width of every exposure and one slope, from the clear stars"""
@@ -221,7 +247,7 @@ class Stars:
         is above zero"""
         n = len(self.x)
         self.each = {k: self._light(F, k) for k in range(n)}
-        keep, self.level = self.free.copy(), background(F.v)
+        keep, self.level = np.ones(n, bool), background(F.v)
         for _ in range(turns):
             index = np.flatnonzero(keep)
             if not len(index):
@@ -235,7 +261,7 @@ class Stars:
             height = cov @ (A.T @ b)
             self.height[:], self.error[:] = 0.0, np.inf
             self.height[index], self.error[index] = height, np.sqrt(np.maximum(np.diag(cov), 1e-30))
-            keep = self.free & (self.height > 0)
+            keep = self.height > 0
             self.height[~keep] = 0.0
             self.model = np.sum([self.height[k] * self.each[k] for k in np.flatnonzero(keep)] + [np.zeros(len(F.v))], 0)
             self.level = background(F.v - self.model)
