@@ -330,7 +330,7 @@ instead of `"None"`.
 | `--class_templates_ARC` | str | — | Path to Redrock archetype template directory. Used for the fine-fitting fallback after PCA classification. |
 | `--class_z_rad` | float | `2.5` | Search radius in arcsec for a catalogue redshift prior. A prior within this radius seeds the Redrock fit. |
 | `--class_ntop` | int | `3` | Number of top Redrock solutions to store per source. |
-| `--rr_profile` | str | none | Redrock settings profile (`measured`, see `aps_rr.md`). |
+| `--rr_profile` | str | `measured` | Redrock settings profile; `legacy` is the old behaviour (see `aps_rr.md`). |
 
 ### Spectral processing flags
 

@@ -1281,7 +1281,7 @@ simultaneously via an internal threading lock.
 | 3.11 | Second-tier BAD_MINFIT relaxation in the fallback rank-substitution search (default-on, not opt-in -- see "Fallback rank selection" above), gated to `class_mismatch and not targeting_override` after real testing caught an ungated version actively regressing 20 correct STAR classifications in the GA-LRDISC population batch. Verified: WC 43-target batch fixes APS_ID 948 (STAR->GALAXY) and 931 (QSO->GALAXY), zero change to the other 41; GA-LRDISC 765-target population batch shows zero STAR-count change (601->601) and only 9 lateral QSO<->GALAXY relabellings among targets already wrong on both sides. Also corrected the Redrock-native ZWARN bit-value table in this document, which didn't match the installed redrock version at all. Also: verified CCD-gap handling needs no redrock-side changes (ivar=0 masking is structurally sufficient for redrock's IVAR-weighted fitting) and verified/fixed collapse (IFU) mode -- see "CCD Gap Handling" and "Collapse Mode (IFU)" above; found and fixed a real bug where a collapsed target's TARGSRVY was silently overwritten with its own TARGCLASS string. |
 | 3.12 | Branch `redrock-perarm-audit` (not merged): per-arm chi2 patch audited and corrected (per-camera columns no longer diluted by 1/n_arm in the stored coefficients; arm with no template support adds its full weighted flux^2 instead of HUGE_CHI2), `--rr_solver perarm\|joint` switch (default unchanged), docs rewritten, 14 synthetic tests. Real-data A/B (OB 20250630/16287, 840 fibres): final galaxy z within 1000 km/s of the consensus reference 94.8% per-arm vs 82.4% joint; scope: coarse scan and per-camera archetype solve only; see PyAPS_local/PyAPS_redrock_concern/requested_outputs/FINDINGS.md. |
 
-## Fallback rule and weak-answer mark (off by default)
+## Fallback rule and weak-answer mark (options; the default profile below sets some of them)
 `--rr_swap_rule flag` marks answers that the archetype fallback swapped; `keep` also keeps the archetype answer
 when its chi2 is lower; `none` never swaps. `--rr_gap_cut N` marks answers with DELTACHI2 / max(1, reduced chi2) below N. The mark is
 ZWARN bits 2 and 27. `--rr_arm_balance False` switches the equal-weight rescaling of the arms off.
@@ -1294,11 +1294,41 @@ they move (total proper motion above 1.29 mas/yr or parallax above 0.32 mas: onl
 QSOs exceed either, on 5643 development fibres). It runs before the TARGCLASS hint, which
 then leaves those targets alone. It uses no redshift from any survey. Do not use it for IFU patches.
 
-## Measured profile (`--rr_profile measured`, off by default)
-One switch for the settings found best on test sets with public redshifts. An option given explicitly wins. It can be
-given to `aps_rr.py`, `aps_ifu_prepare.py` and `aps_squeze.py`, as the optional key `rr_profile` of the script
-parameters file (MOS Redrock and IFU preparation steps), or as `APS_RR_PROFILE`. The options of one call do not act on
-later calls in the same process.
+## Measured profile (the default since 30 December 2026)
+One switch for the settings found best on test sets with public redshifts. An option given explicitly wins over it.
+
+**Back to the old behaviour: `APS_RR_PROFILE=legacy`**, for every step at once. The same name can be given for one step with
+`--rr_profile legacy` (`aps_rr.py`, `aps_ifu_prepare.py`, `aps_squeze.py`), or as `rr_profile: legacy` in the script parameters file
+(MOS Redrock and IFU preparation steps). A command option wins over the environment. With `legacy` all values of the products are
+those of before, and the header key `RRPROF` says which profile was used.
+
+**Where it takes effect.** Everywhere Redrock runs in PyAPS, because all callers go through `rrweave_worker`:
+
+| Step | Settings used | Tested |
+|---|---|---|
+| MOS Redrock (`aps_rr.py`), LR and HR, stacks and single exposures | MOS column | LR stacks: held-back set below. HR: stars only. Single exposures: development data |
+| IFU preparation (`aps_ifu_prepare.py`), patches of LIFU and mIFU | IFU column: only the swap rule and the conflict mark change | development patches |
+| Classification inside `aps_ifu_Gal.py`, and `aps_ifu_v0.py` | IFU column; switch with the environment variable only | the same function as the preparation (Gal) |
+| SQUEzE (`aps_squeze.py`), which gives Redrock its own redshift priors | MOS column | not tested: SQUEzE does not run with NumPy 1.24 or later (it uses `np.str` and `np.int`) and its data files were not installed on the test system |
+
+The observing mode is the header key `OBSMODE` of the first file: `MOS` is MOS, all others are IFU. The options of one call do not act
+on later calls in the same process.
+
+**Held-back test.** Before the default was changed, the profile was scored once on LR objects that had not been used for anything
+(public redshift and class; each object counted once). The conditions were written down before. "Silent" = wrong with none of ZWARN bits 0-15 or 20 set.
+
+| Class | n | right, legacy | right, measured | silent, legacy | silent, measured |
+|---|---|---|---|---|---|
+| GALAXY | 89 | 56 | 67 | 30 | 9 |
+| QSO | 89 | 23 | 62 | 46 | 4 |
+| STAR | 325 | 213 | 237 | 96 | 11 |
+| All | 503 | 292 | 366 | 172 | 24 |
+
+More right answers now carry a warning: 77 against 18. The set does not cover HR galaxies and QSOs, stars in dusty plane fields, files with
+the red arm only, or IFU.
+
+**Known faults.** In fields near the Galactic plane a few bright stars become a QSO near z = 3.86, where Lyman-alpha falls on the join of
+the arms, some of them without a warning. Red arm alone: see below.
 
 | Setting | MOS | IFU |
 |---|---|---|

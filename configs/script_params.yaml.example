@@ -85,6 +85,7 @@ tellurics_RR: 'False'
 vacuum_RR: 'True'
 fill_gap_RR: 'False'
 ntop_RR: '3'
+# rr_profile: 'legacy'      # optional; Redrock settings of the MOS and IFU classification (default: measured, see doc/aps_rr.md)
 
 #RVS PARAMS
 join_arms_RVS: 'False'
