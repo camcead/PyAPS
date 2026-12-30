@@ -16,7 +16,10 @@ exposures is several times the formal error, because calibration, sky residuals 
 1. **Fibres.** All fibres of the array of every single exposure (also those with TARGUSE = S inside the array), at their
    fibre positions, exposures brought to one level (`aps_ifu_expscale`), white light with the weights of the collapse.
 2. **Slit residual.** What fibres side by side on the slit show and their neighbours on the sky do not, is taken off.
-3. **Stars.** The discs of the masked moving stars (`seg2d_star_mask`) are filled from the light round them.
+3. **Stars.** Every catalogued moving star that shows is fitted with one point spread for the field (a Moffat profile, its
+   width per exposure, `aps_ifu_starfit.py`) and taken off before the detection, so its rings and halo make no source and no
+   whole object; it comes back as one source whose size follows its brightness. The discs of the stars cut out of an
+   extended source (`seg2d_star_mask`) are filled from the light round them.
 4. **Noise.** Each fibre minus the overlap-weighted fibres of the OTHER exposures. Its size follows
    `s0^2 + (c light)^2 + (h gradient)^2`, fitted per field, times a factor for fibres of a noisy part of the slit. A fibre
    that one exposure alone lifts is dropped. 200 noise fields with random signs and the measured tails go through the
@@ -44,14 +47,26 @@ exposures is several times the formal error, because calibration, sky residuals 
    lies in, 0 for none; also in the summary file). One line: without it, and what is within 30 channels of it, less than
    2 sigma of the source is left; for a source found in one slice, no other line at the same place. Seen in white light
    as well, or with a second line, it is a patch. `--seg2d_single_line_patches True`: these are patches too.
+   The file also gives the lines of the object it lies in (`PARENT_LINES`: wavelength and number of other places).
+   `--seg2d_own_line_knots True`: such a source stays a patch when its wavelength is one of those lines, see below.
    `--seg2d_line_children False`: no rows for children. No region is smaller than one beam. The row of the patch table is
    the smallest ellipse round the region; the region itself is in the patch map.
+
+Every object gets a source on its nucleus, the place of its highest light, also when no compact source is found there,
+and the class spectrum of the object is taken there, not at the middle of its ellipse.
 
 If the line image cannot be made, this is printed, `contrast.lines.error` in `<head>_seg2d_summary.json` says why, and
 the patches of the white light stay. If the whole step fails, the usual ellipses are used, with a warning. A field with
 holes (more than 10 %) and a single exposure keep their own rules (one pass, nothing split). A patch without an observed
 spaxel is dropped, in every mode. Extended light round a moving star that is masked, or at the edge beside a star whose
 wing enters the field, is the halo of that star and no patch (`star_halos` in the summary). `<head>_seg2d_images.fits` holds the two images that were searched.
+
+## A knot on the line of its own galaxy (`seg2d_own_line_knots`, off by default)
+
+A line of an object is a wavelength at which at least three other places of it, each two beams or more from the knot and
+from each other, show a peak that passed the line search by itself. Peaks where sky lines leave residuals do not count.
+The window is the range of wavelengths at which those places show the line, widened by half the width of a line on each side:
+measured in the field, no chosen velocity and no redshift. Only for a knot inside the object.
 
 ## The numbers
 

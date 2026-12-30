@@ -1,6 +1,6 @@
 # Gaia stars and the whole-field target in the IFU preparation (`aps_ifu_gaia.py`)
 
-Both are off by default. The star mask (`seg2d_star_mask`, next section) is on by default.
+All are off by default. The star mask (`seg2d_star_mask`, next section) is on only with `seg2d_region = contrast`.
 
 | Setting (CLI `--...`) | Default | Meaning |
 |---|---|---|
@@ -9,7 +9,7 @@ Both are off by default. The star mask (`seg2d_star_mask`, next section) is on b
 | `seg2d_galaxy_table` | none | galaxies: `ra`, `dec` (deg), `d26` (arcmin), `ba`, `pa` (deg E of N) |
 | `seg2d_star_chi2_margin` | 9 | see "Class of a star" |
 
-## Stars masked before sizing (`seg2d_star_mask`, on by default, LIFU)
+## Stars masked before sizing (`seg2d_star_mask = auto`: on with `seg2d_region = contrast`, off otherwise; LIFU)
 
 A bright foreground star on a galaxy was detected as a patch of its own of the galaxy's light, or enlarged the galaxy's
 ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
@@ -30,6 +30,9 @@ ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
   in white light; `seg2d_region = contrast` looks for it in the emission lines of the field, which a star does not have
   (two lines seen at three places or more, over 120 A apart), and puts the star back.
   The summary counts them as `n_core`.
+* **In a star cluster or a star field the stars are the targets** (`made_of_stars`): when the discs of three stars or
+  more take over a quarter of an extended region, and the stars are not as many per area beside it, the region is made
+  of stars and none of them is excluded. A region over more than half of the field needs only the first.
 * The detection, the sizes and the figure are then made from the image with the discs of the excluded stars filled.
   Every other star is left in the image and is a target like any source.
 * An excluded star gets a mask row (`type = M`, `flag = 4`). Its spaxels are in no spectrum: not in the class and
@@ -37,8 +40,10 @@ ellipse. With the switch on (`aps_ifu_starmask.py`), before the detection:
   patch is then the star itself or a nucleus). Line candidates on a star are not merged (below). Filled values are never
   part of a spectrum.
 * The sidecar says `STARMASK = on` and lists `excluded` and `light_seen` for every star. Without a catalogue no star is
-  masked, the other settings apply as before and the sidecar says `GAIACAT = failed`, `STARMASK = off`.
-  `star_mask` of `<head>_seg2d_summary.json` then has `on: false` and `catalogue_ok: false`.
+  masked, the log says `Gaia catalogue: NONE for this field`, the other settings apply as before and the sidecar says `GAIACAT = failed`, `STARMASK = off`.
+  `star_mask` of `<head>_seg2d_summary.json` then has `on: false` and `catalogue_ok: false`. The services are asked
+  twice, 20 s apart. The answer is kept as `<head>_gaia.json` with the products and used again by the next run, so a
+  rerun has the same stars and the same patches; delete the file to ask again.
 * Not for mIFU bundles (one patch each) and not with `seg2d_mode = layered`.
 
 Only Gaia entries on the observed field (the footprint of the data, not the rectangle of the image) enter: the others
@@ -47,7 +52,7 @@ star brighter than G 16.5 just outside whose disc reaches into the field: the sp
 detection and left out of the spectra by its mask row (`place = wing`); it is not counted as a source. The same holds
 for `seg2d_gaia_mode = catalog`.
 
-### A galaxy over half of the field (`seg2d_whole_field`, on by default, LIFU)
+### A galaxy over half of the field (`seg2d_whole_field`, off by default, LIFU)
 
 When the ellipse of a patch covers more than `seg2d_whole_field_share` (0.5) of the observed field, ExGal and Gal
 (binning included) take the whole field for that patch instead of the ellipse. The row, its ellipse and its class and

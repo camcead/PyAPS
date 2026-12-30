@@ -16,6 +16,23 @@ All notable changes to PyAPS are documented here. The format follows
 - `seg2d_single_line_patches` (off by default): with it off, a source that only one emission line shows, and the white
   light does not, is listed in `<head>_seg2d_candidates.fits` and is no patch.
 
+- Catalogued stars are fitted and taken off before the detection; an object has a source and its class spectrum on its
+  nucleus; `seg2d_own_line_knots` (off): a single-line knot on a line of its own galaxy is a patch.
+
+### Changed (IFU, 2026-12-30)
+
+- With the shipped settings seg2d works as before 2026-12-29: `seg2d_star_mask`, `seg2d_star_radius` (`auto`: only with
+  `seg2d_region = contrast`), `seg2d_exposure_scale`, `seg2d_whole_field`, `seg2d_lines` and `seg2d_touching` are off.
+  All can be set in the pipeline settings. So can `cube_pm_fix` and `fibre_placement` (both off).
+
+### Fixed (IFU, 2026-12-30)
+
+- `arms_ratio` with a value per arm stopped every step that reads single exposures; the pipeline always passes it.
+- Knots and candidates name their object by the id it has in the final patch table.
+- `seg2d_touching`: a chain of faint pieces does not join two objects with a real dip between them.
+- `seg2d_star_mask`: no star of a cluster or star field is cut from every spectrum.
+- An emission-line search, star fit or exposure scaling that fails leaves the patches of the white light.
+
 ### Fixed (IFU, 2026-12-29)
 
 - `seg2d_star_mask`: a moving star on the core of an extended object (nucleus, central star of a nebula, a knot with
@@ -30,7 +47,7 @@ All notable changes to PyAPS are documented here. The format follows
 
 - Its multi-line message is written to the header on one line.
 
-### Added (IFU seg2d: touching detections and the light of stars, on by default on LIFU, 2026-12-29; doc/aps_ifu_prepare.md)
+### Added (IFU seg2d: touching detections and the light of stars, off by default, 2026-12-29; doc/aps_ifu_prepare.md)
 
 - `seg2d_lines`: emission-line knots belong to their galaxy (its ellipse encloses them; child patches,
   `seg2d_line_children`); a line source linked to nothing is its own patch.
