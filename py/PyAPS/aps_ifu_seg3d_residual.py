@@ -20,7 +20,7 @@ from astropy.wcs import WCS
 from scipy import ndimage
 from scipy.stats import chi2
 
-from PyAPS import aps_cube_corrections
+from PyAPS import aps_cube_corrections, aps_ifu_threads
 from PyAPS import aps_ifu_linesearch as ls
 from PyAPS import aps_ifu_sources as src
 
@@ -196,18 +196,34 @@ class Residual:
         n = g.shape[1]
         a = np.zeros((self.nexp, len(at), n), "f4")
         q = np.zeros_like(a)
-        for i in range(0, n, nb):
+
+        def fit(i):
             j = slice(i, min(i + nb, n))
             for e, (rows, K, info) in enumerate(self.kernels(at, factor[:, i], use)):
-                a[e][:, j] = K @ g[rows][:, j]
+                a[e][:, j] = K @ g[rows, j]
                 q[e][:, j] = info[:, None] / s0[j] ** 2
+
+        aps_ifu_threads.run(fit, range(0, n, nb))
         return a, q
 
 
 def combine(a, q):
     """S/N of the exposures together"""
-    total = q.sum(0)
-    return np.where(total > 0, (a * q).sum(0) / np.sqrt(np.maximum(total, 1e-30)), 0).astype("f4")
+    return _root((a * q).sum(0), q.sum(0))
+
+
+def _root(top, total):
+    return np.where(total > 0, top / np.sqrt(np.maximum(total, 1e-30)), 0).astype("f4")
+
+
+def _rolled_sum(values, slide):
+    """sum over the exposures, each moved by its number of channels (np.roll)"""
+    out, n = np.zeros_like(values[0]), values.shape[2]
+    for v, d in zip(values, slide):
+        d %= n
+        out[:, d:] += v[:, :n - d]
+        out[:, :d] += v[:, n - d:]
+    return out
 
 
 def local_scale(S, ok, nb):
@@ -342,32 +358,40 @@ def lines_of(R, at, nslide=NSLIDE, level=LINE_SNR):
             S = combine(a, q)
             scale = local_scale(S, A["ok"], nb)
 
-            def collect(a_, q_, S_, sign, store, slide):
+            def collect(S_, sign, store, slide):
                 ii, jj = _peaks(sign * S_, A["ok"], half, level)
+                exposures, channels = np.arange(R.nexp), S_.shape[1]
                 for i, j in zip(ii, jj):
+                    here = (exposures, i, (j - np.array(slide)) % channels)     # the shifted copies are not made
+                    a_, q_ = a[here], q[here]
                     noisy, dip = beside(sign * S_[i], A["ok"], j, width, A["step"])
                     sn = float(sign * S_[i, j] / noisy)
                     if sn < level or dip:
                         continue
                     noise = float(scale[i, j] * noisy)
-                    low, left, p, n = exposures_agree(sign * a_[:, i, j], q_[:, i, j] / noise ** 2)
+                    low, left, p, n = exposures_agree(sign * a_, q_ / noise ** 2)
                     if low < max(WITHOUT_ONE_EXPOSURE, LEAST_SHARE * left - 2) or p < AGREE_P or n < MIN_COVER:
                         continue
                     store.append(dict(
                         arm=arm, channel=int(j), width=float(width), place=int(i), x=float(at[i, 0]), y=float(at[i, 1]),
                         wave=float(A["wave"][j]), sn=sn, low=low, p=p, sign=sign, slide=slide, noise=noise,
-                        flux=float(sign * (a_[:, i, j] * q_[:, i, j]).sum() / q_[:, i, j].sum()),
-                        each=[float(v) for v in sign * a_[:, i, j] * np.sqrt(q_[:, i, j]) / noise]))
+                        flux=float(sign * (a_ * q_).sum() / q_.sum()),
+                        each=[float(v) for v in sign * a_ * np.sqrt(q_) / noise]))
 
-            collect(a, q, S / scale, 1, out["data"], still)
-            collect(a, q, S / scale, -1, out["flipped"], still)
-            for k in range(nslide):
+            collect(S / scale, 1, out["data"], still)
+            collect(S / scale, -1, out["flipped"], still)
+            weighted = a * q
+
+            def shifted(k):
                 slide = [(e - R.nexp // 2) * int(round(SLIDE_A * (k + 1) / A["step"])) for e in range(R.nexp)]
-                b, c = (np.stack([np.roll(v[e], slide[e], axis=1) for e in range(R.nexp)]) for v in (a, q))
                 good = np.all([np.roll(A["ok"], d) for d in slide], 0)
-                T = combine(b, c)
-                collect(b, c, np.where(good, T / local_scale(T, A["ok"] & good, nb), 0), 1, out["slid"][k], slide)
-            del a, q, S
+                T = _root(_rolled_sum(weighted, slide), _rolled_sum(q, slide))
+                T /= local_scale(T, A["ok"] & good, nb)
+                T[:, ~good] = 0
+                collect(T, 1, out["slid"][k], slide)
+
+            aps_ifu_threads.run(shifted, range(nslide), most=4)
+            del a, q, S, weighted
     return out
 
 

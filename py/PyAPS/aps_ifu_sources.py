@@ -31,6 +31,7 @@ from scipy.stats import t as student
 
 from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_beam, aps_ifu_collapse, aps_ifu_expscale
 from PyAPS import aps_ifu_noise, aps_ifu_positions, aps_ifu_segment, aps_ifu_slit, aps_ifu_spaxel_contrib, aps_ifu_starfit
+from PyAPS import aps_ifu_threads
 
 FALSE = 0.05            # false sources allowed per field and scale
 LEVEL = 2.0             # sigma: outline of a region, and what the other exposures must show of a source
@@ -359,21 +360,21 @@ class Noise:
     def through(self, op, key):
         """(sigma of the filtered image without and with the light of the sources; the noise fields / the first)"""
         if key not in self.cache:
-            r = np.stack([op(q) for q in self.images]).astype("f4")
+            r = np.stack(aps_ifu_threads.run(op, self.images)).astype("f4")
             s = np.where(self.ok, np.sqrt(np.mean(r ** 2, 0)), 1)
             s = np.maximum(s, 1e-3 * np.median(s[self.ok]))
-            lit = np.sqrt(np.mean(np.stack([op(q) for q in self.images_lit]) ** 2, 0))
+            lit = np.sqrt(np.mean(np.stack(aps_ifu_threads.run(op, self.images_lit)) ** 2, 0))
             self.cache[key] = (s, np.maximum(lit, s), r / s)
         return self.cache[key]
 
     def threshold(self, op, key, ok):
         """the height that peaks of the noise fields exceed FALSE times per field"""
         if key not in self.thresholds:
-            peaks = []
-            for r in self.through(op, key)[2]:
+            def tops(r):
                 a = np.where(ok, r, -9)
-                peaks.append(a[(a == ndimage.maximum_filter(a, 3)) & (a > 2.5)])
-            peaks = np.sort(np.concatenate(peaks))[::-1]
+                return a[(a == ndimage.maximum_filter(a, 3)) & (a > 2.5)]
+
+            peaks = np.sort(np.concatenate(aps_ifu_threads.run(tops, self.through(op, key)[2])))[::-1]
             k = max(int(round(FALSE * len(self.images))), 1)
             self.thresholds[key] = float(peaks[min(k, len(peaks) - 1)]) if len(peaks) else norm.isf(1e-5)
         return self.thresholds[key]

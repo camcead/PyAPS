@@ -14,6 +14,7 @@ reports an observation whose two pairs differ.
 import warnings
 from pathlib import Path
 
+import numba
 import numpy as np
 from astropy.io import fits
 from scipy import ndimage, stats
@@ -683,6 +684,33 @@ def moments_ellipse(region, x0, y0, pixscale):
     return float(4 * np.sqrt(major) * pixscale), float(4 * np.sqrt(minor) * pixscale), float(angle)
 
 
+@numba.njit
+def _ellipse_weights(points, tolerance):
+    """the weights of Khachiyan's algorithm for the points (n, 2)"""
+    n = len(points)
+    weight, value = np.full(n, 1.0 / n), np.empty(n)
+    for _ in range(100000):
+        xx = xy = yy = x = y = one = 0.0
+        for i in range(n):
+            w, p, q = weight[i], points[i, 0], points[i, 1]
+            xx, xy, yy, x, y, one = xx + w * p * p, xy + w * p * q, yy + w * q * q, x + w * p, y + w * q, one + w
+        a, b, c = yy * one - y * y, x * y - xy * one, xy * y - yy * x            # inverse of [[xx xy x] [xy yy y] [x y one]]
+        d, e, f = xx * one - x * x, x * xy - xx * y, xx * yy - xy * xy
+        det = xx * a + xy * b + x * c
+        k = 0
+        for i in range(n):
+            p, q = points[i, 0], points[i, 1]
+            value[i] = (p * (a * p + 2 * b * q + 2 * c) + q * (d * q + 2 * e) + f) / det
+            if value[i] > value[k]:
+                k = i
+        if value[k] <= 3.0 * (1.0 + tolerance):
+            break
+        step = (value[k] - 3.0) / (3.0 * (value[k] - 1.0))
+        weight *= 1.0 - step
+        weight[k] += step
+    return weight
+
+
 def enclosing_ellipse(region, pixscale, tolerance=1e-5):
     """(x, y, A, B, angle) of the smallest ellipse that holds every pixel of `region`, corners included: centre in
     pixels, full axes in arcsec, angle in degrees from +x towards +y. Khachiyan's algorithm on the convex hull of the
@@ -691,17 +719,8 @@ def enclosing_ellipse(region, pixscale, tolerance=1e-5):
     corners = np.unique(np.concatenate([np.column_stack([xs + dx, ys + dy]) for dx in (-0.5, 0.5)
                                         for dy in (-0.5, 0.5)]), axis=0)
     points = corners[ConvexHull(corners).vertices]
-    lifted = np.column_stack([points, np.ones(len(points))]).T
-    weight = np.full(len(points), 1.0 / len(points))
-    for _ in range(100000):
-        moment = (lifted * weight) @ lifted.T
-        value = np.sum(lifted * np.linalg.solve(moment, lifted), axis=0)
-        k = int(np.argmax(value))
-        step = (value[k] - 3.0) / (3.0 * (value[k] - 1.0))
-        if value[k] <= 3.0 * (1.0 + tolerance):
-            break
-        weight *= 1.0 - step
-        weight[k] += step
+    middle = points.mean(0)         # near zero the sums keep their digits
+    weight = _ellipse_weights(points - middle, tolerance)
     centre = weight @ points
     delta = points - centre
     shape = np.linalg.inv((delta * weight[:, None]).T @ delta) / 2.0      # (p-c)^T shape (p-c) <= 1

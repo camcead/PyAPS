@@ -28,7 +28,7 @@ from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 from scipy import ndimage
 
-from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_spaxel_contrib
+from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_spaxel_contrib, aps_ifu_threads
 
 WEIGHTINGS = ("common", "voxel", "uniform")
 DEFAULT_MIN_COVERAGE = 0.5
@@ -101,7 +101,8 @@ def collapse_spectra(arms, weighting: str = "common",
         if shape is not None:
             w = w * np.asarray(shape(np.asarray(wave, dtype=np.float64)), dtype=np.float64)
         dlam = np.abs(np.gradient(np.asarray(wave, dtype=np.float64)))
-        for i in range(0, nspax, _CHUNK):
+
+        def add(i):
             f = np.asarray(flux[i:i + _CHUNK], dtype=np.float64)
             iv = np.asarray(ivar[i:i + _CHUNK], dtype=np.float64)
             ok = _valid(f, iv)
@@ -115,6 +116,8 @@ def collapse_spectra(arms, weighting: str = "common",
             den[i:i + _CHUNK] += wv.sum(axis=1)
             var[i:i + _CHUNK] += (wv * wv * s2).sum(axis=1)
             cov[i:i + _CHUNK] += (ok * present).sum(axis=1)
+
+        aps_ifu_threads.run(add, range(0, nspax, _CHUNK))
     coverage = cov / total if total > 0 else cov
     good = (den > 0) & (coverage >= min_coverage)
     image = np.full(nspax, np.nan)
@@ -184,9 +187,13 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
         wave = np.asarray(targets[0].spectra[k].wave, dtype=np.float64)
         flux = np.empty((len(targets), len(wave)), dtype=np.float32)
         ivar = np.empty_like(flux)
-        for i, t in enumerate(targets):
-            flux[i] = t.spectra[k].flux
-            ivar[i] = t.spectra[k].ivar
+
+        def copy(rows):
+            for i in range(rows.start, rows.stop):
+                flux[i] = targets[i].spectra[k].flux
+                ivar[i] = targets[i].spectra[k].ivar
+
+        aps_ifu_threads.run(copy, aps_ifu_threads.parts(len(targets)))
         scale = _flux_scale(targs, infiles, k)
         if scale != 1.0:
             flux /= scale

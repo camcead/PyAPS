@@ -42,8 +42,8 @@ from reproject import reproject_interp
 from scipy.interpolate import interp1d
 
 import PyAPS
-from PyAPS import aps_constants, aps_ifu_beam, aps_ifu_collapse, aps_ifu_patch_status, aps_ifu_patchmap
-from PyAPS import aps_ifu_parentz, aps_ifu_positions, aps_ifu_skyqc
+from PyAPS import aps_constants, aps_ifu_beam, aps_ifu_collapse, aps_ifu_patch_pool, aps_ifu_patch_status, aps_ifu_patchmap
+from PyAPS import aps_ifu_parentz, aps_ifu_positions, aps_ifu_skyqc, aps_ifu_threads
 from PyAPS.aps_L2merge import ifuExGalL2merge, ifuGalL2merge
 from PyAPS.aps_rr import rrweave_worker
 from PyAPS.aps_rvs import proc_rvs
@@ -55,6 +55,7 @@ from PyAPS.aps_utils import (
     aps_ids_class,
     fix_non_unicode_string,
     gen_targlist,
+    shared_reads,
     index_in_class_patch,
     l1_fileinfo,
     makeR,
@@ -2387,6 +2388,23 @@ def excluded_star_areas(field_rules, row, patch_table):
     return areas or None
 
 
+CLASS_LANE_GB = 1.5         # memory of a process that classifies one patch, beside what it shares
+
+
+def _side_by_side(tasks, work, ncpus):
+    """[work(task)] for the patches, `ncpus` at a time. The first one runs in this process: it reads the cubes and makes the templates,
+    which the others then share (aps_utils.shared_reads). A patch whose process died is done again here."""
+    answers = []
+    while len(answers) < len(tasks) and (not answers or answers[-1]["status"] is not None):     # one that failed may have shared nothing
+        answers.append(work(tasks[len(answers)]))
+    rest = [dict(t) for t in tasks[len(answers):]]
+    plan = aps_ifu_patch_pool.plan_workers([1.0] * len(rest), min(int(ncpus or 1), max(len(rest), 1)),
+                                           max_lanes=aps_ifu_patch_pool.lane_cap(CLASS_LANE_GB))
+    answers += aps_ifu_patch_pool.run_patches(rest, work, plan, label="CLASS")
+    return [answer if "outputs" in answer else work(task) for task, answer in zip(tasks, answers)]
+
+
+@shared_reads()
 def ifu_class(infiles, headname, patch_file, class_templates, class_templates_ARC=None,\
     aps_ids=None, mask_aps_ids=None ,z_rad=1.5, wlranges= None,figdir= None, ncpus=2, arms_ratio=None,join_arms=False, class_ntop=1, catdir=None, caldir=None, IFU_config_dir=None,targclass=None,targsrvy=None,
     spaxel_weighted_lsf=True, patch_errors=None, field_rules=None, class_at=(), rr_profile=None, parents=(), parent_check=None):
@@ -2497,18 +2515,14 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
     scans = {}              # chi2 against redshift of the parts of an object
     # a second pass only when the field rule's whole-field redshift cannot be used
     while True:
+        tasks = []
         for trgs in patch_table:
             if str(trgs['type']).strip() == 'M' and float(trgs['flag']) == aps_ifu_gaia.MASK_FLAG:
                 continue
-        #     if trgs['type']=='C':
-        #         continue
-
-
 
             ## We ignore those trgs that already have redshift
             if not np.all(np.isnan(trgs['Z'])):
                 continue
-            collapse_fname = headname+"_"+ ('P%04d' %(trgs['id']))
 
             ## Here we use the minimum of A, B (both in deg, converted to arcsec) and z_rad (in arcsec) to make the Z_diam (collapse and search diametre)
             Z_diam=np.min([trgs['A_world']*3600.0, trgs['B_world']*3600.0, z_rad *2.0 ])
@@ -2516,23 +2530,33 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
             area = [trgs['RA_icrs'],trgs['DEC_icrs'],Z_diam,Z_diam,0]
             if field_rules is not None:
                 area[0], area[1] = field_rules.class_area(trgs)
+            at_light = ''
             for aperture, ra, dec in class_at:
                 if str(trgs['type']).strip() == 'T' and aps_ifu_patchmap.same(aperture, aps_ifu_patchmap.aperture_of(trgs)):
                     area[0], area[1] = ra, dec
-                    print('The spectrum is taken at the light of the patch: RA = %f DEC = %f' % (ra, dec))
+                    at_light = 'The spectrum is taken at the light of the patch: RA = %f DEC = %f\n' % (ra, dec)
                     break
 
-            print('**************************************************************')
-            print('Adding class and redshift info to the patch %d' %(trgs['id']))
-            print('RA = %f DEC = %f A= %f (arcsec.) B= %f (arcsec.) theta = %f (deg.) collapse_diam = %d (arcsec) type = %s'\
-             %(trgs['RA_icrs'],trgs['DEC_icrs'], trgs['A_world']*3600.0, trgs['B_world']*3600.0,trgs['angle'] , Z_diam, trgs['type'] ))
+            tasks.append({
+                'id': int(trgs['id']), 'row': trgs.index, 'area': area, 'mask_areas': excluded_star_areas(field_rules, trgs, patch_table),
+                'text': at_light + '**************************************************************\n'
+                        'Adding class and redshift info to the patch %d\n' %(trgs['id'])
+                        + 'RA = %f DEC = %f A= %f (arcsec.) B= %f (arcsec.) theta = %f (deg.) collapse_diam = %d (arcsec) type = %s'\
+                %(trgs['RA_icrs'],trgs['DEC_icrs'], trgs['A_world']*3600.0, trgs['B_world']*3600.0,trgs['angle'] , Z_diam, trgs['type'] )})
 
-
-            (scandata, zbest, zspec, zfitall), status, error = _patch_redshift(infiles, class_templates, aps_ids=aps_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
-                area=area, mask_areas=excluded_star_areas(field_rules, trgs, patch_table), wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
-                arms_ratio=arms_ratio, join_arms=join_arms, figdir=figdir, return_outputs=True, collapse=True, collapse_fname = collapse_fname, ncpus=ncpus ,nminima=3,
+        def classify(task, _inner=1):
+            print(task['text'])
+            outputs, status, error = _patch_redshift(infiles, class_templates, aps_ids=aps_ids, mask_aps_ids=mask_aps_ids, ntop=class_ntop,
+                area=task['area'], mask_areas=task['mask_areas'], wlranges=wlranges, sens_corr=True, mask_gaps=True, safe_mask_gaps=True , vacuum=True, tellurics=False, fill_gap=False,
+                arms_ratio=arms_ratio, join_arms=join_arms, figdir=figdir, return_outputs=True, collapse=True, collapse_fname=headname + "_P%04d" % task['id'], ncpus=1, nminima=3,
                 gpu=False, max_gpuprocs = None, catdir=catdir, caldir=caldir, configdir=IFU_config_dir, archetypes=class_templates_ARC,targclass=targclass,targsrvy=targsrvy,
                 spaxel_weighted_lsf=spaxel_weighted_lsf, rr_profile=rr_profile)
+            scandata, zbest, _zspec, zfitall = outputs
+            return {'id': task['id'], 'outputs': (scandata, zbest, zfitall), 'status': status, 'error': error}
+
+        for task, answer in zip(tasks, _side_by_side(tasks, classify, ncpus)):
+            trgs = patch_table[task['row']]
+            (scandata, zbest, zfitall), status, error = answer['outputs'], answer['status'], answer['error']
 
             if status is not None:
                 aps_ifu_patch_status.mark_failed(trgs, status, error, patch_errors)
@@ -2559,7 +2583,7 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
                     trgs['CLASS'][k] = ''
                     trgs['Z'][k] = trgs['ZERR'][k] = trgs['ZWARN'][k] = np.nan
 
-            print('Patch info updated')
+            print('Patch %d: class and redshift updated' % trgs['id'])
 
         if field_rules is None or not field_rules.keep_field \
                 or field_rules.field_usable(patch_table[patch_table['type'] == 'C'][0]):
@@ -2950,6 +2974,7 @@ def ifu_worker_prepare(
     # 1. Determine operational mode
     # ------------------------------------------------------------------
     preparation_mode = (patch_file is None)
+    aps_ifu_threads.allow(mp_prep)
 
     seg2d_region = SEG2D_REGION if seg2d_region is None else seg2d_region
     cube_seg3d = CUBE_SEG3D if cube_seg3d is None else cube_seg3d

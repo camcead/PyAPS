@@ -55,6 +55,16 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - Redrock: `rr_range_prior`: classes compared by chi2 + 2 ln(redshift range searched), so that a faint star does not lose to the many more trials of the other classes. On by default.
 - Redrock: header keys that say how a product was made (`RRPROF`, `RRSOLVER`, ...); the options of one call no longer act on later calls; the tied solver also runs for one arm; the CCD step is never put on a telluric band; fallback conflicts are marked whatever the chi2 gap; `rr_swap_rule none` keeps bit 20.
 
+### Changed (IFU: the preparation of a LIFU field is 4 to 8 times faster, 2026-12-30; doc/SLURM_RESOURCES.md, section 14)
+
+- Wall times with the same patches: 22 -> 3.4 min (LR, 14 patches), 27 -> 5.6 min (HR, 11), 75 -> 9 min (LR, 44).
+- The cube was read, corrected and put on the grid again for every patch. It is now read once and shared (`aps_utils.shared_reads`), as are the Redrock templates
+  (`aps_rr`). Whole-cube reads no longer go through a memory map, and the gap mask is made without a loop over shifts.
+- Patches are classified side by side in processes that share the cube, as many as the CPUs and the memory of the job allow (`aps_ifu_prepare.CLASS_LANE_GB`).
+- The smallest ellipse round a region is compiled, the noise maps and the shifted copies of `seg3d` use threads (`aps_ifu_threads`, up to `mp_prep`) and less memory.
+- The products do not change: images, pixels of the patches, classes and redshifts are identical bit by bit, ellipses to 1e-13. No new setting. The CPUs and the memory of the
+  Slurm request are the same, and the time limit stays 6 h. Tests: `tests/test_ifu_prepare_speed.py`.
+
 ### Fixed (line strengths and excluded spaxels, 2026-12-30)
 
 - **Lines that are not detected are no longer subtracted before the line strengths (IFU and MOS).** `FLUX_CLEAN_EMI`, the spectrum of the line-strength step, was the
@@ -89,7 +99,6 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 
 - `seg3d` finds are patches of the field, with their pixels in the patch map (`aps_ifu_seg3d_residual.add_patches`).
 - `seg2d_white_src` other than `APS`: one SEP pass with ellipses, with a line in the log.
-- Time limit of the IFU preparation of LIFU fields 12 h (profile `v2`; before 6 h): more patches are found, and each takes 1.5 minutes of Redrock.
 - The Gaia services are asked four times over about seven minutes (before: twice, 20 s apart). A field without a catalogue has
   no star masked, and the light of bright stars can then leave false sources; run it again later (`GAIACAT = failed` in `<head>_gaia_sources.fits`).
 
