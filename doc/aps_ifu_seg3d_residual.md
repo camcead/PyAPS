@@ -30,7 +30,8 @@ Sections 1 to 4 were written before the first run on data. A later change is add
    - a profile not narrower than the instrument (cosmic rays are);
    - no dip beside it, no line 10 times brighter within 3 places on the slit.
 6. **A source:** two such lines of S/N >= 5.5 each, measured at the same place, more than 30 A apart. Together >= 8 and above
-   everything the controls of the field give.
+   everything the controls of the field give. The image of the two lines has a peak of its own there: the wing of a seg2d source is
+   no new source (section 6).
 
 No redshift, line list, catalogue or single line enters. Two lines may be at any two wavelengths.
 
@@ -81,3 +82,11 @@ Made on the 26 pointings that set up the method, before any of the others was se
 - Confirmation: fibres on seg2d sources are left out in the other visits too; the 200 chance wavelengths avoid other lines of the place.
 
 The pass criteria of section 4 are unchanged. After this commit the search is frozen for the evaluation.
+
+## 6. Second version, after the first evaluation (30 December 2026)
+
+The first run on the 78 evaluation pointings met the criteria for reality but not for *separate*: the first picture looked at showed the wing of
+a bright knot that seg2d already has, 3 arcsec away. Its lines are real, the patch is not new. Added, as a rule that can
+only remove: with all fibres used, the image of the two lines must have a peak of its own within half a beam of the place, outside every
+seg2d source, 3 sigma above the saddle to anything brighter, and at least 15 % of the brightest light within 2.5 beams (the ripple of the
+fibre pattern). It was written after one picture and before any other was opened. All other values are unchanged. Both runs are reported.

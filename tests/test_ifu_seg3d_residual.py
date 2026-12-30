@@ -108,3 +108,14 @@ def test_a_whole_object_is_searched_and_its_sources_are_not():
     sources, objects = X.patch_mask((60, 60), [galaxy, knot, alone], [(30, 55, 3.0, 1)])
     assert (objects == galaxy).all() and sources[12, 12] and sources[52, 52] and sources[55, 30]
     assert not sources[30, 30]
+
+
+def test_the_wing_of_a_source_of_seg2d_is_not_a_source_of_its_own(monkeypatch):
+    bright = [(4712.0, 90), (5120.0, 80)]
+    patches = np.zeros((90, 90), bool)
+    patches[38:47, 36:45] = True                    # a patch too small for the light of its source
+    _R, _area, r = run(made_up([(40, 42, bright)]), monkeypatch, patches)
+    assert X.accepted(r)[0] == []
+    _R, _area, r = run(made_up([(40, 42, bright), (40, 60, [(4712.0, 25), (5120.0, 25)])]), monkeypatch, patches)
+    found = X.accepted(r)[0]
+    assert len(found) == 1 and np.hypot(found[0]["x"] - 40, found[0]["y"] - 60) < 2

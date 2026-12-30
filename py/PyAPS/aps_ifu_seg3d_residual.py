@@ -46,6 +46,10 @@ FAINT = 1.5                 # continuum of a searched place, in units of the noi
 MIN_EXPOSURES = 3           # of the field: full dithering
 MIN_COVER = 2               # exposures that can see a source at the place
 SEEING_MIN = 1.0            # arcsec: stars in the single exposures are wider than a smaller value of the header
+APART = 3.0                 # sigma: the line image falls by this between the source and anything brighter: else it is
+                            # the wing of a source that seg2d has
+RIPPLE = 0.15               # and it has at least this part of the brightest light within RIPPLE_BEAMS: the pattern of the
+RIPPLE_BEAMS = 2.5          # fibres puts false peaks of up to this beside a bright source (aps_ifu_sources)
 MAX_HOLES = 0.10            # share of the field never observed
 COVER = 0.02                # an exposure can see it: its weight at least this part of the best one (a fibre
                             # centred on the source weighs ten times one at its side)
@@ -118,7 +122,7 @@ class Residual:
         self.nexp = int(self.exposure.max()) + 1
         self.slit = ls.SlitResidual(F, F.use)
         self.xy = np.column_stack([F.x, F.y])
-        self.reach = 1.8 * F.fwhm
+        self.reach, self.sources = 1.8 * F.fwhm, None
         waves = [w for w, _f, _g in F.arms]
         for a, (ok, (wave, flux, good)) in enumerate(zip(searched_waves(waves, mode), F.arms)):
             step = abs(wave[1] - wave[0])
@@ -382,6 +386,47 @@ def stands(R, line):
     return line["stands"]
 
 
+def line_image(R, lines, x, y, half):
+    """S/N of these lines together, all good fibres used, on pixels up to `half` from the place (square array)"""
+    F, total = R.F, 0.0
+    dy, dx = np.mgrid[-half:half + 1, -half:half + 1]
+    at = np.column_stack([(x + dx).ravel(), (y + dy).ravel()]).astype("f4")
+    for line in lines:
+        g, s0, factor, _nb = R.filtered(line["arm"], line["width"])
+        num = den = 0.0
+        for e, (rows, K, info) in enumerate(R.kernels(at, factor[:, line["channel"]], F.use)):
+            c = (line["channel"] - line["slide"][e]) % g.shape[1]
+            num, den = num + (K @ g[rows, c]) * info / s0[c] ** 2, den + info / s0[c] ** 2
+        total = total + line["sn"] * line["sign"] * num / np.sqrt(np.maximum(den, 1e-30))
+    return (total / np.sqrt(sum(q["sn"] ** 2 for q in lines))).reshape(dx.shape)
+
+
+def is_separate(R, pair, x, y):
+    """whether the light of the two lines has a peak of its own here, and not that of a source of seg2d beside it"""
+    F, half = R.F, int(np.ceil(RIPPLE_BEAMS * R.F.fwhm))
+    image = line_image(R, pair, x, y, half)
+    dy, dx = np.mgrid[-half:half + 1, -half:half + 1]
+    r = np.hypot(dx, dy)
+    i = j = half
+    while True:                                                  # uphill from the place
+        part = image[max(i - 1, 0):i + 2, max(j - 1, 0):j + 2]
+        a, b = np.unravel_index(np.argmax(part), part.shape)
+        a, b = a + max(i - 1, 0), b + max(j - 1, 0)
+        if (a, b) == (i, j):
+            break
+        i, j = a, b
+    peak = image[i, j]
+    py, px = int(round(y + dy[i, j])), int(round(x + dx[i, j]))
+    inside = 0 <= py < F.shape[0] and 0 <= px < F.shape[1]
+    if r[i, j] > 0.5 * F.fwhm or not inside or (R.sources is not None and R.sources[py, px]):
+        return False
+    round_ = r <= RIPPLE_BEAMS * F.fwhm
+    if peak < RIPPLE * image[round_].max():
+        return False
+    label = ndimage.label((image > peak - APART) & round_)[0]
+    return bool(image[label == label[i, j]].max() <= peak)
+
+
 def one_per_line(lines):
     """the best width of every line of one place, strongest first"""
     kept = []
@@ -429,6 +474,8 @@ def pairs(R, lines):
                 todo.sort(key=lambda t: -t[0])
             continue
         pair = best_pair(v)
+        if not is_separate(R, pair, x, y):
+            continue
         rest = [q for q in v if not any(q is p for p in pair) and stands(R, q)]
         out.append(dict(x=x, y=y, sn=sn, lines=list(pair) + rest))
     return out
@@ -483,28 +530,14 @@ def forced(R, x, y, lines, shifts_A=(0.0,), wander=1.0, sign=1):
     return tuple(np.take_along_axis(v, best[:, None, None], 2)[:, :, 0] for v in (out, depth))
 
 
-def line_map(R, source):
-    """S/N image of the two best lines together, on the pixels round the source (a circle of three beams)"""
-    F = R.F
-    y, x = np.mgrid[:F.shape[0], :F.shape[1]]
-    m = np.hypot(x - source["x"], y - source["y"]) < 3 * F.fwhm
-    at = np.column_stack([x[m], y[m]]).astype("f4")
-    total = np.zeros(len(at))
-    for line in source["lines"][:2]:
-        g, s0, factor, _nb = R.filtered(line["arm"], line["width"])
-        num = den = 0.0
-        for rows, K, info in R.kernels(at, factor[:, line["channel"]]):
-            num, den = num + (K @ g[rows, line["channel"]]) * info, den + info
-        total += line["sn"] * num / np.sqrt(np.maximum(den, 1e-9)) / s0[line["channel"]]
-    out = np.full(F.shape, np.nan)
-    out[m] = total / np.hypot(source["lines"][0]["sn"], source["lines"][1]["sn"])
-    return out
-
-
 def region_of(R, source, area):
     """the patch: connected pixels above half of the peak of the line map, at least a circle of one beam"""
-    image = np.nan_to_num(line_map(R, source))
     y, x = np.mgrid[:R.F.shape[0], :R.F.shape[1]]
+    half, image = int(3 * R.F.fwhm), np.zeros(R.F.shape)
+    dy, dx = np.mgrid[-half:half + 1, -half:half + 1]
+    iy, ix = np.round(source["y"] + dy).astype(int), np.round(source["x"] + dx).astype(int)
+    on = (iy >= 0) & (ix >= 0) & (iy < R.F.shape[0]) & (ix < R.F.shape[1])
+    image[iy[on], ix[on]] = line_image(R, source["lines"][:2], source["x"], source["y"], half)[on]
     r = np.hypot(x - source["x"], y - source["y"])
     beam = r <= 0.5 * R.F.fwhm
     label = ndimage.label((image > 0.5 * image[beam].max()) & (r < 2 * R.F.fwhm))[0]
@@ -534,6 +567,7 @@ def search_field(F, mode, sources, nslide=NSLIDE, lsf=None):
     ix = np.clip(np.round(F.x).astype(int), 0, F.shape[1] - 1)
     iy = np.clip(np.round(F.y).astype(int), 0, F.shape[0] - 1)
     R = Residual(F, mode, lsf=lsf)
+    R.sources = sources
     bright = R.continuum()
     lit = np.nan_to_num(src.on_pixels(F, bright, F.use)) > FAINT
     free = ~sources[iy, ix] & (bright <= 2 * FAINT)
