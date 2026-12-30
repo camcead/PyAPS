@@ -1259,10 +1259,16 @@ Supertargets: <PREFIX>WVE_<CNAME>_<ID>_<ARMS>_<RESBIN>[_<PATCH>]_APS.fits
 |-----|------|-------------|-----------------|
 | 0 | SKY | Sky fibre | Ignore for science |
 | 1 | LITTLE_COVERAGE | Insufficient wavelength coverage | Review spectrum |
-| 2 | SMALL_DELTA_CHI2 | chi^2 too close to second best | Verify classification |
+| 2 | SMALL_DELTA_CHI2 | chi^2 too close to second best, or an APS check finds the answer doubtful (then bit 27 is set too) | Verify classification |
 | 5 | Z_FITLIMIT | chi^2 minimum at z range edge | Refit with extended range |
 | 7 | UNPLUGGED | No spectrum obtained | Mark as bad |
 | 8 | NULL_FIT | Constant chi^2 surface | Check data quality |
+| 27 | APS_DOUBTFUL | With bit 2: set by APS, not by Redrock | Verify classification |
+| 28 | APS_CLASS_HINT_USED | Class chosen with a hint (information) | None |
+
+Bits 16-26 are the history of the APS archetype fallback (see `aps_rr.md`). The settings of the Redrock run, which also fix the
+scale of CHI2 and DELTACHI2, are in the header keys `RRPROF`, `RRSOLVER`, `RRARMBAL`, `RRSKYVAR`, `RRSKYN`, `RRDUST`, `RRRANGE`,
+`RRSWAP`, `RRCONFL`, `RRGAPCUT`, `RRTCHINT` and `RRASHINT` of the classification products.
 
 ### Observation Types (OBSTYPE)
 

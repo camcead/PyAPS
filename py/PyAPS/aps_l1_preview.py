@@ -39,7 +39,6 @@ os.environ["MKL_NUM_THREADS"] = "1"
 os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
 import argparse
-from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
@@ -53,6 +52,7 @@ from werkzeug.local import LocalProxy
 import PyAPS
 from PyAPS import aps_constants
 from PyAPS import aps_explorer_session as _sess
+from PyAPS.aps_explorer_data import file_stamp, load_unchanged, shared
 from PyAPS.apsPlot import style
 from PyAPS.aps_utils import (
     APSOB,
@@ -67,6 +67,7 @@ from PyAPS.apsPlot.fwhm import fwhm_overview_figure, fwhm_detail_figure
 from PyAPS.apsPlot.spectra import spectrum_overlay_figure
 from PyAPS.apsPlot.slit_explorer import slit_explorer_figure
 from PyAPS.apsPlot.datatable_export import csv_export_row
+from PyAPS.apsPlot.live import live_figure
 
 APSVERS = PyAPS.__version__
 
@@ -343,6 +344,100 @@ def _read_fibtable_positions(path):
 # App state (single-user local tool — see plan) + figure/table builders
 # --------------------------------------------------------------------------- #
 
+def _fwhm_curves(targs, apsob):
+    """The FWHM of every target on one grid of 1000 wavelengths per arm, for the FWHM tab; None without calibration files. Targets
+    that share one interpolation function (every spaxel of a stacked cube does) share one array."""
+    if apsob is None:
+        return None
+    try:
+        n_setups = len(targs[0].spectra)
+        global_funcs = apsob.get_fwhm(aps_id=None, fwhm_key="gfwhm")
+        if global_funcs is None or not all(f is not None for f in global_funcs):
+            return None
+    except Exception:
+        return None
+
+    if getattr(apsob, "join_arms", False) and n_setups == 1:
+        arm_names = ["Joined Arms"]
+    else:
+        setups = getattr(apsob, "_setups", None)
+        arm_names = [setups[i] if setups and i < len(setups) else f"Setup {i + 1}" for i in range(n_setups)]
+
+    wave_grids = []
+    for setup_idx in range(n_setups):
+        waves = {id(t.spectra[setup_idx].wave): t.spectra[setup_idx].wave for t in targs}.values()
+        wave_grids.append(np.linspace(min(w.min() for w in waves), max(w.max() for w in waves), 1000))
+
+    evaluated = {}
+
+    def curve(setup_idx, func):
+        if func is None:
+            return None
+        key = (setup_idx, id(func))  # the functions live as long as `targs`, so an id stands for one function
+        if key not in evaluated:
+            try:
+                evaluated[key] = func(wave_grids[setup_idx])
+            except Exception:
+                evaluated[key] = None
+        return evaluated[key]
+
+    global_fwhm = [curve(k, global_funcs[k]) for k in range(n_setups)]
+    fiber_fwhm = {}
+    for t in targs:
+        try:
+            funcs = apsob.get_fwhm(aps_id=t.aps_id, fwhm_key="fwhm")
+        except Exception:
+            continue
+        if funcs is not None:
+            fiber_fwhm[t.aps_id] = [curve(k, funcs[k]) if k < len(funcs) else None for k in range(n_setups)]
+
+    mode_label = "UNKNOWN"
+    try:
+        gfwhm_meta = targs[0].meta[0].get("gfwhm")
+        if isinstance(gfwhm_meta, dict):
+            mode_label = ("FAST (all fibres use global)" if gfwhm_meta.get("uses_global_fit")
+                          else "INDIVIDUAL (per-fibre interpolation)")
+    except Exception:
+        pass
+    return dict(arm_names=arm_names, wave_grids=wave_grids, fiber_fwhm=fiber_fwhm, global_fwhm=global_fwhm, mode_label=mode_label)
+
+
+def _build_dataset(args):
+    """Everything of an L1 dataset that does not depend on who looks at it: the targets and what every view needs from all of them."""
+    data = _load_dataset(args)
+    targs = data["targs"]
+    for t in targs:
+        for spectrum in t.spectra:
+            spectrum.sens = None  # as large as the flux, and nothing here shows it
+    data["targs_apstoid"] = {t.aps_id: i for i, t in enumerate(targs)}
+    data["coord_arr"] = np.array([(t.targra, t.targdec) for t in targs], dtype=np.float64)
+    data["aps_id_arr"] = np.array([t.aps_id for t in targs], dtype=int)
+    data["fwhm"] = _fwhm_curves(targs, data["apsob"])
+    data["derived"] = {}
+    return data
+
+
+def _files_of(args):
+    """Every file an L1 load reads the data from."""
+    files = list(args.infiles or []) + [f for f in (args.infiles_list, args.l1_reference, args.l2_reference) if f]
+    if args.infiles_list and os.path.isfile(args.infiles_list):
+        files += [f for group in read_infiles_list(args.infiles_list) for f in group]
+    return [f for f in files if os.path.isfile(f)]
+
+
+def _memory_needed(args):
+    """Bytes an L1 load takes at its highest point: half of every file stays, and the one just being read needs a bit more than its own
+    size. Pairs of full LIFU cubes (9.1 GB of files) were measured at up to 9.7 GB, this gives 9.9 GB."""
+    sizes = [os.path.getsize(f) for f in _files_of(args)] or [0]
+    return 0.3e9 + 0.55 * sum(sizes) + 0.95 * max(sizes)
+
+
+def _dataset_key(args):
+    """Identity of an L1 load: every option, and every file named by one as it is on disk now."""
+    options = sorted((k, repr(v)) for k, v in vars(args).items() if k not in ("port", "debug"))
+    return "l1", tuple(options), tuple(file_stamp(f) for f in _files_of(args))
+
+
 class AppState:
     def __init__(self):
         self.targs = None
@@ -352,6 +447,8 @@ class AppState:
         self.l2_reference = None
         self.coord_arr = None
         self.aps_id_arr = None
+        self._dataset = None  # keeps the shared dataset alive while this session shows it (aps_explorer_data.shared)
+        self.derived = {}  # quantities worked out from the dataset, shared with it (total flux, binned cube)
         self.fwhm_cache = None  # {"arm_names", "wave_grids", "fiber_fwhm", "global_fwhm"}
         self._fwhm_figure_cache = {}      # see _build_fwhm_figures()
         self._fwhm_figure_cache_key = None  # self._data_generation it was computed for
@@ -557,17 +654,17 @@ class AppState:
         self.color_vmax = None
         self.color_by = "flux"
         self.color_scale = "linear"
-        data = _load_dataset(args)
+        self._dataset = shared(_dataset_key(args), lambda: load_unchanged(_files_of(args), lambda: _build_dataset(args)), _memory_needed(args))
+        data = self._dataset.value
         self.targs = data["targs"]
         self.apsob = data["apsob"]
-        self.targs_apstoid = {t.aps_id: i for i, t in enumerate(self.targs)}
+        self.targs_apstoid = data["targs_apstoid"]
         self.l1_reference = data["l1_reference"]
         self.l2_reference = data["l2_reference"]
-
-        self.coord_arr = np.array([(t.targra, t.targdec) for t in self.targs], dtype=np.float64)
-        self.aps_id_arr = np.array([t.aps_id for t in self.targs], dtype=int)
-
-        self._build_fwhm_cache()
+        self.coord_arr = data["coord_arr"]
+        self.aps_id_arr = data["aps_id_arr"]
+        self.fwhm_cache = data["fwhm"]
+        self.derived = data["derived"]
 
         # Real, reproduced-in-production bug this fixes: this app's
         # session state is per-session (see STATE's own LocalProxy), but
@@ -678,73 +775,6 @@ class AppState:
         ]
         return rows
 
-    def _build_fwhm_cache(self):
-        """Precompute FWHM curves once at load time — same wavelength
-        grids/interpolator-evaluation approach as legacy's
-        plot_fwhm_all_fibers, done once instead of per-window-open."""
-        self.fwhm_cache = None
-        if self.apsob is None:
-            return
-        try:
-            n_setups = len(self.targs[0].spectra)
-            global_funcs = self.apsob.get_fwhm(aps_id=None, fwhm_key="gfwhm")
-            if global_funcs is None or not all(f is not None for f in global_funcs):
-                return
-        except Exception:
-            return
-
-        is_joined = getattr(self.apsob, "join_arms", False)
-        if is_joined and n_setups == 1:
-            arm_names = ["Joined Arms"]
-        else:
-            setups = getattr(self.apsob, "_setups", None)
-            arm_names = [setups[i] if setups and i < len(setups) else f"Setup {i + 1}"
-                         for i in range(n_setups)]
-
-        wave_grids = []
-        for setup_idx in range(n_setups):
-            wmin = min(t.spectra[setup_idx].wave.min() for t in self.targs)
-            wmax = max(t.spectra[setup_idx].wave.max() for t in self.targs)
-            wave_grids.append(np.linspace(wmin, wmax, 1000))
-
-        global_fwhm = []
-        for setup_idx in range(n_setups):
-            try:
-                global_fwhm.append(global_funcs[setup_idx](wave_grids[setup_idx]))
-            except Exception:
-                global_fwhm.append(None)
-
-        fiber_fwhm = {}
-        for t in self.targs:
-            try:
-                funcs = self.apsob.get_fwhm(aps_id=t.aps_id, fwhm_key="fwhm")
-            except Exception:
-                continue
-            if funcs is None:
-                continue
-            vals = []
-            for setup_idx in range(n_setups):
-                if setup_idx < len(funcs) and funcs[setup_idx] is not None:
-                    try:
-                        vals.append(funcs[setup_idx](wave_grids[setup_idx]))
-                    except Exception:
-                        vals.append(None)
-                else:
-                    vals.append(None)
-            fiber_fwhm[t.aps_id] = vals
-
-        mode_label = "UNKNOWN"
-        try:
-            gfwhm_meta = self.targs[0].meta[0].get("gfwhm")
-            if isinstance(gfwhm_meta, dict):
-                mode_label = ("FAST (all fibres use global)" if gfwhm_meta.get("uses_global_fit")
-                              else "INDIVIDUAL (per-fibre interpolation)")
-        except Exception:
-            pass
-
-        self.fwhm_cache = dict(arm_names=arm_names, wave_grids=wave_grids,
-                                fiber_fwhm=fiber_fwhm, global_fwhm=global_fwhm, mode_label=mode_label)
-
     def raw_fwhm_points(self, aps_id):
         """Per-arm raw arc-line measurement dicts for the detail view —
         same `meta[setup]['fwhm']['fiber_file_fits']` lookup as legacy."""
@@ -832,6 +862,32 @@ COLOR_BY_OPTIONS = {
 }
 
 
+def _target_values(targs, color_by):
+    """The number behind a colour-by option, per target: mean S/N of the arms, or the sum over the arms of the mean flux."""
+    if color_by == "snr":
+        out = np.full(len(targs), np.nan)
+        for i, t in enumerate(targs):
+            vals = [m.get("SNR") for m in t.meta if isinstance(m, dict) and m.get("SNR") is not None]
+            if vals:
+                out[i] = np.nanmean(vals)
+        return out
+    out = np.zeros(len(targs))
+    for arm in range(max(len(t.spectra) for t in targs)):
+        by_length = {}  # spectra of one length are averaged together
+        for i, t in enumerate(targs):
+            if arm < len(t.spectra):
+                by_length.setdefault(len(t.spectra[arm].flux), []).append(i)
+        for rows in by_length.values():
+            for k in range(0, len(rows), 512):
+                some = rows[k:k + 512]
+                block = np.stack([targs[i].spectra[arm].flux for i in some])
+                good = ~np.isnan(block)
+                count = good.sum(axis=1)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    out[some] += np.where(good, block, 0.0).sum(axis=1) / count
+    return out
+
+
 def _color_by_values(st, color_by):
     """Per-target array for whichever COLOR_BY_OPTIONS key is active, in
     st.targs order (same order as st.aps_id_arr/st.coord_arr) — shared by
@@ -871,18 +927,13 @@ def _color_by_values(st, color_by):
     if color_by in st._color_by_cache:
         return st._color_by_cache[color_by]
 
-    if color_by == "snr":
-        out = np.full(len(st.targs), np.nan)
-        for i, t in enumerate(st.targs):
-            vals = [m.get("SNR") for m in t.meta if isinstance(m, dict) and m.get("SNR") is not None]
-            if vals:
-                out[i] = np.nanmean(vals)
-    else:
-        # "flux" (default/fallback)
-        out = np.array([
-            sum(np.nanmean(t.spectra[i].flux) for i in range(len(t.spectra)))
-            for t in st.targs
-        ])
+    # One computation for all sessions that show this dataset. Both parts are taken from one object: `st` can get another dataset
+    # at any moment, and values of one must not be kept with the other.
+    data = st._dataset.value if st._dataset is not None else {"targs": st.targs, "derived": st.derived}
+    shared_values = data["derived"].get(color_by)
+    if shared_values is None:
+        shared_values = data["derived"][color_by] = _target_values(data["targs"], color_by)
+    out = shared_values.copy()
     st._color_by_cache[color_by] = out
     return out
 
@@ -971,7 +1022,6 @@ def _build_spectra_figure(aps_id):
     targ = STATE.targs[idx]
     n_arms = len(targ.spectra)
     arms = [f"arm{i}" for i in range(n_arms)]
-    colors = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd"]
     wave_d, flux_d, ivar_d = {}, {}, {}
     for i, arm in enumerate(arms):
         wave_d[arm] = targ.spectra[i].wave
@@ -1534,10 +1584,11 @@ def _stacked_graph(fig, *, last=False):
     marginBottom spacer between graphs (not after the last one) is added
     on top of that fix, not instead of it, per the explicit request for
     "proper spacer between each set"."""
-    style_dict = {"height": f"{fig.layout.height}px"}
+    figure = live_figure(fig)
+    style_dict = {"height": f"{figure['layout']['height']:.0f}px"}
     if not last:
         style_dict["marginBottom"] = "22px"
-    return dcc.Graph(figure=fig, style=style_dict, config=_GRAPH_CONFIG)
+    return dcc.Graph(figure=figure, style=style_dict, config=_GRAPH_CONFIG)
 
 
 def _primary_header_tab_content(locked=False):

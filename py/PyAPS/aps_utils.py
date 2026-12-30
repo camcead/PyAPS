@@ -3319,6 +3319,62 @@ def vectorized_cosmic_ray_removal(fl, iv, cr_med_length, cr_cut_level, cr_wing_l
     return iv, cr_cleaned
 
 
+def sky_fibre_excess_variance(fl, iv, sky_rows, min_fibres=10):
+    """Variance per wavelength that sky-subtracted sky fibres show beyond their own errors.
+
+    A sky fibre holds noise only, so mean(flux^2) - mean(1/ivar) over the sky fibres is the variance of the sky
+    residuals (OH line cores, arm edges) that the errors leave out. Its value is in the units of `fl` and applies to
+    every fibre of the file. At each wavelength the most deviant sky fibre is left out: one cosmic ray is not a sky
+    residual. A slow continuum offset of a fibre is removed first. Returns zeros with fewer than `min_fibres` fibres."""
+    excess = np.zeros(fl.shape[1])
+    if len(sky_rows) < min_fibres:
+        return excess
+    f, v = np.asarray(fl[sky_rows], float), np.asarray(iv[sky_rows], float)
+    good = np.isfinite(f) & (v > 0)
+    f = np.where(good, f, 0.0)
+    f = np.where(good, f - ndimage.median_filter(f, size=(1, 101)), 0.0)
+    var = np.where(good, 1.0 / np.where(good, v, 1.0), 0.0)
+    worst = np.argmax(f * f * np.where(good, v, 0.0), axis=0)
+    good[worst, np.arange(f.shape[1])] = False
+    n = good.sum(axis=0)
+    ok = n >= min_fibres // 2
+    excess[ok] = ((f * f - var) * good).sum(axis=0)[ok] / n[ok]
+    return np.maximum(excess, 0.0)
+
+
+def sky_fibre_components(arms, max_components=6):
+    """Continuum residuals of the sky subtraction, measured on the sky fibres.
+
+    `arms` is a list of (flux, ivar) of the same sky fibres, one entry per arm. A sky fibre should hold noise only; what
+    several of them share (scattered moonlight, a level that is off, a step between the two CCDs) is also present in
+    the target fibres. The shared shapes are the principal components of the sky fibres in units of the noise that
+    stand above the largest value pure noise gives (Marchenko-Pastur edge). Returned per arm as an array
+    [wavelength, component] whose columns are scaled to one standard deviation of the sky fibres."""
+    X, W = [], []
+    for fl, iv in arms:
+        good = np.isfinite(fl) & (iv > 0)
+        n_good = good.sum(axis=0)
+        w = np.zeros(fl.shape[1])
+        ok = n_good >= max(2, fl.shape[0] // 2)
+        w[ok] = np.sqrt(np.nanmedian(np.where(good, iv, np.nan)[:, ok], axis=0))
+        x = np.where(good, fl, 0.0) * w
+        smooth = ndimage.median_filter(x, size=(1, 11))
+        X.append(smooth + np.clip(x - smooth, -5.0, 5.0))           # single hot pixels are not a shape
+        W.append(w)
+    X, w = np.hstack(X), np.concatenate(W)
+    level = X.sum(axis=1) / max(np.count_nonzero(w), 1)
+    mad = 1.4826 * np.median(np.abs(level - np.median(level)))
+    X = X[(np.abs(level - np.median(level)) <= 5.0 * mad) & np.any(X != 0, axis=1)]     # dead fibre, or one on a source
+    n, p = X.shape[0], np.count_nonzero(w)
+    empty = [np.zeros((len(v), 0)) for v in W]
+    if n < 10 or p == 0:
+        return empty
+    s, V = np.linalg.svd(X, full_matrices=False)[1:]
+    k = min(int(np.sum(s ** 2 > p * (1.0 + np.sqrt(n / p)) ** 2)), max_components)
+    columns = np.divide((V[:k] * s[:k, None] / np.sqrt(n)), w, out=np.zeros((k, len(w))), where=w > 0).T
+    return np.split(columns, np.cumsum([len(v) for v in W])[:-1], axis=0)
+
+
 def vectorized_wavelength_mask(la, band_ranges):
     """Create a boolean mask for wavelength ranges."""
     mask = np.zeros(len(la), dtype=bool)
@@ -3840,6 +3896,7 @@ class APSOB:
             # whole run (e.g. the ExGal EBmV config key) rather than the
             # default per-target SFD map query. Ignored unless
             # extinction_corr=True.
+        sky_residual_var=False,  # opt-in (MOS): add the variance the sky fibres show beyond their errors
     ):
 
         if funit is None:
@@ -3929,6 +3986,7 @@ class APSOB:
         self._pickledir = None
         self._rereplace_binned_cal = rereplace_binned_cal
         self._normalize_ivar = normalize_ivar
+        self._sky_residual_var = sky_residual_var
         self._ivar_normalization_mode = ivar_normalization_mode
         self._skysub_mask_sky_residuals = skysub_mask_residuals  # NEW PARAMETER
         self._spaxel_weighted_lsf = bool(spaxel_weighted_lsf)
@@ -5223,6 +5281,16 @@ class APSOB:
                         fl[i, badmask] = np.interp(la[badmask], la[goodmask], fl[i, goodmask])
             gap_fill_applied = True
 
+        # 5b. Sky residual variance measured on the sky fibres of this file (optional). Before the cosmic ray step,
+        # which would hide the residuals of bright sky lines in some fibres and leave them in others.
+        if self._sky_residual_var and skysub and mode in ("MOS", "MOSLIFU", "MOSMIFU"):
+            use = np.char.strip(np.asarray(getdata(infname, extname="FIBTABLE")["TARGUSE"]).astype(str))
+            sky_rows = np.where(use == "S")[0] if len(use) == n_spaxels else np.array([], int)
+            excess = sky_fibre_excess_variance(fl, iv, sky_rows)
+            iv = np.where(iv > 0, iv / (1.0 + iv * excess), iv).astype(iv.dtype)
+            print(f"[ARM {infc}] Sky residual variance from {len(sky_rows)} sky fibres: "
+                  f"{int((excess > 0).sum())} of {n_wave} wavelengths raised")
+
         # 6. Cosmic ray removal
         cr_cleaned = np.zeros(n_spaxels, dtype=bool)
         if crr:
@@ -5354,6 +5422,14 @@ class APSOB:
         if offset_applied:
             print(f"[ARM {infc}] Applied arms_ratio: {self._arms_ratio[infc]:.4f}")
 
+        # Sky fibres of this arm, for the shared sky residual shapes (see sky_fibre_components)
+        sky_sample = None
+        if self._sky_residual_var and skysub and mode in ("MOS", "MOSLIFU", "MOSMIFU"):
+            fibtab = getdata(infname, extname="FIBTABLE")
+            rows = np.where(np.char.strip(np.asarray(fibtab["TARGUSE"]).astype(str)) == "S")[0]
+            if len(fibtab) == n_spaxels:
+                sky_sample = (np.asarray(fibtab["FIBREID"])[rows].astype(int), fl[rows].astype(float), iv[rows].astype(float))
+
         # ========================================================================
         # STEP 10: SNR calculation
         # ========================================================================
@@ -5413,6 +5489,7 @@ class APSOB:
 
         return {
             'infc': infc,
+            'sky_sample': sky_sample,
             'fl': fl,
             'iv': iv,  # Will be normalized later in _normalize_ivar_across_arms
             'sens': sens,
@@ -5647,6 +5724,17 @@ class APSOB:
             for result in arm_results:
                 result['iv'] = self._apply_sky_residual_masking(
                     result['iv'], result['la'], result['infc'])
+
+        # Sky residual shapes shared by the arms (sky fibres present in all of them)
+        self._sky_components = None
+        samples = [result.pop('sky_sample', None) for result in arm_results]
+        if samples and all(x is not None for x in samples):
+            common = sorted(set.intersection(*[set(x[0].tolist()) for x in samples]))
+            pick = [[x[0].tolist().index(i) for i in common] for x in samples]
+            self._sky_components = sky_fibre_components([(x[1][k], x[2][k]) for x, k in zip(samples, pick)]) \
+                if len(common) >= 10 else None
+            if self._sky_components is not None:
+                print(f"  Sky residual shapes: {self._sky_components[0].shape[1]} from {len(common)} sky fibres")
 
         # Step 3: Normalisation on post-masking IVAR
         if self._normalize_ivar and len(arm_results) > 1:

@@ -67,12 +67,18 @@ they always see the one default bundle, matching today's exact
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import os
+import re
 import sys
 import threading
 import time
 import uuid
+import weakref
+
+from PyAPS import aps_explorer_data as _data
+from PyAPS.aps_explorer_data import ServerFull, release_memory
 
 
 def _env_flag(name, default=False):
@@ -209,12 +215,22 @@ class SessionBundle:
     *it*.
     """
 
-    __slots__ = ("slots", "last_accessed", "_lock")
+    __slots__ = ("slots", "last_accessed", "last_used", "hidden", "key", "_lock")
 
     def __init__(self):
         self.slots = {}
-        self.last_accessed = time.time()
+        self.key = None  # what end_session() takes; None for the default bundle
+        self.last_accessed = self.last_used = time.time()  # the last request of any kind; the last time a person did something
+        self.hidden = False  # the page is in a background tab
         self._lock = threading.Lock()
+
+    def note_use(self, idle=None, hidden=False):
+        """What the page says with a request: seconds since somebody used it, and whether it is out of sight."""
+        try:
+            idle = max(0.0, min(float(idle or 0), 1e6))
+        except ValueError:
+            idle = 0.0
+        self.last_used, self.hidden = time.time() - idle, bool(hidden)
 
     def get_or_create(self, key, factory):
         with self._lock:
@@ -253,23 +269,60 @@ def current_bundle():
     return _current_bundle.get()
 
 
-def _sweep_locked(now):
-    stale = [sid for sid, b in _sessions.items() if now - b.last_accessed > SESSION_TTL_SECONDS]
-    for sid in stale:
-        del _sessions[sid]
+def _stale_after():
+    """Seconds without any request after which a session is gone. An open page asks for the log every few seconds (at least once a
+    minute in a background tab), and closes its own session after IDLE_TIMEOUT_MINUTES without activity; so a session that is
+    silent for a little longer than that belongs to a page that was closed."""
+    return min(SESSION_TTL_SECONDS, IDLE_TIMEOUT_MINUTES * 60 + 120)
 
 
-def end_session(sid):
-    """Immediately evict `sid`'s `SessionBundle`, freeing its (potentially
-    multi-GB — see the module docstring's own note on `AppState.targs`/
-    `.apsob`/`.fwhm_cache`) memory right away rather than waiting for the
-    next `SESSION_TTL_SECONDS` sweep. Called from aps_explorer.py's
-    idle-kill callback once a client-side inactivity timer decides a tab
-    has genuinely gone unused (see IDLE_TIMEOUT_MINUTES above) — a no-op,
-    not an error, if `sid` is already gone (already swept, or never
-    existed)."""
+def _drop_locked(sid):
+    """Forget the browser session `sid` with all its tabs."""
+    for key in [k for k in _sessions if k == sid or k.startswith(f"{sid}/")]:
+        del _sessions[key]
+
+
+def sweep(force=False):
+    """Forget the sessions of closed pages. Cheap when there is nothing to do; called with every request and by the health check,
+    so that memory comes back also when nobody uses the server any more."""
+    global _last_sweep
+    now = time.time()
     with _sessions_lock:
-        _sessions.pop(sid, None)
+        if not force and now - _last_sweep <= _SWEEP_INTERVAL_SECONDS:
+            return
+        _last_sweep = now
+        limit = _stale_after()
+        stale = [key for key, b in _sessions.items() if now - b.last_accessed > limit]
+        for key in stale:
+            _sessions.pop(key, None)
+        live = {key.partition("/")[0] for key in _sessions}
+        for user, sid in list(_sessions_by_user.items()):
+            if sid not in live:
+                del _sessions_by_user[user]
+    if stale:
+        _release_later()
+
+
+def _release_later():
+    """Hand the memory of a session that ended back to the system, a moment later and outside of any request."""
+    timer = threading.Timer(2.0, release_memory)
+    timer.daemon = True
+    timer.start()
+
+
+def end_session(key):
+    """Immediately evict one session (`key` as `bind_request` returned it: a browser session or one of its tabs) and free its
+    memory. Called when a page reports that it has not been used for IDLE_TIMEOUT_MINUTES. No error if it is already gone."""
+    with _sessions_lock:
+        known = _sessions.pop(key, None) is not None
+    if known:
+        _release_later()
+
+
+def bundles_of(sid):
+    """All bundles of one browser session: its own and those of its tabs."""
+    with _sessions_lock:
+        return [b for key, b in _sessions.items() if key == sid or key.startswith(f"{sid}/")]
 
 
 def claim_session_for_user(user, sid):
@@ -301,15 +354,183 @@ def claim_session_for_user(user, sid):
     with _sessions_lock:
         old_sid = _sessions_by_user.get(user)
         if old_sid and old_sid != sid:
-            _sessions.pop(old_sid, None)
+            _drop_locked(old_sid)
         _sessions_by_user[user] = sid
 
 
-def bind_request(cookie_sid):
+_TAB_ID = re.compile(r"[A-Za-z0-9-]{8,40}")
+MAX_TABS = 8  # tabs of one browser session with a dataset
+_MAX_ENTRIES = 32  # tabs known of one browser session; one without a dataset needs next to no memory
+# Memory of all datasets one person has open. The two arm cubes of a full LIFU field take 4.6 GB: two of those fit.
+MAX_BYTES = float(os.environ.get("PYAPS_EXPLORER_MAX_GB_PER_USER", 10)) * 1e9
+
+
+def hold(bundle, dataset):
+    """Note that `bundle` now shows `dataset` (it has a `size` in bytes). If the person then has more than MAX_BYTES or MAX_TABS open,
+    the datasets opened first are closed; the new one always stays. A dataset in several tabs counts once."""
+    bundle.slots.pop("_closed", None)
+    bundle.slots["_held"] = (time.time(), dataset)
+    bundle.last_used = time.time()
+    if bundle.key is None:  # one user on the own machine
+        return
+    with _sessions_lock:
+        sid = bundle.key.partition("/")[0]
+        others = [(b.slots.get("_held"), b) for k, b in _sessions.items() if k.partition("/")[0] == sid and b is not bundle]
+        others = sorted(((*held, b) for held, b in others if held), key=lambda o: o[0])
+
+        def size():
+            return sum({id(d): d.size for d in [dataset] + [o[1] for o in others]}.values())
+
+        closed = False
+        while others and (len(others) >= MAX_TABS or size() > MAX_BYTES):
+            closed = True
+            _close_locked(others.pop(0)[2], "This dataset was closed because you have opened more than the server keeps for one person. "
+                                            "Close a tab you do not need and open this dataset again with its link.")
+    if closed:
+        _release_later()
+
+
+def _close_locked(bundle, why):
+    """Take the dataset and everything about it from a page; it shows `why` with its next request."""
+    held = bundle.slots.get("_held")
+    if held:
+        _closing.add(held[1])
+    bundle.slots = {k: v for k, v in bundle.slots.items() if k == "log"} | {"_closed": why}
+
+
+# --------------------------------------------------------------------------- #
+# The memory of the whole server
+# --------------------------------------------------------------------------- #
+
+# What the process may use, with all datasets and all loads that are running. The rest of the container is a reserve for what is not
+# counted: figures, and loads that need more than expected. One full LIFU field takes 4.6 GB, and 9 GB for a while when it is loaded.
+SERVER_BYTES = float(os.environ.get("PYAPS_EXPLORER_MAX_GB_SERVER") or 0) * 1e9 or 0.85 * _data.memory_limit()
+_PROGRAM_BYTES = 0.5e9  # the program without data
+_OVERHEAD = 1.1  # memory of a dataset for each byte of its arrays
+_GONE_SECONDS = 120  # a page that asked for nothing for so long is closed; in a background tab it still asks once a minute
+_IN_USE_SECONDS = 120  # a page that somebody used so recently, in sight or not, is never closed for others
+_WAIT_SECONDS = 90  # for other loads to end
+
+_loads = {}  # a key for every running load: the bytes it may need
+_room = threading.Condition()
+_closing = weakref.WeakSet()  # datasets taken from their pages, but still in use by a request
+
+
+def _used():
+    """Memory in use, and promised to running loads: what is certain, and what it may come to. In use is what the datasets need or, if
+    that is more, what the system says: it also knows what nobody counted. But the system does not say how much of it is of running
+    loads, so the second number may have them twice: good for deciding whether one more load may start, too much for closing a page."""
+    counted, promised = _PROGRAM_BYTES + _OVERHEAD * _data.held_bytes(), sum(_loads.values())
+    measured = _data.used_memory()
+    return max(counted + promised, measured), max(counted, measured) + promised
+
+
+def _victims(bundle, need, short):
+    """The pages to close so that `short` bytes come free for a load of `need` bytes by `bundle`, and the bytes; none if not possible.
+    First those of the same person that this load would close anyway (see hold), then datasets nobody has in sight, then those in
+    sight; each time the one that was not used for the longest time. Never one of another person that was in use a moment ago, also
+    not in a background tab: somebody who compares two datasets, or gets the next link, comes back to it."""
+    now, sid = time.time(), bundle.key.partition("/")[0]
+    shown, mine = {}, []
+    for key, b in _sessions.items():
+        held = b.slots.get("_held")
+        if held and b is not bundle:
+            shown.setdefault(id(held[1]), (held[1], []))[1].append(b)
+            if key.partition("/")[0] == sid:
+                mine.append((held[0], id(held[1]), held[1].size))
+    mine = {k: size for _, k, size in sorted(mine)}
+    own = set()
+    while mine and (len(mine) >= MAX_TABS or sum(mine.values()) + need / 2 > MAX_BYTES):
+        k = next(iter(mine))
+        del mine[k]
+        if all((b.key or "").partition("/")[0] == sid for b in shown[k][1]):
+            own.add(k)
+    order = []
+    for k, (dataset, pages) in shown.items():
+        in_sight = any(not b.hidden and now - b.last_accessed < _GONE_SECONDS for b in pages)
+        used = max(b.last_used for b in pages)
+        if k in own or now - used >= _IN_USE_SECONDS:
+            order.append((k not in own, in_sight, used, k))
+    out, size = [], 0
+    for *_, k in sorted(order):
+        if size >= short:
+            break
+        out += shown[k][1]
+        size += shown[k][0].size
+    return (out, size) if size >= short else ([], 0)
+
+
+def _take_room(bundle, ticket, need):
+    until = time.time() + _WAIT_SECONDS
+    said, closed, before = False, 0, 0  # `closed`: bytes of the pages closed last; `before`: memory in use before that
+    if need > SERVER_BYTES - _PROGRAM_BYTES:
+        raise ServerFull(f"This dataset needs about {need / 1e9:.0f} GB of memory to open, which is more than this server has.")
+    with _room:
+        if _used()[1] + need > SERVER_BYTES:
+            sweep(force=True)
+        while True:
+            if _used()[1] + need > SERVER_BYTES:
+                release_memory()  # of datasets closed a moment ago
+            short, at_most = (used + need - SERVER_BYTES for used in _used())
+            if at_most <= 0:
+                _loads[ticket] = need
+                return
+            if closed and before - _data.used_memory() < closed / 2:
+                # Closing did not help, so something else has the memory. Go on only as far as the datasets themselves are too much.
+                short = min(short, _PROGRAM_BYTES + _OVERHEAD * _data.held_bytes() + sum(_loads.values()) + need - SERVER_BYTES)
+            with _sessions_lock:
+                shown = {id(b.slots.get("_held", (0, None))[1]) for b in _sessions.values()}
+                coming = sum(d.size for d in _closing if id(d) not in shown)
+                pages, size = _victims(bundle, need, short - coming) if short > coming else ([], 0)
+                if pages:
+                    closed, before = size, _data.used_memory()
+                for page in pages:
+                    _close_locked(page, "This dataset was closed because the server needed its memory for other people and this page "
+                                        "was not in use. Open it again with its link.")
+            if pages:
+                del page, pages
+                continue
+            if time.time() > until or not (_loads or coming):
+                raise ServerFull("The memory of the server is taken by datasets that other people are working with. "
+                                 "Please open this dataset again in a few minutes.")
+            if not said:
+                said = True
+                print(">>> The memory of the server is in use. Waiting for other datasets to finish loading.")
+            _room.wait(3.0)
+
+
+@contextlib.contextmanager
+def room_for(need):
+    """Around a load that takes up to `need` bytes: closes datasets that are not in use if there is no room for it, waits for other
+    loads, or raises ServerFull. No limit for one user on the own machine."""
+    bundle, ticket = current_bundle(), object()
+    if bundle.key is None:
+        yield
+        return
+    _take_room(bundle, ticket, need)
+    try:
+        yield
+    finally:
+        with _room:
+            del _loads[ticket]
+            _room.notify_all()
+
+
+_data.room_for = room_for
+
+
+def bind_request(cookie_sid, tab=None):
     """Look up (or create) the `SessionBundle` for `cookie_sid` — the
     value of the `pyaps_sid` cookie on the incoming request, or `None`
     if it wasn't set (first visit, or cookies cleared) — and make it the
     current one for this thread until `unbind_request()` is called.
+
+    `tab` is the id the page has given to its browser tab. Every tab has
+    a bundle of its own, so two datasets can be open side by side; before,
+    the second one replaced the first one on the server while the first
+    tab went on showing it, and a click there gave the spectrum of the
+    same number in the *other* dataset. A tab id only has a meaning
+    together with the cookie of the browser that chose it.
 
     Gating on `MULTI_SESSION` is the caller's job (`aps_explorer.py`'s
     `before_request` hook), not this function's — this always does a
@@ -317,20 +538,28 @@ def bind_request(cookie_sid):
     own mode flag.
 
     Returns `(bundle, sid, token)`: `sid` is the id to send back as the
-    cookie (echoing `cookie_sid` if it matched a live session, otherwise
-    a freshly minted one); `token` is what `unbind_request()` needs.
+    cookie — `cookie_sid` if that is a live session, otherwise a new one:
+    an id this server has not issued is never accepted. `token` is what
+    `unbind_request()` needs.
     """
-    global _last_sweep
+    sweep()
     now = time.time()
     with _sessions_lock:
-        if now - _last_sweep > _SWEEP_INTERVAL_SECONDS:
-            _sweep_locked(now)
-            _last_sweep = now
-        sid = cookie_sid if cookie_sid in _sessions else (cookie_sid or uuid.uuid4().hex)
-        if sid not in _sessions:
-            _sessions[sid] = SessionBundle()
-        bundle = _sessions[sid]
+        sid = cookie_sid if cookie_sid and "/" not in cookie_sid and cookie_sid in _sessions else uuid.uuid4().hex
+        bundle = _sessions.setdefault(sid, SessionBundle())
         bundle.last_accessed = now
+        if tab and _TAB_ID.fullmatch(tab):
+            key = f"{sid}/{tab}"
+            if key not in _sessions:
+                tabs = sorted(("_held" in b.slots, b.last_accessed, k) for k, b in _sessions.items() if k.startswith(f"{sid}/"))
+                for _, _, old in tabs[:max(0, len(tabs) - _MAX_ENTRIES + 1)]:
+                    del _sessions[old]
+                _sessions[key] = SessionBundle()
+            bundle = _sessions[key]
+            bundle.last_accessed = now
+            bundle.key = key
+        else:
+            bundle.key = sid
     token = _current_bundle.set(bundle)
     return bundle, sid, token
 
