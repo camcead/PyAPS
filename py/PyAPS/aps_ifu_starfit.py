@@ -26,7 +26,7 @@ HALO_MOST = 0.001                               # of the height, at the second: 
 UNDER = (2.0, 4.0, 8.0)                         # times the width of a star: light that a star may have under it
 SHAPE_STARS = 6                                 # the shape comes from this many stars at most
 FRAME_STARS = 12                                # shifts and transmissions of the exposures: this many at most
-START = dict(shift=0.5, gain=0.5, width=0.3)    # arcsec, ln, ln: first guess of the scatter between exposures, then measured
+START = dict(shift=0.5, gain=0.5, width=0.3)    # arcsec, ln, ln: first guess of the scatter between exposures, and the most; then measured
 # The places of the fibres in the headers are not quite those on the sky: a star x, y from the middle of the field shows at
 # x + G[0] x + G[1] y, y + G[2] x + G[3] y. Measured with a free fit in ten fields of many stars from 2024 to 2026: the same
 # in all, with the scatter TURN. At the edge of the field it is half an arcsec
@@ -92,14 +92,14 @@ class Stars:
     `each` {star: its light in every fibre}, `miss` (part of the light that the fit leaves, median of the bright stars), `doubt` (that light in every fibre),
     `free` (False: the model misses more than POOR of it, and that part of its light is in `doubt`), `width`, `gain`
     (transmission), `star` (False: far wider than the stars of this field, or one of the last `core` places, which may be the middle of a
-    galaxy, and not what a star looks like, or lower than `limit` times its error; it is not in the fit and its light stays) and `move` (dx, dy pixels) per exposure, `slope`, `law` (relative error of the model, error of the places in arcsec)"""
+    galaxy, and not what a star looks like; it is not in the fit and its light stays) and `move` (dx, dy pixels) per exposure, `slope`, `law` (relative error of the model, error of the places in arcsec)"""
 
     def __init__(self, F, places, sigma, background, zero=0.0, core=0, limit=5.0):
         self.x, self.y = (np.array([p[k] for p in places], float) for k in (0, 1))
         n = len(self.x)
         self.turn = np.zeros(4)
         self._linear_term(F, GEOMETRY)
-        self.height, self.error = np.zeros(n), np.full(n, np.inf)
+        self.height, self.error, self.least = np.zeros(n), np.full(n, np.inf), np.full(n, np.inf)     # least: noise alone
         self.model, self.each, self.miss, self.doubt = np.zeros(len(F.v)), {}, 0.0, np.zeros(len(F.v))
         self.wing, self.unsure = np.ones(len(NODES)), np.zeros(len(NODES))
         self.free, self.misses = np.ones(n, bool), np.zeros(n)
@@ -210,6 +210,9 @@ class Stars:
         for turn in range(4):           # places first: a width measured from a wrong centre is too wide
             order = np.argsort(-self.height / self.error)
             bright = [k for k in order if self.height[k] > 30 * self.error[k] and self.sure[k]]
+            if len(bright) < 3:         # as long as the fit is poor it is the fit that makes the errors large, not the field
+                order = np.argsort(-self.height / self.least)
+                bright = [k for k in order if self.height[k] > 30 * self.least[k] and self.sure[k]]
             if not bright:
                 break
             clear = [k for k in bright if not any(
@@ -240,8 +243,16 @@ class Stars:
             found = [at(profile(round(q * width, 2), 3.0, F.diameter), self._distance(F, k)) for k in stars for q in UNDER]
             return [q / q.max() for q in found if q.max() > 0]
         doubtful = np.flatnonzero(~self.sure & (self.height > 0))
-        self.under = under(np.union1d(np.flatnonzero(self.misses > POOR), doubtful))
-        if self.under:
+        poor = np.union1d(np.flatnonzero(self.misses > POOR), doubtful)
+        dim = np.flatnonzero((self.height > 0) & (self.height <= limit * self.error))
+        dim = self._wide(F, dim, sigma, usual=width, rough=False)
+        if len(dim):                    # hardly told from what lies round it, and wide: no star when wider light alone will do
+            self.under = under(np.union1d(poor, dim))
+            self._heights(F, sigma, background)
+            self.star[[k for k in dim if not self.height[k] > 0]] = False
+            self._heights(F, sigma, background)
+        self.under = under(poor)
+        if self.under or len(dim):
             self._heights(F, sigma, background)
             self._miss(F)
         lost = [k for k in wide if self.misses[k] > POOR]
@@ -255,10 +266,6 @@ class Stars:
                 self.star[k] = self.height[k] > 0 and self.misses[k] <= POOR and \
                     self.hidden[near].sum() < POOR * self.model[near].sum()
             self.under = under(np.flatnonzero(self.star & (self.misses > POOR)))
-            self._heights(F, sigma, background)
-        dim = self.star & (self.height > 0) & (self.height <= limit * self.error)
-        if dim.any():                   # not told from what lies round it (a galaxy, a brighter star): its light stays
-            self.star[dim] = False
             self._heights(F, sigma, background)
         for _ in range(2):              # the wings of all change the heights a little
             self._miss(F)
@@ -274,10 +281,10 @@ class Stars:
             [(self.misses[k] * v) ** 2 for k, v in light.items() if not self.free[k]] + [np.zeros(len(F.v))], 0)
             + np.sum([self.height[k] * self._light(F, k, factor=self.unsure) for k in light] + [np.zeros(len(F.v))], 0) ** 2)
 
-    def _wide(self, F, clear, sigma):
+    def _wide(self, F, clear, sigma, usual=None, rough=True):
         """those of `clear` that fit a much wider profile than most of them do: no stars, whatever the catalogue
         says. They would move and widen what is measured on all together. The width is that at the best place within half a beam"""
-        sigma = np.maximum(sigma, self.rough)
+        sigma = np.maximum(sigma, self.rough) if rough else sigma
         widths = [*WIDTHS, 5.5, 7.0, 10.0]
         tables = [profile(w, 3.0, F.diameter) for w in widths]
         steps = [(dx, dy) for dx in (-0.5, -0.25, 0.0, 0.25, 0.5) for dy in (-0.5, -0.25, 0.0, 0.25, 0.5) if np.hypot(dx, dy) <= 0.5]
@@ -290,7 +297,8 @@ class Stars:
                 w = 1.0 / np.sqrt(sigma[m] ** 2 + (0.03 * np.maximum(v, 0)) ** 2)
                 away = [self._distance(F, k, dx * F.fwhm, dy * F.fwhm)[m] for dx, dy in steps]
                 own[k] = widths[int(np.argmin([min(_linear(at(table, q), v, w)[2] for q in away) for table in tables]))]
-        usual = sorted(own.values())[(len(own) - 1) // 2] if own else 0.0
+        if usual is None:
+            usual = sorted(own.values())[(len(own) - 1) // 2] if own else 0.0
         return [k for k, width in own.items() if width > 2 * WIDER * usual]
 
     def _ways(self, F, top, poor, sigma, shift=False):
@@ -308,19 +316,23 @@ class Stars:
     def _better(self, F, bright, ways, sigma, background):
         """the first of `ways` that describes the stars `bright` well, else the best of them, or things as they were: a few
         stars beside or on a galaxy can lead a fit astray. One or two stars may both lie on a galaxy, so there every way is
-        tried"""
+        tried. A state that leaves more of the light of all stars than before is no better, however well it does for a few"""
+        lit = F.use & (np.min([self._distance(F, k) for k in range(len(self.x))], 0) < 0.5 * F.fwhm * F.pixscale)
         def state():
             return {k: copy.deepcopy(v) for k, v in self.__dict__.items() if k != "tables"}, self.tables
 
         def score():
             self._miss(F, bright)
             return float(np.mean([min(self.misses[k], 1.0) if self.height[k] > 0 else 1.0 for k in bright]))
-        before = state()
+
+        def left():
+            return float(np.abs(F.v - self.model - self.hidden - self.level)[lit].sum())
+        before, most = state(), left()
         best = score(), before
         for way in ways:
             way()
             self._heights(F, sigma, background)
-            value = score()
+            value = score() if left() <= most else np.inf
             if value < best[0]:
                 best = value, state()
             if len(bright) > 2 and value <= POOR / 3:
@@ -415,7 +427,7 @@ class Stars:
         low, high = np.log(WIDTHS[0]), np.log(WIDTHS[-1])
         p = np.r_[np.clip(self.slope, SLOPES[0], SLOPES[-1] - 0.01), np.zeros(3 * n),
                   np.clip(np.log([self.width[q] for q in names]), low, high), np.zeros(4)]
-        scatter = np.repeat([START["shift"], START["shift"], START["gain"], START["width"]], n)
+        first = scatter = np.repeat([START["shift"], START["shift"], START["gain"], START["width"]], n)
         model = np.sum([self.height[k] * self.each[k][near] for k in lights], 0)
         for _ in range(3):
             w = 1.0 / np.sqrt(sigma[near] ** 2 + (self.law[0] * np.maximum(model, 0)) ** 2 + (0.1 * np.sqrt(
@@ -436,7 +448,7 @@ class Stars:
             parts = p[1:-4].reshape(4, n)
             spread = [np.sqrt(np.mean((q - np.median(q)) ** 2)) for q in parts]
             shift = max(np.hypot(spread[0], spread[1]) / np.sqrt(2), 0.02)
-            scatter = np.repeat([shift, shift, max(spread[2], 0.02), max(spread[3], 0.02)], n)
+            scatter = np.minimum(np.repeat([shift, shift, max(spread[2], 0.02), max(spread[3], 0.02)], n), first)
         gain = np.exp(parts[2] - np.mean(parts[2]))
         self._linear_term(F, p[-4:])
         self.slope = float(p[0])
@@ -530,6 +542,10 @@ class Stars:
             keep = height > 0
             height[~keep] = 0.0
             self.height[:], self.error[:] = height[:n], error[:n]
+            alone = (design / np.sqrt(noise ** 2 + (0.03 * lit) ** 2)[:, None])[near]
+            least = np.full(len(columns), np.inf)
+            least[index] = np.sqrt(np.maximum(np.diag(np.linalg.pinv(alone.T @ alone)), 1e-30))
+            self.least[:] = least[:n]
             self.model = np.sum([height[k] * columns[k] for k in np.flatnonzero(keep[:n])] + [np.zeros(len(F.v))], 0)
             self.hidden = np.sum([height[k] * columns[k] for k in np.flatnonzero(keep) if k >= n] + [np.zeros(len(F.v))], 0)
             lit = self.model + self.hidden

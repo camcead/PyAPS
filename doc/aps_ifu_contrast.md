@@ -32,7 +32,7 @@ exposures is several times the formal error, because calibration, sky residuals 
    A star cut out of its galaxy (`seg2d_star_mask`) has a patch of its own, which belongs to nothing; its disc is filled
    from the light round it for the galaxy. A star on the brightest place of an extended object is taken for one only when the
    shape of the other stars fits and little wider light is under it; otherwise it is the middle of the object and stays.
-   A star that does not stand out from the light round it (5 times the error, which counts the scatter round it) stays too.
+   A wide source that hardly stands out from the light round it, and needs no star once wider light is allowed there, stays too.
 4. **Noise.** Each fibre minus the overlap-weighted fibres of the OTHER exposures. Its size follows
    `s0^2 + (c light)^2 + (h gradient)^2`, fitted per field, times a factor for fibres of a noisy part of the slit. A fibre
    that one exposure alone lifts is dropped. 200 noise fields with random signs and the measured tails go through the
