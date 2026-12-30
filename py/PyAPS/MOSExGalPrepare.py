@@ -678,15 +678,9 @@ def MaskGaps(error,goodPixels,error_limit):
     ## Just to make sure we are on the safe side, here we also use sqrt(error_limit) instead
     ## of error_limit, itself.
 
-    try:
-        goodpix_idx = np.ravel(np.where(error[goodPixels] < 0.95 * np.sqrt(error_limit)))
-        badpix_idx = np.ravel(np.where(error > 0.95 * np.sqrt(error_limit)))
-
-
-        if len(goodpix_idx) > 0:
-            goodPixels = goodPixels[goodpix_idx]
-    except:
-        goodPixels=[]
+    # No pixel below the limit: nothing can be fitted, so nothing is returned (before, all the bad pixels were)
+    goodPixels = np.asarray(goodPixels, dtype=int)
+    goodPixels = goodPixels[error[goodPixels] < 0.95 * np.sqrt(error_limit)]
 
     return goodPixels
 

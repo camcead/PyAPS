@@ -25,12 +25,13 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - **Emission lines and stellar kinematics (IFU and MOS):** widths, fluxes and errors corrected; some columns change meaning. H-alpha and [N II] in high-resolution products.
 - **IFU cubes:** arm cubes of different size, places of fibres, noise of summed spaxels, bins.
 - **FERRE:** incomplete runs are never merged; calibrated errors; new meaning of `FLAG_FR`; metallicity columns `MH`.
+- **Stages without any result** are marked: `APSQFLAG` is then not 0 and `APSEMPTY` names them. The job still ends well.
 - **High-resolution red arm:** the mask at its end starts at 6765 A.
 
 **Settings.** Every one is explained in `doc/CONFIGURATION.md`. The settings files of all modes have the same keys.
 
 - *Added:* `seg2d_star_mask`, `seg2d_line_children`, `seg2d_single_line_patches`, `seg2d_own_line_knots`, `cube_pm_fix`, `fibre_placement`, `BIAS_PPXF`,
-  `EMI_TIE_MODE`, `TARGET_SNR_SCALE` (settings files of the modes); `IFU_patch_workers`, `pca_grids_FR`, `regrid_FR`, `wd_nomask_FR` (script parameters).
+  `EMI_TIE_MODE`, `TARGET_SNR_SCALE`, `EBmV_MAX` (settings files of the modes); `IFU_patch_workers`, `pca_grids_FR`, `regrid_FR`, `wd_nomask_FR` (script parameters).
 - *New meaning:* `seg3d` now switches the new search. In 2.0 it switched the search on the cube.
 - *Changed value:* LIFU `seg2d_white_src` `weave` -> `APS`, `seg3d` `True` (new meaning); mIFU `seg2d_extract` and `seg2d_exclude_ctarg` `False`;
   high resolution `LMAX_EMI` 6400 -> 8600.
@@ -51,6 +52,20 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - Redrock: `rr_dust star|all`: Galactic dust in the templates (a fitted E(B-V) with the SFD map value as a prior of bounded weight, so that a wrong map near the Galactic plane does not decide the answer). Without it the tied solver took reddened stars for QSOs at high redshift. On by default.
 - Redrock: `rr_range_prior`: classes compared by chi2 + 2 ln(redshift range searched), so that a faint star does not lose to the many more trials of the other classes. On by default.
 - Redrock: header keys that say how a product was made (`RRPROF`, `RRSOLVER`, ...); the options of one call no longer act on later calls; the tied solver also runs for one arm; the CCD step is never put on a telluric band; fallback conflicts are marked whatever the chi2 gap; `rr_swap_rule none` keeps bit 20.
+
+### Fixed (stages without any result, 2026-12-30)
+
+- Fields with a very large SFD dust value (close to the Galactic plane) had empty emission-line and index
+  tables (IFU patches could be lost as a whole): the dust correction multiplied flux and errors by up to 1e55 and every pixel then counted as one without data. A map
+  value above 4 mag (new key `EBmV_MAX` of the ExGal parameter files) is no longer applied. The spectra are then not
+  corrected for dust, `EBMV` is 0, `ERR_EBMV` NaN, and the headers have bit 2 in `EBMVFLAG` and the number in `EBMVNOFF`.
+  Other fields do not change.
+- pPXF fitted all pixels of a spectrum that had no usable one, and wrote kinematics without meaning. Such a spectrum now has
+  no result (NaN), MOS and IFU.
+- **`APSQFLAG` is no longer 0 when a stage gave nothing.** The bit of STAR_TABLE or GALAXY_TABLE is set when RVS, FERRE, PPXF,
+  EMI or LS has no file, no rows, or not one finite value. The new header card `APSEMPTY` names the stages and the merge
+  writes the reason to the log. Before, only an extension without any input file was flagged.
+- The log of the MOS emission-line stage says how many targets failed and why.
 
 ### Fixed (FERRE: runs of ferre.x that do not finish, 2026-12-30)
 

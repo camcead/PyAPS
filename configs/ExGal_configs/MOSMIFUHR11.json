@@ -18,6 +18,7 @@
         0.1
     ],
     "EBmV": "None",
+    "EBmV_MAX": 4.0,
     "CONV_COR": 8.4,
     "MC_LS": 30,
     "NWALKER": 100,

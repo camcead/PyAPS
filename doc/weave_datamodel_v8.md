@@ -749,10 +749,25 @@ Complete list of L2 primary header keywords:
 | **APSVERS** | char | APS pipeline version | '2.1.0' |
 | **APSDATE** | char | APS processing date | '2025-10-16T08:23:45' |
 | **APSUID** | char | APS repository identifier | 'APS-2025-10-16-0001' |
-| **APSQFLAG** | int | L2 quality flag | 0 |
+| **APSQFLAG** | int | L2 quality flag: sum of the bit values of the extensions with a problem (table below), 0 = none | 0 |
+| **APSEMPTY** | char | Stages without any result, only written if there are some | 'EMI,LS' |
 | **DATAMVER** | char | Data model version | '8.0' |
 | **CHECKSUM** | char | HDU checksum | 'm3n4o5p6' |
 | **DATASUM** | char | Data checksum | 'q7r8s9t0' |
+
+**APSQFLAG.** The bit of an extension is set when none of its input files exists. For STAR_TABLE and GALAXY_TABLE it is also
+set when one of the stages behind the table (RVS, FERRE; PPXF, EMI, LS) has no result at all: no file, no rows, or not one
+finite value. `APSEMPTY` names these stages and the log of the merge gives the reason. This says nothing about single rows.
+Products made before 2.1 have 0 in the second case.
+
+| Bit value | MOS (and fibre-level IFU) | IFU, extragalactic patch | IFU, Galactic patch |
+|---|---|---|---|
+| 1 | CLASS_TABLE | - | PATCH_TABLE |
+| 2 | STAR_TABLE | PATCH_TABLE | STAR_TABLE |
+| 4 | GALAXY_TABLE | PATCH_BINSPEC | STAR_SPEC |
+| 8 | CLASS_SPEC | GALAXY_TABLE | - |
+| 16 | STAR_SPEC | GALAXY_SPEC | - |
+| 32 | GALAXY_SPEC | - | - |
 
 ### CLASS_TABLE (HDU#1) — Complete Structure
 
@@ -922,7 +937,9 @@ expecting a column that was never populated.
 
 **EBMV/ERR_EBMV** (one value per row) are the Galactic foreground E(B-V) in mag that the spectrum was corrected for
 (SFD98) and its error (16 per cent). `ERR_EBMV` is NaN at |b| < 5 deg, where the map is not reliable, and for a value set
-in the parameter file. The headers have `EBMVFLAG` (1: values at |b| < 5 deg) and `EBMVNLOW` (how many).
+in the parameter file. A map value above 4 mag (`EBmV_MAX` in the parameter file) is not applied: `EBMV` is 0 and `ERR_EBMV`
+NaN. The headers have `EBMVFLAG` (sum of 1: values at |b| < 5 deg, 2: values too large to be applied), `EBMVNLOW` and
+`EBMVNOFF` (how many of each).
 
 **PPXF/EMIPPXF/LS output headers** (added 1 Sep 2026) also carry the
 *Galactic* foreground extinction actually applied upstream (SFD98+

@@ -75,6 +75,7 @@ Values: LIFU / mIFU. All are in the settings files of the modes (except `seg2d` 
 | `cube_pm_fix` | `False` | `False` | move the position of a cube whose telescope pointing lacked the proper motion of the target ([aps_cube_corrections.md](aps_cube_corrections.md)) |
 | `fibre_placement` | `FIBRE` | `FIBRE` | pair of position columns that places a fibre on the cube: `FIBRE`, `TARG`, or `auto` = the pair the cube was built with |
 | `BIAS_PPXF` | `None` | `None` | penalisation of the stellar kinematics fit (`None`: chosen by pPXF); also in the MOS files. Settings file only |
+| `EBmV_MAX` | `4.0` | `4.0` | largest E(B-V) of the SFD map (mag) that is used to correct a spectrum for Galactic dust in ExGal; above it the spectrum is not corrected and the header says so ([aps_rr.md](aps_rr.md)); also in the MOS files. Settings file only |
 | `IFU_patch_workers` | `auto` | `auto` | patches that ExGal and Gal process side by side in the CPUs of the job |
 | `pca_grids_FR`, `regrid_FR` | see file | see file | FERRE with PCA grids, and spectra on the pixels of the grid ([aps_ferre.md](aps_ferre.md), 4.4 and 4.5); MOS and IFU |
 

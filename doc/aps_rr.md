@@ -733,6 +733,11 @@ config > default precedence, same pattern as `SPAXEL_WEIGHTED_LSF`):
   run, bypassing the automatic lookup (e.g. a manually-verified value
   for one field).
 
+`EBmV_MAX` (in every settings file, 4 mag; a file without the key or with `"None"` uses the same value, `aps_constants.max_sfd_ebv`): spectra whose SFD value is above it are not corrected.
+Such values exist only close to the Galactic plane, where the map does not tell how much dust is in front of a target that
+we can see. The correction would multiply the flux by 1e7 and more, all errors would pass the mark for pixels without data,
+and the emission-line and index tables would be empty. A fixed `EBmV` is applied as given.
+
 Verified via a real `proc_mosExGaL(...)` run through the full production
 path (`APSOB` -> Prepare -> PPXF -> EMIPPXF -> LS) on real WC GALAXY
 targets (APS_ID 118/618/348, `stack_3095664__stack_3095663`): auto mode

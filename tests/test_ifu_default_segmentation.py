@@ -32,7 +32,7 @@ def test_the_settings_files_of_all_modes_have_the_same_keys():
     for modes in (("LIFU", "MIFU"), ("MOS",)):
         keys = {p.name: set(json.loads(p.read_text())) for m in modes for p in folder.glob(m + "*.json")}
         assert len(set(map(frozenset, keys.values()))) == 1, keys
-        assert "BIAS_PPXF" in next(iter(keys.values()))
+        assert {"BIAS_PPXF", "EBmV_MAX"} <= next(iter(keys.values()))
 
 
 def test_no_file_has_a_setting_that_is_gone():
@@ -49,7 +49,7 @@ def test_script_parameters_example():
 
 def test_every_setting_is_explained():
     text = (ROOT / "doc/CONFIGURATION.md").read_text()
-    for name in [*LIFU, *CUBE, "seg2d_extract", "BIAS_PPXF", "pca_grids_FR", "regrid_FR", "IFU_patch_workers"]:
+    for name in [*LIFU, *CUBE, "seg2d_extract", "BIAS_PPXF", "EBmV_MAX", "pca_grids_FR", "regrid_FR", "IFU_patch_workers"]:
         assert "`%s`" % name in text, name
 
 
