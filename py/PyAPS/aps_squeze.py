@@ -496,7 +496,7 @@ def main(options=None, comm=None):
             (("--quiet",), dict(type=str2bool, default=False,
                 help="Do not print messages")),
             (("--rr_profile",), dict(type=none_or_str, default=None,
-                                     help="Redrock settings profile (see aps_rr --rr_profile). Default: $APS_RR_PROFILE or none.")),
+                                     help="Redrock settings profile (see aps_rr --rr_profile). Default: $APS_RR_PROFILE or measured; legacy: as before.")),
             (("--clean_dir",), dict(type=str2bool, default=True,
                 help="Clean the directory of intermediate files")),
         ],

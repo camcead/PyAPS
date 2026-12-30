@@ -166,6 +166,40 @@ def test_profile_by_mode(tmp_path, monkeypatch):
         aps_rr._use_profile("nonsense", [], set())
 
 
+@pytest.mark.parametrize("failures, solver, card", [(0, "tied", "measured"), (1, "tied", "measured"), (2, "perarm", "none")])
+def test_header_names_the_profile_that_was_used(failures, solver, card, tmp_path, monkeypatch):
+    """The header read fails `failures` times, the reader then works: settings and RRPROF must agree."""
+    for name in aps_rr._SWITCHES:
+        monkeypatch.delenv("APS" + name, raising=False)
+    monkeypatch.setattr(aps_rr, "_RR_SOLVER", "perarm")
+    monkeypatch.setattr(aps_rr, "_RR_PROFILE", "measured")
+    real, left, seen = aps_rr.fits.getheader, [failures], {}
+
+    def getheader(*args, **kwargs):
+        if left[0]:
+            left[0] -= 1
+            raise OSError("network fault")
+        return real(*args, **kwargs)
+
+    def reader(*args, **kwargs):
+        seen.update(solver=aps_rr._RR_SOLVER, card=aps_rr._switch_cards()["RRPROF"][0])
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(aps_rr.fits, "getheader", getheader)
+    monkeypatch.setattr(aps_rr.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(aps_rr, "read_spectra", reader)
+    with pytest.raises(RuntimeError):
+        aps_rr.rrweave_worker([str(mode_file(tmp_path / "MOS.fits", "MOS"))], None, raise_errors=True)
+    assert seen == dict(solver=solver, card=card)
+    assert aps_rr._RR_PROFILE == "measured"                                    # the next call has its own chance
+
+
+@pytest.mark.parametrize("name", ["", "none", "off"])
+def test_a_profile_without_a_name_is_an_error(name):
+    with pytest.raises(ValueError, match="rr_profile must be one of"):
+        aps_rr.rrweave_worker([], None, rr_profile=name)
+
+
 def test_options_do_not_act_on_the_next_call(tmp_path, monkeypatch):
     """rrweave_worker puts every switch back, also when it fails, and gives Redrock its own functions back."""
     import redrock.fitz as fitz
@@ -193,6 +227,35 @@ def test_options_do_not_act_on_the_next_call(tmp_path, monkeypatch):
     assert seen["_RR_SOLVER"] == "joint" and seen["_RR_GAP_CUT"] == 9.0 and seen["fitz"] is aps_rr._original_fitz
 
 
+@pytest.mark.parametrize("env,option,mode,tied,swap", [
+    (None, None, "MOS", True, "none"), (None, None, "LIFU", False, "none"), (None, None, "mIFU", False, "none"), ("", None, "MOS", True, "none"),
+    (None, "legacy", "MOS", False, "off"), ("legacy", None, "MOS", False, "off"), ("legacy", None, "LIFU", False, "off"),
+    ("legacy", "measured", "MOS", True, "none")])
+def test_measured_is_the_default_and_legacy_the_way_back(env, option, mode, tied, swap, tmp_path):
+    """In a fresh process, as the default is read at import."""
+    import os
+    import subprocess
+    import sys
+    f = mode_file(tmp_path / "x.fits", mode)
+    code = ("from PyAPS import aps_rr\n"
+            "def stop(*a, **k): raise RuntimeError('READ %%s %%s %%s %%s %%s' %% (aps_rr._RR_SOLVER, aps_rr._RR_SWAP_RULE, aps_rr._RR_DUST, aps_rr._RR_ARM_BALANCE, aps_rr._RR_RANGE_PRIOR))\n"
+            "aps_rr.read_spectra = stop\n"
+            "aps_rr.rrweave_worker([%r], None, raise_errors=True, rr_profile=%r)" % (str(f), option))
+    keep = {k: v for k, v in os.environ.items() if not k.startswith("APS_RR_")}
+    keep["PYTHONPATH"] = os.pathsep.join(sys.path)
+    if env is not None:
+        keep["APS_RR_PROFILE"] = env
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=keep, timeout=300)
+    assert "READ %s %s %s %s %s" % (("tied", swap, "all", False, True) if tied else ("perarm", swap, "off", True, False)) in out.stderr, out.stderr[-500:]
+
+
+@pytest.mark.parametrize("value,option", [(None, ""), ("None", ""), ("", ""), ("measured", " --rr_profile measured"),
+                                          ("legacy", " --rr_profile legacy"), ("False", " --rr_profile legacy"), ("off", " --rr_profile legacy")])
+def test_profile_key_of_the_script_parameters(value, option):
+    from PyAPS.aps_runner import rr_profile_option
+    assert rr_profile_option({} if value is None else {"rr_profile": value}) == option
+
+
 def test_headers_say_how_the_product_was_made(tmp_path, monkeypatch):
     from astropy.io import fits
     from astropy.table import Table
@@ -202,7 +265,7 @@ def test_headers_say_how_the_product_was_made(tmp_path, monkeypatch):
     aps_rr.rr_write_fits(str(tmp_path / "z.fits"), Table(dict(Z=[0.1])), [])
     for ext in (0, 1):
         h = fits.getheader(tmp_path / "z.fits", ext)
-        assert h["RRSOLVER"] == "tied" and h["RRPROF"] == "none" and h["RRSKYN"] == 3 and h["RRCONFL"] == "inf" and h["RRDUST"] == "off" and not h["RRRANGE"]
+        assert h["RRSOLVER"] == "tied" and h["RRPROF"] == "measured" and h["RRSKYN"] == 3 and h["RRCONFL"] == "inf" and h["RRDUST"] == "off" and not h["RRRANGE"]
 
 
 def test_ccd_split_ignores_telluric_bands():

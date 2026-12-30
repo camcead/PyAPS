@@ -19,6 +19,7 @@ import functools
 import json
 import re
 import sys
+import time
 import traceback
 import warnings
 from collections import OrderedDict
@@ -343,13 +344,14 @@ def _dust_penalty(ebv, ebv_map, class_name):
 _RR_RANGE_PRIOR = _os.environ.get('APS_RR_RANGE_PRIOR', '0').lower() not in ('0', 'false', 'no', 'off')
 
 
-# Profile: one switch for the settings found best on the test sets, by observing mode ('' = off). An option given
-# explicitly (argument or environment) wins over the profile. See doc/aps_rr.md, "Measured profile".
-_RR_PROFILE = _os.environ.get('APS_RR_PROFILE', '').lower()
+# Profile: one switch for the settings found best on the test sets, by observing mode. 'measured' is the default; 'legacy' is
+# the way back. An option given explicitly (argument or environment) wins over the profile. See doc/aps_rr.md, "Measured profile".
+_RR_PROFILE = _os.environ.get('APS_RR_PROFILE', '').lower() or 'measured'
 _PROFILES = {'measured': {
     'MOS': dict(_RR_SOLVER='tied', _RR_ARM_BALANCE=False, _RR_SKY_VAR=True, _RR_SWAP_RULE='none', _RR_CONFLICT_CUT=100.0,
                 _RR_DUST='all', _RR_RANGE_PRIOR=True),
-    'IFU': dict(_RR_SWAP_RULE='none', _RR_CONFLICT_CUT=float('inf'))}}
+    'IFU': dict(_RR_SWAP_RULE='none', _RR_CONFLICT_CUT=float('inf'))},
+    'legacy': {'MOS': {}, 'IFU': {}}}      # every option at its own default: the behaviour before 'measured' became the default
 
 
 # Module switches that one run may change; rrweave_worker puts them back when it ends.
@@ -372,12 +374,23 @@ def _keeps_switches(func):
 
 def _use_profile(name, files, given):
     """Set the module switches of profile `name` for the mode of `files`, except those in `given`."""
-    if not name:
-        return {}
+    global _RR_PROFILE
     if name not in _PROFILES:
         raise ValueError("rr_profile must be one of %s, not %r" % (tuple(_PROFILES), name))
-    first = files if isinstance(files, (str, os.PathLike)) else files[0]
-    mode = str(fits.getheader(first, 0).get('OBSMODE', '')).strip().upper()
+    if not _PROFILES[name]['MOS']:
+        return {}
+    first = files if isinstance(files, (str, os.PathLike)) else next(iter(files), None)
+    for last_try in (False, True):
+        try:
+            mode = str(fits.getheader(first, 0).get('OBSMODE', '')).strip().upper()
+            break
+        except (OSError, TypeError, ValueError) as e:   # the reader reports the same file with the error handling of the caller
+            if isinstance(e, OSError) and not last_try:
+                time.sleep(1.0)                         # a short fault of a network disk
+                continue
+            print("  WARNING: Redrock profile %s not applied (RRPROF = none), no header of the first file: %s" % (name, e))
+            _RR_PROFILE = ''                            # should the reader succeed after all, the product says what was used
+            return {}
     values = {k: v for k, v in _PROFILES[name]['MOS' if mode == 'MOS' else 'IFU'].items()
               if k not in given and 'APS' + k not in _os.environ}
     globals().update(values)
@@ -4028,9 +4041,10 @@ def rrweave(options=None, comm=None):
             (("--rr_astrom_hint",), dict(type=str, default=None, required=False, choices=list(_CLASS_HINTS),
                                      help="MOS only: hint STAR for targets with significant FIBTABLE proper motion or "
                                           "parallax; 'warn' or 'choose'. Default: $APS_RR_ASTROM_HINT or off.")),
-            (("--rr_profile",), dict(type=str, default=None, required=False, choices=['', *_PROFILES],
+            (("--rr_profile",), dict(type=str, default=None, required=False, choices=list(_PROFILES),
                                      help="'measured': the settings found best on the test sets for the observing mode; "
-                                          "options given explicitly win. Default: $APS_RR_PROFILE or none.")),
+                                          "'legacy': the settings before 30 December 2026. Options given explicitly win. "
+                                          "Default: $APS_RR_PROFILE or measured.")),
             (("--rr_conflict_cut",), dict(type=float, default=None, required=False,
                                      help="mark (ZWARN bits 2 and 27) answers whose redshift is not the coarse scan's best, unless "
                                           "DELTACHI2 / max(1, reduced chi2) reaches this; inf: all of them. "

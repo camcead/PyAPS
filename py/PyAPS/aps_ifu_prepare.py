@@ -2381,7 +2381,7 @@ def ifu_class(infiles, headname, patch_file, class_templates, class_templates_AR
     spaxel_weighted_lsf=True, patch_errors=None, field_rules=None, class_at=(), rr_profile=None):
     """
     rr_profile : str, optional
-        Redrock settings profile (aps_rr --rr_profile); None: $APS_RR_PROFILE or none.
+        Redrock settings profile (aps_rr --rr_profile); None: $APS_RR_PROFILE or measured; legacy: as before.
     patch_errors : list, optional
         Gets one entry per patch without a redshift (see aps_ifu_patch_status).
     class_at : list of (aperture, ra, dec)
@@ -3487,7 +3487,7 @@ def ifu_runner(options=None):
             (("--class_ntop",), dict(type=int, default=1)),
             (("--class_z_rad",), dict(type=float, default=1.5)),
             (("--rr_profile",), dict(type=none_or_str, default=None,
-                                     help="Redrock settings profile (see aps_rr --rr_profile). Default: $APS_RR_PROFILE or none.")),
+                                     help="Redrock settings profile (see aps_rr --rr_profile). Default: $APS_RR_PROFILE or measured; legacy: as before.")),
             (("--IFU_config_dir",), dict(type=none_or_str, default=None)),
             (("--mp_prep",), dict(type=int, default=1)),
             (("--user_patch",), dict(type=str2bool, default=False)),

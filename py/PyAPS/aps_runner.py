@@ -190,9 +190,10 @@ def cube_switches(conf_json, conf_yaml):
 
 
 def rr_profile_option(conf):
-    """' --rr_profile X' when the optional YAML key rr_profile is set, else '' (the command is then unchanged)."""
-    name = str(conf.get('rr_profile') or 'None').strip()
-    return '' if name.lower() in ('none', '') else ' --rr_profile ' + name
+    """' --rr_profile X' when the optional YAML key rr_profile is set, else '' (the command is then unchanged and Redrock uses its
+    default profile). YAML reads a bare `off` as False: both mean legacy, not the default."""
+    name = str(conf.get('rr_profile', 'None')).strip().lower()
+    return '' if name in ('none', '') else ' --rr_profile ' + ('legacy' if name in ('false', 'off') else name)
 
 
 def get_ifu_param_allow_none(conf_json, conf_yaml, key, default):
