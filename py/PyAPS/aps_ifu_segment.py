@@ -213,14 +213,15 @@ def slit_correction(infiles, header, shape, views=None, **apsob_flags):
     infos      : per exposure, the gate's numbers; an exposure without a usable blue arm is not corrected
     With `views` (aps_ifu_collapse.collapse_view) correction and sigma_sky are lists, one per view.
     """
-    from PyAPS import aps_ifu_noise, aps_ifu_positions
+    from PyAPS import aps_ifu_collapse, aps_ifu_noise, aps_ifu_positions
 
     n = 1 if views is None else len(views)
     ra, dec, delta, infos = [], [], [], []
     pair = aps_ifu_positions.placement_column(infiles)
     for files in aps_ifu_noise.exposure_groups(infiles):
         try:
-            r, d, value, info = exposure_correction(files, pair=pair, views=views, **apsob_flags)
+            r, d, value, info = exposure_correction(
+                files, pair=pair, views=views, **aps_ifu_collapse.flags_for(files, infiles, apsob_flags))
         except Exception as err:
             print("WARNING: slit correction: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
             continue
@@ -342,7 +343,8 @@ def noise_images(infiles, white, header, mask, pixscale, views=None, **apsob_fla
     pair = aps_ifu_positions.placement_column(infiles)
     for files in aps_ifu_noise.exposure_groups(infiles):
         try:
-            arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, pair=pair, **apsob_flags)
+            arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(
+                files, fibres=True, pair=pair, **aps_ifu_collapse.flags_for(files, infiles, apsob_flags))
             values = [aps_ifu_collapse.collapse_view(arms, view).image for view in every]
         except Exception as err:
             print("WARNING: noise image: exposure %s not used: %s: %s" % (files, type(err).__name__, err))

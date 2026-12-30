@@ -174,7 +174,8 @@ def field_noise_images(stack_files, reference: np.ndarray, header: fits.Header, 
     pair = aps_ifu_positions.placement_column(stack_files)
     for files in exposure_groups(stack_files):
         try:
-            exposures.append(exposure_fibres(files, pair=pair, **apsob_flags))
+            exposures.append(exposure_fibres(
+                files, pair=pair, **aps_ifu_collapse.flags_for(files, stack_files, apsob_flags)))
         except Exception as err:
             print("WARNING: noise image: exposure %s not used: %s: %s" % (files, type(err).__name__, err))
     return signed_images(exposures, reference, header, reference.shape)

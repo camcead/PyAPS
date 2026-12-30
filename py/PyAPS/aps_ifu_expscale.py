@@ -162,7 +162,8 @@ def exposure_scale(infiles, nsigma=NSIGMA, weights=None, **apsob_flags):
             notes.append(f"arm {k}: single exposures missing ({found} of {expected}); cube kept")
             out["gain"].append([]), out["error"].append([]), out["applied"].append([])
             continue
-        data = [_arm_fibres(group[0], grid, apsob_flags) for group in groups]
+        data = [_arm_fibres(group[0], grid, aps_ifu_collapse.flags_for(group[:1], infiles, apsob_flags))
+                for group in groups]
         x, y, value, error = (np.concatenate([d[i] for d in data]) for i in range(4))
         exposure = np.concatenate([np.full(len(d[0]), e) for e, d in enumerate(data)])
         log_gain, sigma = fit_gains(x * pixel, y * pixel, value, error, exposure, diameter)

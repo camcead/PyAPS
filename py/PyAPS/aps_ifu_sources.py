@@ -80,7 +80,8 @@ def load_field(infiles, holes=(), spectra=True, **apsob_flags):
         gains = scaled["gain"][a] if a < len(scaled["gain"]) else []
         parts = []
         for e, group in enumerate(aps_ifu_noise.exposure_groups([cube])):
-            arms, _ids, (ra, dec, use) = aps_ifu_collapse.load_arms([group[0]], fibres=True, pair=pair, **apsob_flags)
+            arms, _ids, (ra, dec, use) = aps_ifu_collapse.load_arms(
+                group[:1], fibres=True, pair=pair, **aps_ifu_collapse.flags_for(group[:1], infiles, apsob_flags))
             wave, flux, ivar = arms[0]
             _ra, _dec, place = aps_ifu_spaxel_contrib.match_fibres([group[0]], ra, dec, pair=pair)
             good = (ivar > 0) & np.isfinite(flux)

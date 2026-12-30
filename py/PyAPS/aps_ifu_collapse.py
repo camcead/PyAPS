@@ -203,6 +203,29 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
     return arms, aps_ids
 
 
+def _arm_name(path) -> str:
+    """the arm of a file: its CAMERA card without the CCD number (WEAVEBLUE, WEAVERED), else the file name"""
+    try:
+        return str(fits.getheader(path, 0)["CAMERA"]).strip().upper()
+    except (OSError, KeyError):
+        return str(path)
+
+
+def flags_for(files, infiles, apsob_flags) -> dict:
+    """`apsob_flags` of the cubes `infiles`, for reading other `files` of the same arms (the single exposures behind
+    them): what is given per file (arms_ratio, one number per cube) becomes one number per file, that of its arm."""
+    ratio = apsob_flags.get("arms_ratio")
+    if ratio is None:
+        return dict(apsob_flags)
+    if len(ratio) != len(infiles):
+        raise ValueError(f"arms_ratio has {len(ratio)} values for {len(infiles)} files")
+    known = {_arm_name(path): float(value) for path, value in zip(infiles, ratio)}
+    missing = [str(path) for path in files if _arm_name(path) not in known]
+    if missing:
+        raise ValueError(f"no arms_ratio for the arm of {missing}")
+    return dict(apsob_flags, arms_ratio=[known[_arm_name(path)] for path in files])
+
+
 def _flux_scale(targs, infiles, k: int) -> float:
     """Factor on the flux of the k-th file's spaxels: the one APSOB applied, else the APSFSCAL card of a file
     whose flux APS had already scaled, else 1 (single exposures, mIFU without a cube, switched off)."""

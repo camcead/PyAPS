@@ -99,7 +99,8 @@ def load_views(infiles, views=((None, None),), **apsob_flags):
     if not groups:
         raise ValueError("no single exposure of %s was found" % infiles)
     for k, files in enumerate(groups):
-        arms, _ids, (ra, dec, use) = aps_ifu_collapse.load_arms(files, fibres=True, pair=pair, **apsob_flags)
+        arms, _ids, (ra, dec, use) = aps_ifu_collapse.load_arms(
+            files, fibres=True, pair=pair, **aps_ifu_collapse.flags_for(files, infiles, apsob_flags))
         for v, view in enumerate(views):
             light = aps_ifu_collapse.collapse_view(arms, view)
             ok = np.isfinite(light.image) & np.isfinite(ra) & np.isfinite(dec) & (light.error > 0)
