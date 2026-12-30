@@ -11,6 +11,7 @@ used to detect, to size and to draw; never in a spectrum, which is read from the
 import numpy as np
 from astropy.io import fits
 from scipy import ndimage
+from scipy.stats import binom
 
 from PyAPS import aps_constants
 from PyAPS import aps_ifu_catalog as catalog
@@ -22,6 +23,8 @@ GROWN = 1.5                                 # a source overlaps a star when it h
 FILL_RING = 4.0                             # pixels (at least) of the ring a disc is filled from
 WING_GMAG = 16.5                            # brighter than this, a star outside the field still has its wing masked
 STAR_SHARE = 0.85                           # least share a point source has of the light the disc of a lone star holds
+CROWD = 3                                   # stars: fewer say nothing about a crowd
+CHANCE = 0.01                               # that foreground stars gather so on an object by chance
 # bits of the LEFTOUT image of the patch map
 EXCLUDED_STAR, OTHER_STAR, OTHER_SOURCE, WING, NO_DATA = 1, 2, 4, 8, 16
 CORE_STAR = 0                               # a star left in its object: no bit
@@ -147,6 +150,29 @@ def overlapping(segmap, extended, masks, x, y, radii_pix):
         grown = np.hypot(xx - x[i], yy - y[i]) <= GROWN * radii_pix[i]
         if any(((segmap == k) & ~grown).sum() > disc.sum() for k in touched):
             out.append(i)
+    return out
+
+
+def made_of_stars(segmap, extended, masks, x, y, observed):
+    """The labels of `extended` that are a crowd of stars and not an object behind stars: the discs of at least CROWD
+    stars take more than AREA_CAP of it, and the stars are not the same crowd beside it (foreground stars do not
+    know of a galaxy: as many per area on it as next to it). A crowd that fills more than half of the field has no
+    'beside'. The stars of a crowd are the targets: none is cut from every spectrum."""
+    out = []
+    inside = [(int(round(b)), int(round(a))) for a, b in zip(x, y)]
+    on = np.array([0 <= r < segmap.shape[0] and 0 <= c < segmap.shape[1] and masks[i].any()
+                   for i, (r, c) in enumerate(inside)], bool)
+    for k in extended:
+        region = segmap == k
+        own = np.array([on[i] and region[r, c] for i, (r, c) in enumerate(inside)], bool)
+        if own.sum() < CROWD:
+            continue
+        covered = np.any([masks[i] & region for i in np.flatnonzero(on)], axis=0).sum()
+        if covered <= aps_ifu_gaia.AREA_CAP * region.sum():
+            continue
+        part = region.sum() / max((observed | region).sum(), 1)
+        if part > 0.5 or binom.sf(own.sum() - 1, on.sum(), part) < CHANCE:
+            out.append(k)
     return out
 
 

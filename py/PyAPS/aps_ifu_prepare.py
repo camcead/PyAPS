@@ -1600,6 +1600,10 @@ class ifu_seg2d ():
         discs = aps_ifu_starmask.discs(x, y, radii / scale, image.shape)
         all_filled = aps_ifu_starmask.fill(image, aps_ifu_starmask.union(discs, range(len(discs)), image.shape))
         segmap, extended = self._extended_sources(all_filled, wcs, ext_thresh, minarea, fwhm / scale)
+        crowds = aps_ifu_starmask.made_of_stars(segmap, extended, discs, x, y, np.isfinite(image))
+        if crowds:
+            extended = [k for k in extended if k not in crowds]
+            print("seg2d star mask: %d region(s) made of stars: none of their stars is masked" % len(crowds))
         wing = [i for i in range(len(x)) if rules.where[i] == "wing"]
         over = [i for i in aps_ifu_starmask.overlapping(segmap, extended, discs, x, y, radii / scale)
                 if i not in wing and masked[i]]

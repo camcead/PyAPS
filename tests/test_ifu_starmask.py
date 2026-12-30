@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 from astropy.io import fits
+from scipy import ndimage
 
 from PyAPS import aps_ifu_beam as beam
 from PyAPS import aps_ifu_gaia as gaia
@@ -77,6 +78,39 @@ def test_a_star_on_the_disc_of_the_galaxy_is_cut_out(height):
 
 def test_a_star_on_an_extended_knot_is_left_in_the_object():
     assert star_and_object((65.0, 55.0), 60.0, knot=60.0) == [0]
+
+
+@pytest.mark.parametrize("on, beside, radius, crowd", [
+    (30, 6, 3.0, True),         # a cluster: its stars take much of it and are rare beside it
+    (30, 90, 3.0, False),       # a galaxy behind a rich field: as many stars beside it as on it
+    (3, 0, 3.0, False),         # three stars on a galaxy take little of it
+    (2, 0, 9.0, False),         # two bright stars: no crowd
+])
+def test_a_region_made_of_stars_is_no_extended_source(on, beside, radius, crowd):
+    shape, rng = (120, 120), np.random.default_rng(4)
+    segmap = np.where(disc(shape, 60, 60, 30), 7, 0)
+    yy, xx = np.nonzero(disc(shape, 60, 60, 27))
+    i = rng.choice(len(yy), on, replace=False)
+    oy, ox = np.nonzero(~disc(shape, 60, 60, 35))
+    j = rng.choice(len(oy), beside, replace=False)
+    x, y = np.r_[xx[i], ox[j]].astype(float), np.r_[yy[i], oy[j]].astype(float)
+    masks = [disc(shape, a, b, radius) for a, b in zip(x, y)]
+    assert starmask.made_of_stars(segmap, [7], masks, x, y, np.ones(shape, bool)) == ([7] if crowd else [])
+
+
+def test_no_star_of_a_cluster_is_masked():
+    """through the stage's own step: the merged light of a cluster is one extended source"""
+    shape, rng = (100, 100), np.random.default_rng(2)
+    yy, xx = np.indices(shape)
+    x, y = 50 + rng.normal(0, 11, 60), 50 + rng.normal(0, 11, 60)
+    image = 40 * np.exp(-0.5 * np.hypot(xx - 50, yy - 50) ** 2 / 15 ** 2) + rng.normal(0, 1, shape)
+    for a, b in zip(x, y):
+        image += 200 * starmask.point_source(a, b, shape, 4.0)
+    masks = starmask.discs(x, y, np.full(60, 4.0), shape)
+    segmap = (ndimage.gaussian_filter(starmask.fill(image, starmask.union(masks, range(60), shape)), 2) > 5).astype(int)
+    over = starmask.overlapping(segmap, [1], masks, x, y, np.full(60, 4.0))
+    assert len(over) > 30                                                                       # the earlier rule
+    assert starmask.made_of_stars(segmap, [1], masks, x, y, np.ones(shape, bool)) == [1]
 
 
 def test_excluded_stars_get_the_mask_rows_and_no_other(tmp_path):
