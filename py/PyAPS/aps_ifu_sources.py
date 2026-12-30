@@ -919,7 +919,7 @@ def with_beam(F, found, observed, inside=None):
 
 
 def segment(infiles, holes=(), children=True, observed=None, stars=(), wings=(), single_line=False,
-            own_line=False, **apsob_flags):
+            own_line=True, **apsob_flags):
     """the patches of a field: (objects, segmap, areas, info), as aps_ifu_beam.segment gives them. `children`: rows for
     the sources inside a whole object as well. `observed`: spaxels with data (default: where a fibre looked). `holes`:
     (x, y, radius) of the stars that are cut out; `stars`: (x, y) of the moving stars that stay targets;

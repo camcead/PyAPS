@@ -17,7 +17,7 @@ All notable changes to PyAPS are documented here. The format follows
   light does not, is listed in `<head>_seg2d_candidates.fits` and is no patch.
 
 - Catalogued stars are fitted and taken off before the detection; an object has a source and its class spectrum on its
-  nucleus; `seg2d_own_line_knots` (off): a single-line knot on a line of its own galaxy is a patch.
+  nucleus; `seg2d_own_line_knots` (on, only with this mode): a single-line knot on a line of its own galaxy is a patch.
 
 ### Changed (IFU, 2026-12-30)
 

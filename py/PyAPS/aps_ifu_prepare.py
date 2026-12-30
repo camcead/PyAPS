@@ -649,7 +649,7 @@ class ifu_seg2d ():
                  margin=False, star_patches=False, children=False, holes=0.0, star_mask='auto',
                  keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True,
                  touching='off', star_radius='auto', lines=False,
-                 line_children=True, single_line=False, own_line=False):
+                 line_children=True, single_line=False, own_line=True):
 
 
         self.gaia_parallax_over_error = 1.0
@@ -2654,7 +2654,7 @@ def ifu_worker_prepare(
     seg2d_lines=False,
     seg2d_line_children=True,
     seg2d_single_line_patches=False,
-    seg2d_own_line_knots=False,
+    seg2d_own_line_knots=True,
     seg2d_field_target="current",
     seg2d_galaxy_table=None,
     seg2d_star_chi2_margin=9.0,
@@ -3416,7 +3416,7 @@ def ifu_runner(options=None):
             (("--seg2d_single_line_patches",), dict(type=str2bool, default=False,
                 help="seg2d_region = contrast: a source that only one emission line shows, and the white light does "
                      "not, is a patch (True) or an entry of <head>_seg2d_candidates.fits without a patch (False)")),
-            (("--seg2d_own_line_knots",), dict(type=str2bool, default=False,
+            (("--seg2d_own_line_knots",), dict(type=str2bool, default=True,
                 help="seg2d_region = contrast: a source of a single line inside an object that shows the same line at "
                      "three other places or more is a patch, child of that object")),
             (("--seg2d_keep_star_pixels",), dict(type=str2bool, default=False,

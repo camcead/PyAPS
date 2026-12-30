@@ -50,7 +50,7 @@ exposures is several times the formal error, because calibration, sky residuals 
    2 sigma of the source is left; for a source found in one slice, no other line at the same place. Seen in white light
    as well, or with a second line, it is a patch. `--seg2d_single_line_patches True`: these are patches too.
    The file also gives the lines of the object it lies in round the source (`PARENT_LINES`: wavelength and directions of six that show it).
-   `--seg2d_own_line_knots True`: such a source stays a patch when its wavelength is one of those lines, see below.
+   Such a source stays a patch when its wavelength is one of those lines, see below (`--seg2d_own_line_knots False`: never).
    `--seg2d_line_children False`: no rows for children. No region is smaller than one beam. The row of the patch table is
    the smallest ellipse round the region; the region itself is in the patch map.
 
@@ -63,7 +63,7 @@ holes (more than 10 %) and a single exposure keep their own rules (one pass, not
 spaxel is dropped, in every mode. Extended light round a moving star that is masked, or at the edge beside a star whose
 wing enters the field, is the halo of that star and no patch (`star_halos` in the summary). `<head>_seg2d_images.fits` holds the two images that were searched.
 
-## A knot on the line of its own galaxy (`seg2d_own_line_knots`, off by default)
+## A knot on the line of its own galaxy (`seg2d_own_line_knots`, on by default)
 
 The lines of the object are looked for round the knot, 1.5 to 4 beams from it: outside its light, and where the object
 moves as it does at the knot. The average spectrum of the fibres there, continuum off, must show a line above the level that
@@ -72,6 +72,12 @@ six directions. Its error holds the scatter of the fibres, that of the dedicated
 the slit, so this is what a sky line leaves) and the structure of the average spectrum round it (what the stars leave).
 The wavelength of the knot must lie within the width of that line at half of its peak: the
 instrument profile and the motions there, as measured. No redshift, no line list, no chosen velocity.
+
+Checked on 37 fields: 14 knots in 4 galaxies were kept, 37 candidates inside an object were not. With one exposure left
+out, 18 of 42 kept knots came back, 193 of 543 of the other sources of the line image alone, 18 of 112 of the rejected
+candidates (without a nebula whose lines also cover the sky fibres: there 10 of 12 come back and none is kept, so the rule
+misses some). A knot at a chance wavelength passes in 0.04 to 1 % of the cases (2 % in a nebula with many lines), at
+wavelengths with sky residuals in 0 to 3.5 %.
 
 ## The numbers
 
