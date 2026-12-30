@@ -637,9 +637,9 @@ class ifu_seg2d ():
 
     def __init__(self, infiles, headname, outpath, white_images = None, white_src = 'PS1', search_gaia=True, extract = True, mask_stars = True, ext_thresh =2.5, minarea =400 , deblend_nthresh=4, radii_factor=7.0, class_ntop=3, max_targets=150, deblend_mode='auto', deblend_params=None, white_flags=None, aps_thresh=2.5, mode='sep', false_rate=0.5,
                  gaia_mode='off', field_target='current', galaxy_table=None, star_chi2_margin=9.0, region='ellipse', exposure_scale=False,
-                 margin=False, star_patches=False, children=False, holes=0.0, star_mask=False,
+                 margin=False, star_patches=False, children=False, holes=0.0, star_mask='auto',
                  keep_star_pixels=False, whole_field=False, whole_field_share=0.5, whole_field_sources=True,
-                 touching='off', star_radius='catalog', lines=False,
+                 touching='off', star_radius='auto', lines=False,
                  line_children=True, single_line=False):
 
 
@@ -682,6 +682,11 @@ class ifu_seg2d ():
         if self.region != 'ellipse':
             assert str(white_src).upper().replace(" ", "") == 'APS' and white_images is None and self.mode == 'sep', \
                 "seg2d_region = %s needs seg2d_white_src = APS and seg2d_mode = sep" % self.region
+        # 'auto': on (and by the light of the star) with region = contrast, which is made for it; else off
+        contrast = self.region == 'contrast'
+        star_mask = contrast if str(star_mask).strip().lower() == 'auto' else str2bool(star_mask)
+        if str(star_radius).strip().lower() == 'auto':
+            star_radius = 'light' if contrast else 'catalog'
         self.area_regions = []
         self.segment_areas = []
         self.mask_stars = mask_stars
@@ -1747,11 +1752,18 @@ class ifu_seg2d ():
         return sep.extract(data, threshold, minarea=minarea, deblend_nthresh=nthresh, err=rms, mask=mask,
                            segmentation_map=True, deblend_cont=1.0 if self.holey else 0.005)
 
+    def _new_steps(self):
+        """whether any step beside the plain detection is on; without one the table is that of the detection as it is"""
+        return bool(self.region != 'ellipse' or self.star_mask or self.whole_field or self.keep_star_pixels
+                    or self.lines or self.margin or self.touching != 'off')
+
     def _drop_empty(self, patch_table):
         """no patch without data: a target whose pixels (its area, else its ellipse) hold no observed spaxel has no
         spectrum and is taken out of the table"""
         observed = getattr(self, 'observed', None)
         if observed is None or getattr(self, 'white_fill', None) is None:       # not the image on the cube grid
+            return patch_table
+        if not self._new_steps():
             return patch_table
         areas = {tuple(a['aperture']): a for a in self.area_regions}
         empty = []
@@ -1780,6 +1792,8 @@ class ifu_seg2d ():
         if kept is not None:
             self.map_extra = kept
         if footprint is None or getattr(self, "white_fill", None) is None:    # not the APS image on the cube grid
+            return
+        if not self._new_steps():
             return
         cube = aps_cube_corrections.reference_cube(self.infiles)
         if aps_cube_corrections.ifu_mode(fits.getheader(cube)) == "MIFU":
@@ -2580,15 +2594,15 @@ def ifu_worker_prepare(
     seg2d_exclude_ctarg=True,
     seg2d_mask_stars=True,
     seg2d_gaia_mode="off",
-    seg2d_star_mask=True,
-    seg2d_exposure_scale=True,
+    seg2d_star_mask="auto",
+    seg2d_exposure_scale=False,
     seg2d_keep_star_pixels=False,
-    seg2d_whole_field=True,
+    seg2d_whole_field=False,
     seg2d_whole_field_share=0.5,
     seg2d_whole_field_sources=True,
-    seg2d_touching="dip",
-    seg2d_star_radius="light",
-    seg2d_lines=True,
+    seg2d_touching="off",
+    seg2d_star_radius="auto",
+    seg2d_lines=False,
     seg2d_line_children=True,
     seg2d_single_line_patches=False,
     seg2d_field_target="current",
@@ -3284,6 +3298,11 @@ def _aps_thresh_arg(value):
     return number
 
 
+def _auto_or_bool(value):
+    """argparse type: 'auto', or a bool as str2bool reads it"""
+    return "auto" if str(value).strip().lower() == "auto" else str2bool(value)
+
+
 def _deblend_mode_arg(value):
     """argparse type of --seg2d_deblend_mode: 'fixed' or 'auto' (anything else is an error, not a silent default)"""
     try:
@@ -3326,18 +3345,18 @@ def ifu_runner(options=None):
             (("--seg2d_gaia_mode",), dict(type=str, default="off", choices=("off", "catalog"),
                 help="'off' (default): the earlier Gaia options; 'catalog': saved Gaia DR3 catalogue, stars kept "
                      "as targets and cut only from other apertures (doc/aps_ifu_gaia.md)")),
-            (("--seg2d_exposure_scale",), dict(type=str2bool, default=True,
+            (("--seg2d_exposure_scale",), dict(type=str2bool, default=False,
                 help="APS white image: where the exposures of a cube differ, detect on an image with them brought "
                      "to one level and smoothed (aps_ifu_expscale); spectra and fluxes are not changed")),
-            (("--seg2d_star_mask",), dict(type=str2bool, default=True,
-                help="LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an "
+            (("--seg2d_star_mask",), dict(type=_auto_or_bool, default="auto",
+                help="auto: on with seg2d_region = contrast, else off. LIFU: mask moving Gaia stars before the detection and the sizes; a star that overlaps an "
                      "extended source is excluded from every spectrum (doc/aps_ifu_gaia.md)")),
-            (("--seg2d_touching",), dict(type=str, default="dip", choices=("off", "dip"),
+            (("--seg2d_touching",), dict(type=str, default="off", choices=("off", "dip"),
                 help="'dip': join touching detections the light hardly dips between, and size a fainter one that "
                      "stays apart by its own light above the dip")),
-            (("--seg2d_star_radius",), dict(type=str, default="light", choices=("light", "catalog"),
-                help="'light': mask a star only where its point-like light shows, as far as it shows")),
-            (("--seg2d_lines",), dict(type=str2bool, default=True,
+            (("--seg2d_star_radius",), dict(type=str, default="auto", choices=("auto", "light", "catalog"),
+                help="auto: light with seg2d_region = contrast, else catalog. 'light': mask a star only where its point-like light shows, as far as it shows")),
+            (("--seg2d_lines",), dict(type=str2bool, default=False,
                 help="add a patch where the emission lines show a source the white image does not")),
             (("--seg2d_line_children",), dict(type=str2bool, default=True,
                 help="a line knot of a galaxy also gets its own patch row, child of that patch")),
@@ -3346,7 +3365,7 @@ def ifu_runner(options=None):
                      "not, is a patch (True) or an entry of <head>_seg2d_candidates.fits without a patch (False)")),
             (("--seg2d_keep_star_pixels",), dict(type=str2bool, default=False,
                 help="keep the pixels of the masked stars in ExGal and Gal (never in sizing or classification)")),
-            (("--seg2d_whole_field",), dict(type=str2bool, default=True,
+            (("--seg2d_whole_field",), dict(type=str2bool, default=False,
                 help="LIFU: ExGal and Gal take the whole field for a patch whose ellipse covers more than "
                      "--seg2d_whole_field_share of it")),
             (("--seg2d_whole_field_share",), dict(type=float, default=0.5)),

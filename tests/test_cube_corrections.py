@@ -523,7 +523,8 @@ def _moved_arcsec(path):
     return (ra1 - ra0) * 3600 * np.cos(np.radians(30.0)), (dec1 - dec0) * 3600
 
 
-def test_a_common_offset_of_the_exposures_moves_the_cube(tmp_path, capsys):
+def test_a_common_offset_of_the_exposures_moves_the_cube(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("APS_CUBE_PM_FIX", "1")
     path = _observation(tmp_path, [(2.4, 5.6), (2.5, 5.6), (2.4, 5.5)])
     assert _moved_arcsec(path) == pytest.approx((2.433, 5.567), abs=0.01)
     header = cc.file_header(path, 1)
@@ -533,7 +534,8 @@ def test_a_common_offset_of_the_exposures_moves_the_cube(tmp_path, capsys):
     assert capsys.readouterr().out.count("cube position moved") == 1
 
 
-def test_a_normal_observation_is_not_moved(tmp_path):
+def test_a_normal_observation_is_not_moved(tmp_path, monkeypatch):
+    monkeypatch.setenv("APS_CUBE_PM_FIX", "1")
     path = _observation(tmp_path, [(0.1, -0.2)] * 3)
     assert _moved_arcsec(path) == (0.0, 0.0)
     assert "APSPMFIX" not in cc.file_header(path, 1)
@@ -541,19 +543,27 @@ def test_a_normal_observation_is_not_moved(tmp_path):
 
 @pytest.mark.parametrize("shifts, missing, said", [([(0.0, 0.0), (3.0, 3.0), (6.0, 6.0)], 0, "differ by"),
                                                    ([(2.0, 5.0)] * 3, 1, "single exposures missing")])
-def test_exposures_that_disagree_or_are_missing_change_nothing(tmp_path, capsys, shifts, missing, said):
+def test_exposures_that_disagree_or_are_missing_change_nothing(tmp_path, capsys, shifts, missing, said, monkeypatch):
+    monkeypatch.setenv("APS_CUBE_PM_FIX", "1")
     path = _observation(tmp_path, shifts, missing)
     assert _moved_arcsec(path) == (0.0, 0.0)
     assert said in capsys.readouterr().out
 
 
-def test_the_shift_can_be_switched_off(tmp_path, monkeypatch):
+def test_the_shift_is_off_unless_asked_for_and_can_be_taken_back(tmp_path, monkeypatch):
     path = _observation(tmp_path, [(2.0, 5.0)] * 3)
-    monkeypatch.setenv("APS_CUBE_PM_FIX", "0")
-    assert _moved_arcsec(path) == (0.0, 0.0)
+    monkeypatch.delenv("APS_CUBE_PM_FIX", raising=False)
+    plain = cc.file_header(path, 1)
+    assert _moved_arcsec(path) == (0.0, 0.0) and cc.as_built(plain) is plain
+    monkeypatch.setenv("APS_CUBE_PM_FIX", "1")
+    moved = cc.file_header(path, 1)
+    built = cc.as_built(moved)
+    assert moved["CRVAL2"] != plain["CRVAL2"] and "APSPMFIX" not in built and moved["APSPMFIX"]
+    assert abs(built["CRVAL1"] - plain["CRVAL1"]) * 3600 < 2e-3 and abs(built["CRVAL2"] - plain["CRVAL2"]) * 3600 < 1e-3
 
 
-def test_the_shift_does_not_move_spectra_between_the_arms_and_the_grid_keeps_it(tmp_path):
+def test_the_shift_does_not_move_spectra_between_the_arms_and_the_grid_keeps_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("APS_CUBE_PM_FIX", "1")
     blue = _observation(tmp_path, [(2.4, 5.6)] * 3)
     red = _observation(tmp_path, [(2.4, 5.6)] * 3, missing=3, camera="WEAVERED")     # no singles for this arm
     assert cc.grid_shift(blue, red) == (0, 0)

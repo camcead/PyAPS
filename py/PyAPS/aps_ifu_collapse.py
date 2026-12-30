@@ -168,7 +168,7 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
 
     With fibres=True (single-exposure files) also (ra, dec, targuse) of each spectrum, as APSOB read them
     (TARGRA/TARGDEC), or with pair="FIBRE" at FIBRERA/FIBREDEC: what places fibres on a cube passes
-    aps_ifu_positions.placement_column of the cube. The APS id is not the fibre number there, so positions must not
+    aps_ifu_positions.cube_pair of the cube. The APS id is not the fibre number there, so positions must not
     be looked up by id."""
     from PyAPS.aps_utils import APSOB
 

@@ -20,7 +20,8 @@ observations, are handled here:
 
 The first two can be switched off, for data from a CPS that has changed: by the environment variables
 ``APS_CUBE_FLUX_SCALE=0`` and ``APS_CUBE_WCS_FIX=0``, or by adding the CPS version (header ``CASUVERS``) from
-which it is fixed to :data:`CPS_FIXED_VERSIONS`. The third is switched off by ``APS_CUBE_PM_FIX=0``. A cube whose
+which it is fixed to :data:`CPS_FIXED_VERSIONS`. The third is off unless ``APS_CUBE_PM_FIX=1`` (pipeline setting
+``cube_pm_fix``, which gives it to every stage). A cube whose
 header carries ``APSWCSFX`` (offset) or ``APSPMFIX`` (shift) already has that correction.
 """
 import functools
@@ -49,6 +50,10 @@ CPS_FIXED_VERSIONS = {"flux": [], "wcs": [], "variance": []}
 
 def _switched_off(name):
     return os.environ.get(name, "").strip().lower() in ("0", "false", "off", "no")
+
+
+def _switched_on(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "on", "yes")
 
 
 def _fixed_by_cps(what, primary_header):
@@ -164,7 +169,7 @@ def _measured_shift(cube_path):
 
 def position_shift(cube_path, primary_header=None, mode=None):
     """(dRA, dDec) in degrees to add to CRVAL1, CRVAL2 of a LIFU cube (see the module text, point 3)."""
-    if cube_path is None or _switched_off("APS_CUBE_PM_FIX"):
+    if cube_path is None or not _switched_on("APS_CUBE_PM_FIX"):
         return 0.0, 0.0
     primary = primary_header if primary_header is not None else fits.getheader(cube_path, 0)
     if primary.get("APSPMFIX") or ifu_mode(primary, mode) != "LIFU":
@@ -190,6 +195,20 @@ def corrected_header(header, primary_header, mode=None, cube_path=None):
             out["APSPMFIX"] = (True, "CRVAL moved by APS: target proper motion")
             out["APSPMDE"] = (round(float(d_ra * cos_dec * 3600.0), 3), "arcsec moved east")
             out["APSPMDN"] = (round(float(d_dec * 3600.0), 3), "arcsec moved north")
+    return out
+
+
+def as_built(header):
+    """`header` without the proper-motion shift: the grid on which CPS put the fibres by their own positions. What
+    places fibres on the pixels of a cube uses this one, whatever the sky position of the field is said to be."""
+    if not header.get("APSPMFIX"):
+        return header
+    out = header.copy()
+    north = float(out["APSPMDN"]) / 3600.0
+    out["CRVAL2"] = out["CRVAL2"] - north
+    out["CRVAL1"] = (out["CRVAL1"] - float(out["APSPMDE"]) / 3600.0 / np.cos(np.radians(float(out["CRVAL2"])))) % 360.0
+    for name in ("APSPMFIX", "APSPMDE", "APSPMDN"):
+        del out[name]
     return out
 
 

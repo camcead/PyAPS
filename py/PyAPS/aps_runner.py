@@ -173,6 +173,18 @@ def get_ifu_param(conf_json, conf_yaml, key, default):
 ############################################################################################
 
 
+def cube_switches(conf_json, conf_yaml):
+    """What goes before the python command of every IFU stage ('' with the default settings): cube_pm_fix (True: move
+    the position of a cube whose telescope pointing lacked the target's proper motion, aps_cube_corrections) and
+    fibre_placement (auto: fibres where the cube was built with them; TARG: by TARGRA/TARGDEC, aps_ifu_positions)."""
+    out = []
+    if get_ifu_param(conf_json, conf_yaml, 'cube_pm_fix', 'False').lower() in ('true', '1', 'yes', 'on'):
+        out.append('APS_CUBE_PM_FIX=1')
+    if get_ifu_param(conf_json, conf_yaml, 'fibre_placement', 'TARG').lower() == 'auto':
+        out.append('APS_FIBRE_PLACEMENT=auto')
+    return 'env ' + ' '.join(out) + ' ' if out else ''
+
+
 def get_ifu_param_allow_none(conf_json, conf_yaml, key, default):
     """
     Same JSON > YAML > hardcoded-default priority as get_ifu_param, EXCEPT
@@ -1453,14 +1465,15 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     seg2d_exclude_ctarg  = get_ifu_param(conf_json, conf, 'seg2d_exclude_ctarg',  'True')
     seg2d_mask_stars     = get_ifu_param(conf_json, conf, 'seg2d_mask_stars',     'False')
     seg2d_gaia_mode      = get_ifu_param(conf_json, conf, 'seg2d_gaia_mode',      'off')
-    seg2d_star_mask      = get_ifu_param(conf_json, conf, 'seg2d_star_mask',      'True')
+    seg2d_star_mask      = get_ifu_param(conf_json, conf, 'seg2d_star_mask',      'auto')
     seg2d_keep_star_pixels = get_ifu_param(conf_json, conf, 'seg2d_keep_star_pixels', 'False')
-    seg2d_whole_field = get_ifu_param(conf_json, conf, 'seg2d_whole_field', 'True')
+    seg2d_exposure_scale = get_ifu_param(conf_json, conf, 'seg2d_exposure_scale', 'False')
+    seg2d_whole_field = get_ifu_param(conf_json, conf, 'seg2d_whole_field', 'False')
     seg2d_whole_field_share = get_ifu_param(conf_json, conf, 'seg2d_whole_field_share', '0.5')
     seg2d_whole_field_sources = get_ifu_param(conf_json, conf, 'seg2d_whole_field_sources', 'True')
-    seg2d_touching = get_ifu_param(conf_json, conf, 'seg2d_touching', 'dip')
-    seg2d_star_radius = get_ifu_param(conf_json, conf, 'seg2d_star_radius', 'light')
-    seg2d_lines = get_ifu_param(conf_json, conf, 'seg2d_lines', 'True')
+    seg2d_touching = get_ifu_param(conf_json, conf, 'seg2d_touching', 'off')
+    seg2d_star_radius = get_ifu_param(conf_json, conf, 'seg2d_star_radius', 'auto')
+    seg2d_lines = get_ifu_param(conf_json, conf, 'seg2d_lines', 'False')
     seg2d_line_children = get_ifu_param(conf_json, conf, 'seg2d_line_children', 'True')
     seg2d_single_line_patches = get_ifu_param(conf_json, conf, 'seg2d_single_line_patches', 'False')
     seg2d_field_target   = get_ifu_param(conf_json, conf, 'seg2d_field_target',   'current')
@@ -1535,12 +1548,13 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
 
     ## Create a dictionary contains the commands for each module
     command_dict = {}
+    switches = cube_switches(conf_json, conf)         # the same for all stages: they must agree on where a cube is
 
     # ------------------------------------------------------------------ #
     # IFU_Prepare
     # ------------------------------------------------------------------ #
     command_dict['IFU_Prepare'] = (
-        str(python_interp) + ' '
+        switches + str(python_interp) + ' '
         + str(Path(conf['PyAPS_DIR']).joinpath('aps_ifu_prepare.py'))
         + ' --infiles '          + infiles_str
         + ' --outpath '          + f"{outpath}{os.sep}"
@@ -1577,6 +1591,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --seg2d_gaia_mode '        + seg2d_gaia_mode
         + ' --seg2d_star_mask '        + seg2d_star_mask
         + ' --seg2d_keep_star_pixels ' + seg2d_keep_star_pixels
+        + ' --seg2d_exposure_scale ' + seg2d_exposure_scale
         + ' --seg2d_whole_field ' + seg2d_whole_field
         + ' --seg2d_whole_field_share ' + seg2d_whole_field_share
         + ' --seg2d_whole_field_sources ' + seg2d_whole_field_sources
@@ -1634,7 +1649,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     # IFU_ExGal
     # ------------------------------------------------------------------ #
     command_dict['IFU_ExGal'] = (
-        str(python_interp) + ' '
+        switches + str(python_interp) + ' '
         + str(Path(conf['PyAPS_DIR']).joinpath('aps_ifu_ExGal.py'))
         + ' --infiles '          + infiles_str
         + ' --outpath '          + f"{outpath}{os.sep}"
@@ -1678,7 +1693,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     # self-contained and auditable.
     # ------------------------------------------------------------------ #
     command_dict['IFU_Gal'] = (
-        str(python_interp) + ' '
+        switches + str(python_interp) + ' '
         + str(Path(conf['PyAPS_DIR']).joinpath('aps_ifu_Gal.py'))
         + ' --infiles '          + infiles_str
         + ' --outpath '          + f"{outpath}{os.sep}"

@@ -70,6 +70,8 @@ from astropy.io import fits
 from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 
+from PyAPS import aps_cube_corrections
+
 # Same caps as aps_l1_preview.py's own provenance walk -- a stacked file
 # realistically has a handful to a couple dozen contributing exposures;
 # these just stop a pathological/circular PROV chain from running away.
@@ -248,11 +250,15 @@ def resolve_single_exposure_fibres(infname, active_status=("A",)):
 
     single_paths = resolve_single_exposure_files(infname)
     pair = aps_ifu_positions.placement_column([infname]) if single_paths else "TARG"
+    # the spaxels are given on the sky: with the proper-motion shift of the cube its fibres move along
+    move = aps_cube_corrections.position_shift(str(infname)) if single_paths and pair == "FIBRE" else (0.0, 0.0)
 
     nspec_parts, ra_parts, dec_parts = [], [], []
     for path in single_paths:
         try:
             nspec, ra, dec, status, _targuse = read_fibtable_positions(path, pair)
+            if any(move):
+                ra, dec = ra + move[0], dec + move[1]
         except Exception:
             continue
         good = np.isin(status, list(active_status)) & np.isfinite(ra) & np.isfinite(dec)

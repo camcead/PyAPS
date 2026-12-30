@@ -90,7 +90,8 @@ def test_where_the_pairs_agree_nothing_is_done(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("built_from", ["FIBRE", "TARG"])
-def test_the_fibres_follow_the_cube_whichever_pair_it_was_built_with(tmp_path, capsys, built_from):
+def test_the_fibres_follow_the_cube_whichever_pair_it_was_built_with(tmp_path, capsys, monkeypatch, built_from):
+    monkeypatch.setenv("APS_FIBRE_PLACEMENT", "auto")
     s = single(tmp_path / "single_1.fit", east=3.0, north=1.0)
     c = cube(tmp_path / "stackcube_1.fit", [s], built_from)
     found = positions.record([c])
@@ -150,3 +151,21 @@ def test_the_gaia_verdict_is_added_to_the_record(tmp_path):
     positions.add_gaia(tmp_path, "H", image, wcs, stars)
     assert json.load(open(tmp_path / "H_positions.json"))["gaia"] == "TARG"
     positions.add_gaia(tmp_path, "none", image, wcs, stars)                     # no record: nothing happens
+
+
+def test_without_the_setting_the_older_steps_place_fibres_as_before_and_the_new_ones_by_the_cube(tmp_path, monkeypatch):
+    monkeypatch.delenv("APS_FIBRE_PLACEMENT", raising=False)
+    s = single(tmp_path / "single_1.fit", east=3.0, north=1.0)
+    c = cube(tmp_path / "stackcube_1.fit", [s], "FIBRE")
+    assert positions.placement_column([c]) == "TARG" and positions.cube_pair([c]) == "FIBRE"
+    assert np.array_equal(contrib.resolve_single_exposure_fibres(c)["ra"], contrib.fibre_columns(s)["TARGRA"])
+
+
+def test_the_proper_motion_shift_does_not_change_the_pair_of_the_cube(tmp_path, monkeypatch):
+    """the shift moves the cube on the sky by TARG - FIBRE; its fibres still sit where CPS put them"""
+    s = single(tmp_path / "single_1.fit", east=3.0, north=1.0)
+    c = cube(tmp_path / "stackcube_1.fit", [s], "FIBRE")
+    cos = np.cos(np.radians(float(fits.getheader(c, 1)["CRVAL2"])))
+    monkeypatch.setattr(positions.aps_cube_corrections, "position_shift",
+                        lambda path, *a, **k: (3.0 / 3600.0 / cos, 1.0 / 3600.0))
+    assert positions.cube_pair([c]) == "FIBRE"

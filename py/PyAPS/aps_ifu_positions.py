@@ -13,7 +13,12 @@ Nothing here assumes which pair is right, or what CPS does, or when a fault was 
   reported, and the tables get header cards with the offset, the pair the cube follows, the pair the plate geometry
   supports, the pair Gaia stars support (if any), and CASUVERS, CASUDATE, DATE-OBS.
 
-The world coordinates of a cube are never changed.
+The world coordinates of a cube are never changed here. The pair of the cube is found on the grid as CPS built it, so
+the proper-motion shift of aps_cube_corrections does not change the answer.
+
+Steps that dev had before this module (per-spaxel resolution, noise images of seg2d_mode = layered, the L1 preview) place
+fibres by TARGRA/TARGDEC unless the setting ``fibre_placement = auto`` (environment APS_FIBRE_PLACEMENT) is given:
+placement_column. The seg2d region modes that work on fibres always need the pair of the cube: cube_pair.
 """
 import json
 import os
@@ -28,7 +33,7 @@ from astropy.wcs import WCS
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from PyAPS import aps_constants, aps_ifu_spaxel_contrib as contrib
+from PyAPS import aps_constants, aps_cube_corrections, aps_ifu_spaxel_contrib as contrib
 
 AGREE_ARCSEC = 0.26         # a tenth of a fibre: up to this the two pairs agree
 MIN_OVERLAP_GAIN = 0.01     # the pair of the cube must overlap its data this much better than the other
@@ -63,6 +68,7 @@ def _cube_data(cube_path):
     (aps_utils.read_l1_collapse, with the position APS uses)"""
     from PyAPS.aps_utils import read_l1_collapse          # aps_utils imports the modules that import this one
     _image, ivar, header = read_l1_collapse(str(cube_path))
+    header = aps_cube_corrections.as_built(header)
     return np.isfinite(ivar) & (ivar > 0), WCS(header).celestial
 
 
@@ -226,10 +232,21 @@ def record(cube_files):
     return result
 
 
-def placement_column(cube_files):
-    """"TARG" (what APS reads, unchanged) or "FIBRE": the pair to place the fibres of this observation's cube by"""
+def cube_pair(cube_files):
+    """"TARG" (what APS reads, unchanged) or "FIBRE": the pair that puts the fibres on the pixels of this cube (use the
+    grid aps_cube_corrections.as_built)"""
     found = record(cube_files)
     return "TARG" if found is None else found["place"]
+
+
+def follows_cube():
+    """whether the setting fibre_placement = auto is on"""
+    return os.environ.get("APS_FIBRE_PLACEMENT", "").strip().lower() == "auto"
+
+
+def placement_column(cube_files):
+    """cube_pair with fibre_placement = auto, else "TARG" """
+    return cube_pair(cube_files) if follows_cube() else "TARG"
 
 
 # ---------------------------------------------------------------- what goes with the tables

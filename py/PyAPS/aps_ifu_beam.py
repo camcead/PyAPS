@@ -92,8 +92,8 @@ def load_fibres(infiles, **apsob_flags):
 def load_views(infiles, views=((None, None),), **apsob_flags):
     """the Fibres of each of `views` (aps_ifu_collapse.collapse_view: all arms, or one), the files read once"""
     shape, header = aps_ifu_collapse.cube_grid(infiles)
-    wcs = WCS(header).celestial
-    pair = aps_ifu_positions.placement_column(infiles)
+    wcs = WCS(aps_cube_corrections.as_built(header)).celestial
+    pair = aps_ifu_positions.cube_pair(infiles)
     columns, sky, seeing = [[[] for _ in range(5)] for _ in views], [[] for _ in views], []
     groups = aps_ifu_noise.exposure_groups(infiles)
     if not groups:

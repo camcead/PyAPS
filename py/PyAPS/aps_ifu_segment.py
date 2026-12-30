@@ -217,7 +217,7 @@ def slit_correction(infiles, header, shape, views=None, **apsob_flags):
 
     n = 1 if views is None else len(views)
     ra, dec, delta, infos = [], [], [], []
-    pair = aps_ifu_positions.placement_column(infiles)
+    pair = aps_ifu_positions.cube_pair(infiles)
     for files in aps_ifu_noise.exposure_groups(infiles):
         try:
             r, d, value, info = exposure_correction(
@@ -340,7 +340,7 @@ def noise_images(infiles, white, header, mask, pixscale, views=None, **apsob_fla
     whites = [white] if views is None else list(white)
     every = [(None, None)] if views is None else list(views)
     exposures = [[] for _ in every]
-    pair = aps_ifu_positions.placement_column(infiles)
+    pair = aps_ifu_positions.cube_pair(infiles)
     for files in aps_ifu_noise.exposure_groups(infiles):
         try:
             arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(

@@ -15,7 +15,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from scipy import ndimage
 
-from PyAPS import aps_ifu_collapse, aps_ifu_layered, aps_ifu_positions, aps_ifu_spaxel_contrib
+from PyAPS import aps_cube_corrections, aps_ifu_collapse, aps_ifu_layered, aps_ifu_positions, aps_ifu_spaxel_contrib
 
 FIBRE_RADIUS = 1.3          # arcsec
 LARGE_SCALE_ARCSEC = 4.0    # Gaussian sigma of the light taken off before scatters are compared
@@ -75,13 +75,14 @@ def exposure_fibres(files, pair="TARG", **apsob_flags) -> tuple[np.ndarray, np.n
     arms, _ids, (ra, dec, targuse) = aps_ifu_collapse.load_arms(files, fibres=True, pair=pair, **apsob_flags)
     white = aps_ifu_collapse.collapse_spectra(arms)
     use = np.isfinite(white.image) & np.isfinite(ra) & np.isfinite(dec)
-    use &= on_array(ra, dec, targuse)        # S also marks fibres inside the array
+    # S also marks fibres inside the array (told by position with fibre_placement = auto)
+    use &= on_array(ra, dec, targuse) if aps_ifu_positions.follows_cube() else targuse != "S"
     return ra[use], dec[use], white.image[use]
 
 
 def grid_fibres(ra, dec, value, header: fits.Header, shape) -> np.ndarray:
     """Fibre values on the cube grid (overlap-area weights); NaN where no fibre reaches."""
-    wcs = WCS(header).celestial
+    wcs = WCS(aps_cube_corrections.as_built(header)).celestial
     ny, nx = shape
     yy, xx = np.indices(shape)
     sky = wcs.pixel_to_world(xx.ravel(), yy.ravel()).icrs
@@ -113,7 +114,7 @@ def signed_images(exposures, reference: np.ndarray, header: fits.Header, shape) 
     patterns = sign_patterns(len(exposures))
     if not patterns:
         return []
-    wcs = WCS(header).celestial
+    wcs = WCS(aps_cube_corrections.as_built(header)).celestial
     pixel = float(np.sqrt(abs(np.linalg.det(wcs.pixel_scale_matrix))))  # degrees
     smooth = aps_ifu_layered.smooth_image(reference, 0.5 / 3600.0 / pixel)
     ra, dec, rest, which = [], [], [], []

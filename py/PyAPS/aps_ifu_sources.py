@@ -64,7 +64,7 @@ def load_field(infiles, holes=(), spectra=True, **apsob_flags):
     reference = aps_cube_corrections.reference_cube(infiles)
     grid = fits.getheader(reference, 1)
     wcs = astropy_wcs.WCS(grid).celestial
-    pair = aps_ifu_positions.placement_column(infiles)
+    pair = aps_ifu_positions.cube_pair(infiles)
     order = sorted(infiles, key=lambda f: float(fits.getheader(f, 1).get("CRVAL3", 0.0)))
     seeing = [float(np.nan_to_num(float(fits.getheader(f, 0).get(k) or 0))) for f in infiles
               for k in ("SEEINGB", "SEEINGE")]
