@@ -349,8 +349,8 @@ def claim_session_for_user(user, sid):
 _TAB_ID = re.compile(r"[A-Za-z0-9-]{8,40}")
 MAX_TABS = 8  # tabs of one browser session with a dataset
 _MAX_ENTRIES = 32  # tabs known of one browser session; one without a dataset needs next to no memory
-# Memory of all datasets one person has open. An L1 cube of a large field takes 3.5 GB: two of those fit.
-MAX_BYTES = float(os.environ.get("PYAPS_EXPLORER_MAX_GB_PER_USER", 8)) * 1e9
+# Memory of all datasets one person has open. The two arm cubes of a full LIFU field take 4.6 GB: two of those fit.
+MAX_BYTES = float(os.environ.get("PYAPS_EXPLORER_MAX_GB_PER_USER", 10)) * 1e9
 
 
 def hold(bundle, dataset):
