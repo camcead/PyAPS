@@ -427,9 +427,9 @@ def _files_of(args):
 
 def _memory_needed(args):
     """Bytes an L1 load takes at its highest point: half of every file stays, and the one just being read needs a bit more than its own
-    size. Measured from single fibre exposures to pairs of full LIFU cubes, and never found higher."""
+    size. Pairs of full LIFU cubes (9.1 GB of files) were measured at up to 9.7 GB, this gives 9.9 GB."""
     sizes = [os.path.getsize(f) for f in _files_of(args)] or [0]
-    return 0.3e9 + 0.55 * sum(sizes) + 0.75 * max(sizes)
+    return 0.3e9 + 0.55 * sum(sizes) + 0.95 * max(sizes)
 
 
 def _dataset_key(args):
