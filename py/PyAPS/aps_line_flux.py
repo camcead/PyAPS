@@ -170,6 +170,42 @@ def blank_lines(seen, fluxes, *results):
     return np.where(seen, fluxes, np.nan)
 
 
+def aon_threshold(emission_config):
+    """`aon_threshold` of the emission line list (measurement_settings): lines below this amplitude/noise count as not detected"""
+    return float(((emission_config or {}).get('measurement_settings') or {}).get('aon_threshold', 4.0))
+
+
+def detected_emission(matrix, weights, aon, goodpixels, threshold):
+    """
+    Model spectrum of the detected lines only: those with amplitude/noise `aon` of at least `threshold`. A line without a
+    value (NaN: not observed) is not detected.
+    matrix, weights : of the pPXF fit, with the lines as the last columns; aon : one per line. Zero outside `goodpixels`,
+    as the model of all lines.
+    """
+    aon = np.asarray(aon, float)
+    n = len(aon)
+    found = aon >= threshold                                          # False for NaN
+    model = np.zeros(len(matrix))
+    if n and found.any():
+        good = np.asarray(goodpixels, int)
+        model[good] = np.asarray(matrix, float)[good, -n:] @ np.where(found, np.asarray(weights, float)[-n:], 0.0)
+    return model
+
+
+def subtract_detected(spectra, emission, results):
+    """
+    `spectra` (one per row) less the detected emission lines, for the line strengths. A fitted line that is not detected is
+    noise or template mismatch; subtracting it moves the indices.
+    results : per row the dictionary of the fit with 'emission_detected'. A row without it (no fit) takes `emission`, which
+    is NaN there or empty.
+    """
+    out = np.array(spectra, float)
+    for i in range(len(out)):
+        model = (results[i] or {}).get('emission_detected') if i < len(results) else None
+        out[i] -= emission[i] if model is None else model
+    return out
+
+
 def switch_on(configs, key, default=1):
     """a switch of the parameter file: 1/0, true/false, or the same as text ("0", "False", "no", "off")"""
     value = (configs or {}).get(key, default)

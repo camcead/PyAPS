@@ -29,7 +29,7 @@ def _read_table(outpath, headname):
     y = np.array(table_hdu[1].data.Y[idx_inside])
     flux = np.array(table_hdu[1].data.FLUX[idx_inside])
     bin_num_long = np.array(table_hdu[1].data.BIN_ID[idx_inside])
-    ubins = np.unique(np.abs(np.array(table_hdu[1].data.BIN_ID)))
+    ubins = np.unique(bin_num_long)
     pixelsize = table_hdu[0].header['PIXSIZE']
     return x, y, flux, bin_num_long, ubins, pixelsize
 

@@ -1441,7 +1441,7 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
     priHDU = fits.PrimaryHDU()
 
     # Prepare spectra arrays
-    cleaned_spectrum = spectra - emi_bestfit  # Emission-subtracted spectrum
+    cleaned_spectrum = aps_line_flux.subtract_detected(spectra, emi_bestfit, mc_results)  # less the detected lines only
     emissionSubtractedBestfit = bestfit - emi_bestfit  # Stellar continuum only
 
     cols = []
@@ -1469,6 +1469,8 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
     aps_line_flux.write_switches(dataHDU.header, configs)
     dataHDU.header['APSEMIV'] = ('pPXF_v1.0', 'PyAPS (MOS) EMIPPXF wrapper version')
     dataHDU.header['CSB_EMI'] = (configs['stitched'], 'Combines Spectral Bands Status for EMIPPXF')
+    dataHDU.header['AONMIN'] = (aps_line_flux.aon_threshold(emission_config), 'Lines below this AON stay in FLUX_CLEAN_EMI')
+    dataHDU.header['COMMENT'] = 'FLUX_CLEAN_EMI = FLUX_EMI less the lines with AON >= AONMIN'
 
     # UPDATED: Add per-line kinematics info to spectra header too
     dataHDU.header['PER_LINE_KIN'] = (True, 'Per-line kinematics used (no global V/Sigma)')
@@ -2888,6 +2890,8 @@ def run_ppxf_emi_mos(templates, emi_template, emi_template_unbroadened, log_bin_
                                                 [(line_wavelengths or {}).get(name, np.nan) for name in line_names])
             seen = aps_line_flux.lines_with_partners(seen, line_names, emission_fluxes, line_sigmas, line_wavelengths)
             emission_fluxes = aps_line_flux.blank_lines(seen, emission_fluxes, mc_results, formal_error)
+        mc_results["emission_detected"] = aps_line_flux.detected_emission(
+            pp.matrix, pp.weights, mc_results["aon"], goodpixels, emission_setup.get('aon_threshold', 4.0))
 
         return ({"stellar": stellar_sol, "emi": emi_sol},
                 combined_bestfit,
@@ -3052,7 +3056,7 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Templates, outdir, config
         'use_stellar_continuum': configs.get('USE_STELLAR_CONTINUUM', True),
         'fix_stellar_continuum': configs.get('FIX_STELLAR_CONTINUUM', False)
     }
-    emission_setup.update(aps_line_flux.switches(configs))   # as in the IFU module
+    emission_setup.update(aps_line_flux.switches(configs), aon_threshold=aps_line_flux.aon_threshold(emission_config))   # as in the IFU module
 
     # Check if emi wavelength range differs from stellar - SAME AS IFU
     emi_range_differs = False

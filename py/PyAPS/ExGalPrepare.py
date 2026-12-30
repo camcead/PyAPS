@@ -1895,7 +1895,7 @@ def define_voronoi_bins(
 
     This updated version supports use after a prior fixed-size spatial binning step.
     It preserves traceability to original spaxel IDs (aps_id) and assigns BIN_IDs to all
-    spaxels, even if they are outside the Voronoi-binned region (negative BIN_IDs).
+    spaxels, even if they are outside the Voronoi-binned region (negative BIN_IDs, never 0).
 
     Parameters
     ----------
@@ -2109,14 +2109,18 @@ def define_voronoi_bins(
         logging.info("No Voronoi-bins are requested/generated.")
         binNum, xNode, yNode, sn, nPixels = noBinning(x, y, snr, idx_inside)
 
-    # MODIFIED: Track pixels outside valid region with negative binNum
-    binNum_outside = find_nearest_voronoibin(x, y, idx_outside, xNode, yNode)
+    # Excluded spaxels keep the number of the nearest bin with a minus sign. There is no -0: bin 0 is left out of this search,
+    # else the spaxels next to it would count as its members. A patch with one bin has -1
+    if len(xNode) > 1:
+        binNum_outside = 1 + find_nearest_voronoibin(x, y, idx_outside, xNode[1:], yNode[1:])
+    else:
+        binNum_outside = np.ones(len(idx_outside), int)
     ubins = np.unique(binNum)
     nbins = len(ubins)
 
     binNum_long = np.full(len(x), np.nan)
     binNum_long[idx_inside] = binNum
-    binNum_long[idx_outside] = -1 * binNum_outside  # MODIFIED
+    binNum_long[idx_outside] = -binNum_outside
 
     # Check if aps_id is a list of lists (nested structure)
     # in that case we first flatten the outputs and then save the table

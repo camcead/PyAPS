@@ -40,7 +40,7 @@ def build_figure(outpath, headname, vminmax=(0.0, 1.0)):
     x = np.array(table_hdu[1].data.X[idx_inside]) * -1
     y = np.array(table_hdu[1].data.Y[idx_inside])
     bin_num_long = np.array(table_hdu[1].data.BIN_ID[idx_inside])
-    ubins = np.unique(np.abs(np.array(table_hdu[1].data.BIN_ID)))
+    ubins = np.unique(bin_num_long)
     pixelsize = table_hdu[0].header['PIXSIZE']
 
     result = np.array(fits.open(outpath + headname + '_ppxf.fits')[1].data.LAMBDA_R)

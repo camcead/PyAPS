@@ -339,7 +339,9 @@ kinematic_settings = {
     "emi_moments": 2
 }
 
-# Line measurement settings (unchanged)
+# Line measurement settings
+# aon_threshold: amplitude/noise from which a line counts as detected. Only detected lines are subtracted from the spectrum
+# before the line strengths are measured (IFU and MOS). 0: all fitted lines are subtracted.
 measurement_settings = {
     "measure_fluxes": True,
     "measure_ew": True,

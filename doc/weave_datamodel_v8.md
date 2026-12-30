@@ -1028,8 +1028,8 @@ Each index includes an **ERR_*INDX*** error column.
 | **FLUX_GAND** (**FLUX_EMI**) | float[NW] | - | ADU | Log-binned spectrum |
 | **ERROR_GAND** (**ERROREMI**) | float[NW] | - | ADU | Error array |
 | **MODEL_GAND** (**MODEL_EMI**) | float[NW] | - | ADU | Full model (continuum+lines) |
-| **EMISSION_GAND** (**EMISSION_EMI**) | float[NW] | - | ADU | Emission line spectrum |
-| **FLUX_CLEAN_GAND** (**FLUX_CLEAN_EMI**) | float[NW] | - | ADU | Emission-cleaned spectrum |
+| **EMISSION_GAND** (**EMISSION_EMI**) | float[NW] | - | ADU | Model of all fitted emission lines |
+| **FLUX_CLEAN_GAND** (**FLUX_CLEAN_EMI**) | float[NW] | - | ADU | Spectrum less the detected emission lines (`AON` at least `AONMIN` of the header; up to version 2.0 less all fitted lines). The line strengths are measured on it |
 | **MODEL_CLEAN_GAND** (**MODEL_CLEAN_EMI**) | float[NW] | - | ADU | Continuum-only model |
 | **GOODPIX_GAND** (**GOODPIX_EMI**) | int[NW] | - | - | Good pixel mask |
 

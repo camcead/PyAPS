@@ -616,7 +616,9 @@ def loadData(self):
         print("  Warning: 'PIXSIZE' not found. Using default 0.20")
         self.pixelsize = 0.20
 
-    _, idxConvertShortToLong = np.unique(np.abs(self.table.BIN_ID), return_inverse=True)
+    # row of each spaxel in the tables per bin; excluded spaxels (negative numbers) show the bin they name, or bin 0 if there is no other
+    bins = np.unique(self.table.BIN_ID[self.table.BIN_ID >= 0])
+    idxConvertShortToLong = np.minimum(np.searchsorted(bins, np.abs(self.table.BIN_ID)), max(len(bins) - 1, 0))
 
     # ==============================
     # Read binned spectra (PATCH_BINSPEC)

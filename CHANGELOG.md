@@ -23,6 +23,8 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - **Redrock, all modes:** the settings measured on objects with public redshifts. On 503 held-back LR objects: right 292 -> 366, wrong without a
   warning 172 -> 24. For MOS, CHI2 and DELTACHI2 are on another scale than before. `doc/aps_rr.md`
 - **Emission lines and stellar kinematics (IFU and MOS):** widths, fluxes and errors corrected; some columns change meaning. H-alpha and [N II] in high-resolution products.
+- **Line strengths (IFU and MOS):** only emission lines with amplitude/noise of at least `aon_threshold` (4, in the emission line list) are subtracted
+  before the indices are measured. Before, every fitted line was subtracted, detected or not. All indices near a line change.
 - **IFU cubes:** arm cubes of different size, places of fibres, noise of summed spaxels, bins.
 - **FERRE:** incomplete runs are never merged; calibrated errors; new meaning of `FLAG_FR`; metallicity columns `MH`.
 - **Stages without any result** are marked: `APSQFLAG` is then not 0 and `APSEMPTY` names them. The job still ends well.
@@ -52,6 +54,18 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 - Redrock: `rr_dust star|all`: Galactic dust in the templates (a fitted E(B-V) with the SFD map value as a prior of bounded weight, so that a wrong map near the Galactic plane does not decide the answer). Without it the tied solver took reddened stars for QSOs at high redshift. On by default.
 - Redrock: `rr_range_prior`: classes compared by chi2 + 2 ln(redshift range searched), so that a faint star does not lose to the many more trials of the other classes. On by default.
 - Redrock: header keys that say how a product was made (`RRPROF`, `RRSOLVER`, ...); the options of one call no longer act on later calls; the tied solver also runs for one arm; the CCD step is never put on a telluric band; fallback conflicts are marked whatever the chi2 gap; `rr_swap_rule none` keeps bit 20.
+
+### Fixed (line strengths and excluded spaxels, 2026-12-30)
+
+- **Lines that are not detected are no longer subtracted before the line strengths (IFU and MOS).** `FLUX_CLEAN_EMI`, the spectrum of the line-strength step, was the
+  spectrum less every fitted line. In galaxies without emission the fit takes up noise and template mismatch with weak lines, and their subtraction moved the
+  indices (medians in three galaxies: HdA -0.64, Mgb -0.34, Fe5270 -0.40 Angstrom). Now it is less the lines whose `AON_<line>` is at least `aon_threshold` of
+  `configs/ExGal_configs/ppxf-emission-lines.yaml` (4.0, not changed). That setting was only written to the products before. No new parameter. A line with `AON` NaN (not
+  observed) is not subtracted. `EMISSION_EMI` and `MODEL_EMI` still hold all fitted lines; `MODEL_CLEAN_EMI` is the continuum as before. The header has the threshold as
+  `AONMIN`. `aon_threshold` 0 gives the former result. A line that is present but below the threshold stays in the index: see `doc/aps_ifu_ExGal.md`. Tests: `tests/test_line_tables.py`.
+- **IFU: excluded spaxels next to Voronoi bin 0 counted as its members.** Excluded spaxels carry minus the number of the nearest bin, and minus 0 is 0. They now
+  take the nearest of the other bins (-1 if there is only one bin), so `BIN_ID` of an excluded spaxel is always negative. The bin spectra never held these spaxels;
+  `BIN_ID`, `NSPAX` of bin 0 in patches with spatial pre-binning, and the maps change, where there are such spaxels (none in the 141 patches checked). Tests: `tests/test_ifu_binning.py`.
 
 ### Fixed (stages without any result, 2026-12-30)
 

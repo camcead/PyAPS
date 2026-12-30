@@ -1121,6 +1121,8 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
                                                 [(line_wavelengths or {}).get(name, np.nan) for name in line_names])
             seen = aps_line_flux.lines_with_partners(seen, line_names, emission_fluxes, line_sigmas, line_wavelengths)
             emission_fluxes = aps_line_flux.blank_lines(seen, emission_fluxes, mc_results, formal_error)
+        mc_results["emission_detected"] = aps_line_flux.detected_emission(
+            pp.matrix, pp.weights, mc_results["aon"], goodpixels, emission_setup.get('aon_threshold', 4.0))
 
         return ({"stellar": stellar_sol, "emi": emi_sol},
                 combined_bestfit,
@@ -4216,10 +4218,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
             ffits.append('False')
 
     # AoN values
-    if emission_config and 'measurement_settings' in emission_config:
-        default_aon = emission_config['measurement_settings'].get('aon_threshold', 4.0)
-    else:
-        default_aon = 4.0
+    default_aon = aps_line_flux.aon_threshold(emission_config)
     aons = [default_aon] * nlines_all
 
     # ========================
@@ -4423,8 +4422,8 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
     cols.append(fits.Column(name='MODEL_EMI', unit=flux_unit_str, format=str(npix) + 'D', array=bestfit))
     cols.append(fits.Column(name='EMISSION_EMI', unit=flux_unit_str, format=str(npix) + 'D', array=emi_bestfit))
 
-    # Calculate emission-subtracted spectrum
-    flux_clean = np.transpose(spectra) - emi_bestfit
+    # The spectrum for the line strengths: less the detected lines only
+    flux_clean = aps_line_flux.subtract_detected(np.transpose(spectra), emi_bestfit, mc_errors)
     model_clean = bestfit - emi_bestfit
     cols.append(fits.Column(name='FLUX_CLEAN_EMI', unit=flux_unit_str, format=str(npix) + 'D', array=flux_clean))
     cols.append(fits.Column(name='MODEL_CLEAN_EMI', unit=flux_unit_str, format=str(npix) + 'D', array=model_clean))
@@ -4441,6 +4440,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
     specHDU.header['PPXF_V'] = (PPXF_VERSION, 'PPXF version')
     specHDU.header['APSVERS'] = (APSVERS, 'APS version')
     aps_line_flux.write_switches(specHDU.header, configs)
+    specHDU.header['AONMIN'] = (default_aon, 'Lines below this AON stay in FLUX_CLEAN_EMI')
     specHDU.header['CSB_EMI'] = (configs['stitched'], 'Spectral Bands Status')
 
     # Statistics
@@ -4457,7 +4457,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
 
     # Comments about structure
     specHDU.header['COMMENT'] = 'EMISSION_EMI contains fitted emission line model'
-    specHDU.header['COMMENT'] = 'FLUX_CLEAN_EMI = FLUX_EMI - EMISSION_EMI'
+    specHDU.header['COMMENT'] = 'FLUX_CLEAN_EMI = FLUX_EMI less the lines with AON >= AONMIN'
     specHDU.header['COMMENT'] = f'Main table has columns for ALL {nlines_all} lines'
 
     for n_province, province in enumerate(configs['infiles']):
@@ -4828,7 +4828,7 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Data, LSF_Template, outdi
     # EMI_LSF_FULL (default): the line templates of every kind of fit have the width of the data, so SIGMA_<line> is the
     # dispersion of the gas. 0: as before, lines of no width in the fits with a fixed or no stellar continuum (the
     # default settings), so SIGMA_<line> holds the instrumental width too, with a lower limit of half the stellar SIGMA.
-    emission_setup.update(aps_line_flux.switches(configs), z=float(Z_IN))
+    emission_setup.update(aps_line_flux.switches(configs), z=float(Z_IN), aon_threshold=aps_line_flux.aon_threshold(emission_config))
     emi_lsf_full = 'sigma_min' in emission_setup
 
 

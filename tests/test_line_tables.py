@@ -9,8 +9,8 @@ C = 299792.458
 WAVES = {"Hb": 4861.3, "O3": 5006.8}
 
 
-def _spectrum(emi, gap):
-    """H-beta and [O III] of flux 100 each, sigma 80 km/s; good pixels without `gap` (Angstrom)"""
+def _spectrum(emi, gap, fluxes=None):
+    """H-beta and [O III] of flux 100 each (or `fluxes`), sigma 80 km/s; good pixels without `gap` (Angstrom)"""
     velscale, ratio, fwhm = 25.0, 2, 1.5
     log_lam = np.arange(np.log(4750.0), np.log(5150.0), velscale / C)
     log_t = np.arange(log_lam[0] - 0.012, log_lam[-1] + 0.012, velscale / C / ratio)
@@ -19,18 +19,18 @@ def _spectrum(emi, gap):
                                           subtract_template_lsf=False)[0]
     noise = np.full(len(lam), 0.3)
     flux = np.random.default_rng(3).normal(0, noise)
-    for wave in WAVES.values():
+    for name, wave in WAVES.items():
         width = np.hypot(fwhm / 2.3548, 80.0 * wave / C)
-        flux += 100.0 / np.sqrt(2 * np.pi) / width * np.exp(-0.5 * ((lam - wave) / width) ** 2)
+        flux += (fluxes or {}).get(name, 100.0) / np.sqrt(2 * np.pi) / width * np.exp(-0.5 * ((lam - wave) / width) ** 2)
     good = np.flatnonzero((lam < gap[0]) | (lam > gap[1]))
     setup = {"emi_moments": 2, "use_stellar_continuum": True, "fix_stellar_continuum": True, "sigma_min": 1.0, "z": 0.0}
     return velscale, ratio, log_lam, log_t, lines, flux, noise, good, setup
 
 
-def _fit(which, gap, configs, tmp_path):
+def _fit(which, gap, configs, tmp_path, fluxes=None, threshold=4.0):
     emi = pytest.importorskip("PyAPS.IFUExGalEMIPPXF")
-    velscale, ratio, log_lam, log_t, lines, flux, noise, good, setup = _spectrum(emi, gap)
-    setup.update(aps_line_flux.switches(configs))
+    velscale, ratio, log_lam, log_t, lines, flux, noise, good, setup = _spectrum(emi, gap, fluxes)
+    setup.update(aps_line_flux.switches(configs), aon_threshold=threshold)
     ties, start = {"tie_all": False, "a": ["Hb"], "b": ["O3"]}, np.array([0.0, 100.0])
     stars = np.ones((len(log_t), 1))
     if which == "IFU":
@@ -50,7 +50,7 @@ def test_a_line_in_a_gap_is_nan_everywhere(which, tmp_path):
     assert np.isnan(fluxes[0]) and fluxes[1] == pytest.approx(100.0, rel=0.05)
     for table in (mc, formal):
         for key, values in table.items():
-            if key not in ("stellar", "emi"):
+            if key not in ("stellar", "emi", "emission_detected"):
                 assert np.isnan(values[0]), key
                 assert np.isfinite(values[1]), key
     fluxes = _fit(which, (4850.0, 4868.0), {"EMI_UNOBSERVED_NAN": 0}, tmp_path)[0]
@@ -179,3 +179,36 @@ def test_headers_say_which_corrections_were_on():
     aps_line_flux.write_switches(meta, None, stars=True)
     assert meta["SWRVSLSF"][0] == 1 and meta["SWFERLSF"][0] == 1 and "SWFLXABS" not in meta
     assert all(len(comment) <= 47 for _, comment in [*aps_line_flux.SWITCHES.values(), *aps_line_flux.STAR_SWITCHES.values()])
+
+
+@pytest.mark.parametrize("which", ["IFU", "MOS"])
+def test_only_detected_lines_are_subtracted(which, tmp_path):
+    """The spectrum of the line strengths is less the lines of amplitude/noise at or above aon_threshold, and no others"""
+    emi = pytest.importorskip("PyAPS.IFUExGalEMIPPXF")
+    velscale, ratio, log_lam, log_t, lines, flux, noise, good, setup = _spectrum(emi, (0.0, 1.0), {"Hb": 3.0, "O3": 100.0})
+    lam = np.exp(log_lam)
+
+    def model(threshold):
+        fluxes, mc, _ = _fit(which, (0.0, 1.0), {}, tmp_path, {"Hb": 3.0, "O3": 100.0}, threshold)
+        return mc["emission_detected"], mc["aon"], fluxes
+
+    detected, aon, fluxes = model(4.0)
+    assert 0 < aon[0] < 4.0 < aon[1]
+    near_hb, near_o3 = np.abs(lam - WAVES["Hb"]) < 20, np.abs(lam - WAVES["O3"]) < 20
+    assert (np.abs(detected[near_hb]) < 1e-9).all()                                             # fitted, not detected: stays
+    step = np.gradient(lam)
+    assert (detected * step)[near_o3].sum() == pytest.approx(fluxes[1], rel=0.01)
+    everything = model(0.0)[0]
+    assert (everything * step)[near_hb].sum() == pytest.approx(fluxes[0], rel=0.01)
+    assert model(aon[1] + 1.0)[0].any() == False                                           # noqa: E712
+    clean = aps_line_flux.subtract_detected(np.array([flux, flux]), np.array([everything, everything]),
+                                            [{"emission_detected": detected}, {}])
+    assert np.allclose(clean[0], flux - detected) and np.allclose(clean[1], flux - everything)
+
+
+def test_the_threshold_comes_from_the_line_list():
+    assert aps_line_flux.aon_threshold({"measurement_settings": {"aon_threshold": 3}}) == 3.0
+    assert aps_line_flux.aon_threshold({}) == aps_line_flux.aon_threshold(None) == 4.0
+    assert not aps_line_flux.detected_emission(np.ones((5, 2)), [1.0, 1.0], [np.nan, 1.0], np.arange(5), 4.0).any()
+    model = aps_line_flux.detected_emission(np.ones((5, 3)), [9.0, 2.0, 3.0], [4.0, 1.0], np.arange(4), 4.0)
+    assert model.tolist() == [2.0, 2.0, 2.0, 2.0, 0.0]

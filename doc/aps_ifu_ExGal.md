@@ -774,6 +774,19 @@ Diagnostic figures are written to `outpath/figs_ExGal/`:
 
 ---
 
+### Line strengths: which emission lines are subtracted
+
+The indices are measured on `FLUX_CLEAN_EMI`: the spectrum less the emission lines that are detected. A line is detected if its amplitude/noise (`AON_<line>`) is at
+least `aon_threshold` in `measurement_settings` of `configs/ExGal_configs/ppxf-emission-lines.yaml` (4.0). MOS and IFU use the same rule and the same file. The header of
+`*_emippxf_spec_BIN.fits` holds the value as `AONMIN`. With 0 every fitted line is subtracted, as up to version 2.0.
+
+- A fitted line below the threshold is mostly noise or template mismatch; subtracting it moves the indices of galaxies without emission.
+- Each line is judged alone. H-delta and H-gamma are weaker than H-beta and H-alpha, so with weak emission H-beta may be corrected while H-delta stays filled in.
+  With lines of known flux added to four low-resolution LIFU galaxies (S/N 20-60 per bin, H-beta equivalent width 1 Angstrom, case B ratios) H-beta was detected in
+  98 % of the bins, H-gamma in 48 % and H-delta in none. Where the line was not detected, HgA was 0.60 and HdA 0.39 Angstrom too low; at 3 Angstrom H-delta was detected
+  in 52 % of the bins, and HdA was 0.98 too low in the others. **Compare `AON_Hd_4101.73`, `AON_Hg_4340.46` and `AON_Hbeta_4861.32` before using HdA, HdF, HgA or HgF of a spectrum with emission.**
+- `EMISSION_EMI` holds all fitted lines, detected or not. `FLUX_EMI - EMISSION_EMI` gives the spectrum with all of them removed.
+
 ### Line strengths: broadening to the LIS resolution and `FWHM_FLAG`
 
 With `RESOLUTION = ADAPTED` (the default of the shipped configs) each cleaned spectrum is convolved to the LIS resolution `CONV_COR` (8.4 A FWHM) before the indices are measured. The extra Gaussian at each wavelength has FWHM `sqrt(CONV_COR^2 - LSF(wave)^2 - (sigma_v * wave / c * 2.355)^2)`; where the instrument plus the velocity dispersion are already wider than `CONV_COR` the extra width is set to zero (`LS_RESOLUTION_MODE = SKIP_NEGATIVE`). The width in pixels is `FWHM / 2.355 / dlambda` with the local pixel step of the (linear) wavelength grid (`fwhm_to_sigma_pixels`); before 2026-11-06 the pixel of the log grid was used by mistake. Because the width changes with wavelength, the convolution is `PyAPS.aps_ls_broaden.broaden_variable_sigma` (NumPy only, kernel +-4 sigma of the local width, spectrum continued with its edge pixel); it does not depend on the pPXF or SciPy version. Columns `FWHM_FLAG` of `*_ls_ADAPTED.fits`:

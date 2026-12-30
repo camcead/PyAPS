@@ -207,3 +207,20 @@ def test_where_too_few_bins_would_remain_a_quarter_of_the_target_is_tried():
     assert limit == 2.5 and merged == 1 and len(np.unique(out)) == 5
     out, merged, limit = ExGalPrepare.merge_small_bins_to_target(bins, x, y, snr_of, 5.0)
     assert limit == 2.5 and merged == 1                               # the first limit is enough: no second try
+
+
+@pytest.mark.parametrize("several", [True, False])
+def test_an_excluded_spaxel_is_in_no_bin(tmp_path, several):
+    """Excluded spaxels carry the negative number of a bin. Bin 0 has no negative number: those next to it take the next bin."""
+    x, y = np.arange(12.0), np.zeros(12)
+    inside = np.array([3, 4, 8, 9]) if several else np.array([3])
+    outside = np.setdiff1d(np.arange(12), inside)
+    blank = np.zeros(12)
+    bins = ExGalPrepare.define_voronoi_bins(
+        0, np.arange(12) + 1, np.array(["t"] * 12), np.array(["c"] * 12), x, y, blank, blank, np.zeros(12, int), blank, blank,
+        np.ones(12), np.ones(12), 1.0, np.ones(12), None, 0.0, inside, outside, "x", str(tmp_path) + "/",
+        {"CONFIG_FILE": "test", "infiles": []})
+    table = fits.getdata(tmp_path / "x_table.fits", 1)
+    assert table["BIN_ID"][inside].tolist() == bins.tolist() == list(range(len(inside)))
+    assert (table["BIN_ID"][outside] < 0).all()
+    assert table["BIN_ID"][[0, 6, 11]].tolist() == ([-1, -1, -3] if several else [-1, -1, -1])
