@@ -203,6 +203,10 @@ MIN_SNR adaptive: 0.3142  (z=0.0923  N_spaxels=5494  SNR p2=0.314  p50=4.821  p9
 
 If `SPBIN_SIZE_EXGAL > 0` in the config, spaxels are first grouped into square spatial bins of side `SPBIN_SIZE_EXGAL` arcsec before Voronoi tessellation. This reduces the number of input points for Voronoi and co-adds nearby spaxels to boost S/N.
 
+Where some spaxels of a bin have no data at a wavelength, the sum of the others is scaled to the light of the whole bin (median flux of each
+spaxel where all have data) and the error gets the same factor, so flux and error stay consistent. A pixel is without data only if no spaxel has any
+(`ExGalPrepare.coadd_spectra`; spatial and Voronoi bins, ExGal and Gal).
+
 The binning is done by `ExGalPrepare.spatial_bin_with_provenance()`, which optionally applies a surface brightness flux filter before binning. The flux filter removes low-SB outer spaxels using one of four modes (`safe`, `transition`, `percentile`, `none`) controlled by `SB_FILTER_MODE` in the config.
 
 After binning, `define_voronoi_bins()` runs Voronoi tessellation on the spatial bin centres, targeting `TARGET_SNR` per bin. If `TARGET_SNR` is `"None"` in the config, it is auto-set to the nearest reference value in `[20, 30, 40]` based on the 90th percentile of the spatial-bin SNR distribution.

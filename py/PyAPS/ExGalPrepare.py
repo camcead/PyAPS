@@ -844,6 +844,43 @@ def adaptive_flux_filter(
         )
 
 
+# A pixel with an error above this has no data: masked pixels get aps_constants.large_error. The fits drop pixels at the
+# same limit (IFUExGalPrepare.MaskGaps).
+NO_DATA_ERROR = 0.95 * np.sqrt(aps_constants.large_error)
+
+
+def coadd_spectra(spec, error):
+    """Sum of the spectra of one bin and its error. ``spec``, ``error`` : (n_wave, n_members), error = standard deviation.
+
+    Where only some members have data, the sum is that of the members with data times the factor that stands for the
+    light of the others, and the error has the same factor. The light of a member is its median flux over the wavelengths
+    where all have data; without such a level (too few common pixels, or no light above the noise) every member counts the
+    same. Where all have data this is the plain sum with the errors in quadrature. Where none has, the error stays above
+    NO_DATA_ERROR, so the pixel is still one without data.
+    """
+    flux = np.nansum(spec, axis=1)
+    err = np.sqrt(np.sum(error ** 2, axis=1))
+    usable = np.isfinite(spec) & (error < NO_DATA_ERROR)
+    present = usable.sum(axis=1)
+    members = spec.shape[1]
+    partial = (present > 0) & (present < members)
+    if not partial.any():
+        return flux, err
+
+    here = usable[partial]
+    factor = members / present[partial]
+    common = present == members
+    if common.sum() >= 100:
+        light = np.median(spec[common], axis=0)
+        variance = 1.57 * np.median(error[common] ** 2, axis=0) / common.sum()       # of a median
+        seen = here @ light
+        known = (seen > 5 * np.sqrt(here @ variance)) & (light.sum() > 5 * np.sqrt(variance.sum()))
+        factor[known] = light.sum() / seen[known]
+    flux[partial] = factor * np.where(here, spec[partial], 0.0).sum(axis=1)
+    err[partial] = factor * np.sqrt((np.where(here, error[partial], 0.0) ** 2).sum(axis=1))
+    return flux, err
+
+
 def spatial_bin_with_provenance(
     cube,
     bin_size,
@@ -1369,8 +1406,7 @@ def spatial_bin_with_provenance(
             bin_spec[:, i] = spec_valid[:, mask].flatten()
             bin_error[:, i] = error_valid[:, mask].flatten()
         else:
-            bin_spec[:, i] = np.sum(spec_valid[:, mask], axis=1)
-            bin_error[:, i] = np.sqrt(np.sum(error_valid[:, mask] ** 2, axis=1))
+            bin_spec[:, i], bin_error[:, i] = coadd_spectra(spec_valid[:, mask], error_valid[:, mask])
 
     if verbose:
         ExGalutil.prettyOutput_Done(
@@ -2465,9 +2501,7 @@ def voronoi_binning(binNum, spec, error):
             av_spec = spec[:, k]
             av_err_spec = error[:, k]
         else:
-            av_spec = np.nansum(spec[:, k], axis=1)
-            # error holds standard deviations: add them in quadrature
-            av_err_spec = np.sqrt(np.sum(error[:, k] ** 2, axis=1))
+            av_spec, av_err_spec = coadd_spectra(spec[:, k], error[:, k])
 
         bin_data[:, i] = np.ravel(av_spec)
         bin_error[:, i] = np.ravel(av_err_spec)
