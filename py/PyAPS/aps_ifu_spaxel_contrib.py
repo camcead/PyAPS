@@ -63,6 +63,7 @@ see that module's own `contributing_fibre_positions()`):
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -143,7 +144,9 @@ def resolve_single_exposure_files(start_path):
 
 def read_fibtable_positions(path):
     """NSPEC/RA/Dec/status/targuse straight from one file's own FIBTABLE
-    extension — the same columns `aps_utils.gen_targlist`'s MOS/MOSLIFU/
+    extension. The position is FIBRERA/FIBREDEC, where the fibre was and where CPS puts its light in the cube;
+    TARGRA/TARGDEC (the position asked for, up to several arcsec away) only when a file lacks them, or for the
+    former behaviour with the environment variable APS_LSF_FIBRE_POSITION=TARG. Otherwise the same columns `aps_utils.gen_targlist`'s MOS/MOSLIFU/
     MOSMIFU branch reads (`Nspec`/`TARGRA`/`TARGDEC`/`STATUS`/`TARGUSE`),
     read directly here via a plain headers-plus-one-small-table open
     rather than routed through APSOB's own, far more expensive, full
@@ -154,8 +157,11 @@ def read_fibtable_positions(path):
             nspec = np.asarray(fib["NSPEC"], dtype=np.int64)
         except KeyError:
             nspec = np.asarray(fib["Nspec"], dtype=np.int64)
-        ra = np.asarray(fib["TARGRA"], dtype=np.float64)
-        dec = np.asarray(fib["TARGDEC"], dtype=np.float64)
+        have = {c.upper() for c in fib.columns.names}
+        asked = os.environ.get("APS_LSF_FIBRE_POSITION", "").strip().upper() == "TARG"
+        name = "FIBRE" if {"FIBRERA", "FIBREDEC"} <= have and not asked else "TARG"
+        ra = np.asarray(fib[name + "RA"], dtype=np.float64)
+        dec = np.asarray(fib[name + "DEC"], dtype=np.float64)
         status = np.char.strip(np.char.upper(np.asarray(fib["STATUS"]).astype(str)))
         targuse = np.char.strip(np.char.upper(np.asarray(fib["TARGUSE"]).astype(str)))
     return nspec, ra, dec, status, targuse

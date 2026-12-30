@@ -396,7 +396,7 @@ def get_column_unit(rec, colname):
         return None
 
 
-def apply_redshift_to_fwhm_corrected(fwhm_funcs, z_input):
+def apply_redshift_to_fwhm_corrected(fwhm_funcs, z_input, rest_wavelengths=False):
     """
     Apply redshift correction to FWHM interpolation functions.
 
@@ -414,6 +414,10 @@ def apply_redshift_to_fwhm_corrected(fwhm_funcs, z_input):
         Single FWHM function OR list of FWHM interpolation functions from apsobj.get_fwhm()
     z_input : float or array-like
         Redshift value(s). If array, uses z_input[0]
+    rest_wavelengths : bool
+        True: the returned function takes rest-frame wavelengths and gives F(lambda (1 + z)) / (1 + z), F being
+        the measured curve, a function of the observed wavelength. False: F(lambda) / (1 + z), which reads the
+        curve at the wrong wavelength when lambda is in the rest frame (kept for the callers not changed yet).
 
     Returns
     -------
@@ -453,7 +457,7 @@ def apply_redshift_to_fwhm_corrected(fwhm_funcs, z_input):
                 Redshift-corrected interpolation function.
 
                 This applies the same transformation as your original code:
-                - Input wavelengths are used directly (no transformation)
+                - Input wavelengths are used directly, unless rest_wavelengths is set
                 - FWHM values are divided by (1 + z)
 
                 Parameters
@@ -469,8 +473,8 @@ def apply_redshift_to_fwhm_corrected(fwhm_funcs, z_input):
 
                 input_wavelengths = np.atleast_1d(input_wavelengths)
 
-                # Get FWHM at input wavelengths (no wavelength transformation)
-                original_fwhm = func(input_wavelengths)
+                # The curve is a function of observed wavelength
+                original_fwhm = func(input_wavelengths * z_factor if rest_wavelengths else input_wavelengths)
 
                 # Apply same transformation as your original code: FWHM / (1 + z)
                 corrected_fwhm = original_fwhm / z_factor

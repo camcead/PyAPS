@@ -180,6 +180,15 @@ lsf_values = targs_lsf[0](gal_targ["wave"])
 
 This returns an array of FWHM values in Å at each observed wavelength pixel. RVS and FERRE receive this array directly and use it to match template resolution to data resolution. There is no need for an `LSF_Config_*` text file lookup as in ExGal.
 
+Both codes broaden their models by `sqrt(data² − template²)` (FWHM), the module `aps_ifu_star_lsf`. Until 2026-12-29 they were given the curve but did not use it.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `RVS_LSF` | `1` | a resolution matrix for each arm. The RVS templates have FWHM 1.5 Å (LIFU LR), 0.3 Å (LIFU HR), 1.0 and 0.2 Å (mIFU). Without mIFU templates in the library the MOS ones are used (logged). `0`: templates as they are |
+| `FERRE_LSF` | `1` | `LSF = 14` of ferre.x with a file `<bin>.lsf<grid>`. The FWHM of a grid is read from its header (`FWHM:1.8`); a grid that does not say it is used as it is. `0`: grids as they are |
+
+Where the data are sharper than the templates the model cannot be matched; the log says for how much of the spectrum.
+
 `lsf_values` above is the single global curve — as of v1.9 this is only what RVS/FERRE fall back to when `spaxel_weighted_lsf` is off (or for any bin `bucket_lsf_for_voronoi_bins` couldn't assign a real bucket to). When it's on (the default — see [Section 11](#11-configuration-file-reference)'s `SPAXEL_WEIGHTED_LSF` entry, and `aps_ifu_ExGal.md`'s own [Section 11](../aps_ifu_ExGal.md#11-spaxel-weighted-lsf-and-resolution-buckets) for the full mechanism, identical here), `ifu_Gal_prepare` also builds `bin_to_bucket`/`lsf_by_bucket` the same way `ifu_ExGal_prepare` builds `bin_to_bucket`/`LSF_Data_by_bucket` — the one difference is that RVS/FERRE consume plain evaluated arrays (matching `lsf_values`'s own convention), not callables, so each bucket's curve is evaluated on `gal_targ["wave"]` once up front rather than passed as a function.
 
 ### 6.4 Adaptive MIN_SNR for Gal

@@ -23,7 +23,7 @@ from matplotlib.patches import Rectangle
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from scipy.spatial import Voronoi, cKDTree, voronoi_plot_2d
 
-from PyAPS import aps_cube_corrections
+from PyAPS import aps_cube_corrections, aps_line_flux
 from PyAPS.apsPlot.exgal_prepare import (
     plot_all,
     plot_preparation_summary,
@@ -314,6 +314,48 @@ def bin_error_correction(infiles, aps_id_to_bin, configs, headname, outpath):
     return factors
 
 
+SFD_MIN_LATITUDE = 5.0       # degrees. Closer to the plane SFD98 was not corrected for point sources and is no measurement
+SFD_RELATIVE_ERROR = 0.16    # accuracy the authors give for the rest of the sky
+
+
+def record_sfd(configs, ra, dec, ebv, aps_ids=None):
+    """
+    Remember the SFD values that were applied, for the EBMV columns and headers of the products, and which of them are at
+    |b| < 5 deg, where the map is not reliable. The correction itself is not changed.
+
+    ra, dec : degrees (ICRS), ebv : E(B-V) in mag; one value (IFU patch) or one per target, then with `aps_ids` (MOS)
+    """
+    from astropy.coordinates import SkyCoord
+    ra, dec, ebv = (np.atleast_1d(np.asarray(x, float)) for x in (ra, dec, ebv))
+    low = np.zeros(len(ebv), bool)
+    known = np.isfinite(ra) & np.isfinite(dec)
+    low[known] = np.abs(SkyCoord(ra[known], dec[known], unit='deg').galactic.b.deg) < SFD_MIN_LATITUDE
+    configs['EBmV_LOW_LATITUDE'] = int(low.sum())
+    if aps_ids is None:
+        configs['EBmV_SFD'] = (float(ebv[0]), bool(low[0]))
+    else:
+        configs['EBmV_SFD'] = {int(i): (float(e), bool(b)) for i, e, b in zip(aps_ids, ebv, low)}
+    if low.any():
+        print(f"WARNING: {low.sum()} of {len(low)} E(B-V) values are at |b| < {SFD_MIN_LATITUDE:.0f} deg, where the SFD map is "
+              f"not reliable (up to {np.nanmax(ebv[low]):.2f} mag applied); header EBMVFLAG = 1")
+
+
+def ebmv_columns(configs, rows):
+    """
+    EBMV and ERR_EBMV of the emission-line tables: the Galactic E(B-V) the spectra were corrected for, and its error.
+    rows : number of bins (IFU) or the APS_ID of each row (MOS). The error is NaN where the SFD map is not reliable and
+    for a value set in the parameter file. No correction: 0 and 0. Not known: NaN.
+    """
+    n = rows if np.isscalar(rows) else len(rows)
+    applied, sfd = configs.get('EBmV_APPLIED', 'OFF'), configs.get('EBmV_SFD')
+    if sfd is None:
+        value = 0.0 if applied == 'OFF' else np.nan if isinstance(applied, str) else float(applied)
+        return np.full(n, value), np.full(n, 0.0 if applied == 'OFF' else np.nan)
+    each = [sfd] * n if isinstance(sfd, tuple) else [sfd.get(int(i), (np.nan, False)) for i in rows]
+    value = np.array([e for e, _ in each], float)
+    return value, np.where([low for _, low in each], np.nan, SFD_RELATIVE_ERROR * value)
+
+
 def write_ebmv_header(header, configs):
     """Stamp the actually-applied Galactic extinction correction into a
     FITS header -- shared by PPXF/EMIPPXF/LS output HDUs so the same
@@ -336,8 +378,12 @@ def write_ebmv_header(header, configs):
     """
     applied = configs.get('EBmV_APPLIED', 'OFF')
     write_cube_header(header, configs)
+    aps_line_flux.write_switches(header, configs)
     header['EBMVAPPL'] = (str(applied) if isinstance(applied, str) else applied,
                            'Galactic E(B-V) actually applied (SFD98+Fitzpatrick99)')
+    low = configs.get('EBmV_LOW_LATITUDE', 0)
+    header['EBMVFLAG'] = (int(low > 0), '1: SFD E(B-V) not reliable, |b| < 5 deg')
+    header['EBMVNLOW'] = (int(low), 'Number of E(B-V) values at |b| < 5 deg')
     if 'EBmV_APPLIED_MIN' in configs and 'EBmV_APPLIED_MAX' in configs:
         header['EBMVMIN'] = (configs['EBmV_APPLIED_MIN'], 'Min E(B-V) across this batch (MOS: per-target)')
         header['EBMVMAX'] = (configs['EBmV_APPLIED_MAX'], 'Max E(B-V) across this batch (MOS: per-target)')

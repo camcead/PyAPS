@@ -64,6 +64,7 @@ from PyAPS import IFUExGalEMIPPXF, IFUExGalLS, IFUExGalPPXF
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
 from PyAPS import ExGalPrepare as ExGalPrepare
 from PyAPS import ExGalutil
+from PyAPS import aps_line_flux
 from PyAPS.apsPlot.exgal_prepare import plot_all
 
 # re-export so callers can do: from PyAPS.aps_ifu_exgal import test_patch_table
@@ -575,6 +576,7 @@ def ifu_ExGal_prepare(
         print(f"  Extinction (auto, whole-patch): field centre "
               f"RA={_patch_ra:.5f} Dec={_patch_dec:.5f} -> "
               f"E(B-V)_SFD={extinction_kwargs['extinction_ebv_fixed']:.4f}")
+        ExGalPrepare.record_sfd(configs, _patch_ra, _patch_dec, extinction_kwargs['extinction_ebv_fixed'])
 
     if not extinction_kwargs['extinction_corr']:
         configs['EBmV_APPLIED'] = 'OFF'
@@ -1049,7 +1051,15 @@ def ifu_ExGal_prepare(
     # ==================================================================
     # LSF interpolators
     # ==================================================================
-    LSF_Data = apply_redshift_to_fwhm_corrected(targs_lsf, z_input[0])
+    # The spectra and templates are fitted in the rest frame, the calibration curves are FWHM against observed
+    # wavelength: every curve handed on is F(lambda_rest (1 + z)) / (1 + z). LSF_REST_FRAME = 0 gives the former
+    # behaviour (curves per bin not divided by 1 + z; all curves read at the rest wavelength).
+    rest_frame = aps_line_flux.switch_on(configs, "LSF_REST_FRAME")
+    LSF_Data = apply_redshift_to_fwhm_corrected(targs_lsf, z_input[0], rest_wavelengths=rest_frame)
+    if rest_frame:
+        aps_id_to_fwhm_func = {
+            aid: None if func is None else apply_redshift_to_fwhm_corrected(func, z_input[0], rest_wavelengths=True)
+            for aid, func in aps_id_to_fwhm_func.items()}
     LSF_raw  = np.genfromtxt(
         os.path.join(IFU_config_dir, "LSF-Config_" + configs["SSP_LIB"]),
         comments="#")
