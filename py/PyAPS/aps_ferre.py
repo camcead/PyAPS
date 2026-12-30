@@ -1081,24 +1081,32 @@ def ferrerun(path=None, ferre=None):
 
 FERRE_TIMEOUT_CODE = -9999        # return code of a ferre.x that was stopped at its time limit
 FERRE_TIME_BASE = 600.0           # seconds for one ferre.x run ...
-FERRE_TIME_PER_SPECTRUM = 60.0    # ... and for each spectrum in it (a normal one takes 10-30 s)
+FERRE_TIME_PER_SPECTRUM = 60.0    # ... for each spectrum in it (a normal one takes 10-30 s with a small grid)
+FERRE_TIME_PER_GB = 120.0         # ... and for each GB of template grid, which is read completely (minutes on a busy disk)
+FERRE_BIG_GRID_GB = 5.0           # the time per spectrum grows with the grid: twice as long at this size, three times at twice this
+
+
+def ferre_control_files(nmlfile, keys):
+    """values of the file entries ``keys`` (a regular expression) of a control file, as full paths"""
+    with open(nmlfile) as control:
+        names = re.findall(rf"^\s*(?:{keys})\s*=\s*'([^']+)'", control.read(), re.M)
+    return [os.path.join(os.path.dirname(nmlfile), name) for name in names]
 
 
 def ferre_time_limit(nmlfile):
-    """seconds one ferre.x run may take: PYAPS_FERRE_TIMEOUT, or from the number of spectra in its input"""
+    """seconds one ferre.x run may take: PYAPS_FERRE_TIMEOUT, or from the number of spectra and the size of the grid"""
     fixed = os.environ.get('PYAPS_FERRE_TIMEOUT')
     if fixed:
         return float(fixed)
-    spectra = 1
+    spectra, size = 1, 0.0
     try:
-        with open(nmlfile) as control:
-            found = re.search(r"^\s*PFILE\s*=\s*'([^']+)'", control.read(), re.M)
-        path = found.group(1)
-        with open(os.path.join(os.path.dirname(nmlfile), path)) as inputs:
+        with open(ferre_control_files(nmlfile, 'PFILE')[0]) as inputs:
             spectra = max(1, sum(1 for line in inputs if line.strip()))
-    except (OSError, AttributeError):
+        for header in ferre_control_files(nmlfile, r'SYNTHFILE\(\d+\)'):
+            size += os.path.getsize(os.path.splitext(header)[0] + '.unf') / 1e9
+    except (OSError, IndexError):
         pass
-    return FERRE_TIME_BASE + FERRE_TIME_PER_SPECTRUM * spectra
+    return FERRE_TIME_BASE + FERRE_TIME_PER_GB * size + FERRE_TIME_PER_SPECTRUM * spectra * (1 + size / FERRE_BIG_GRID_GB)
 
 
 def ferre_exe_worker(cmdstr):
@@ -1178,13 +1186,9 @@ def ferre_exe_worker(cmdstr):
 
         if stopped:
             # its output files are empty or incomplete: they must not pass for a result
-            m = re.match(r'^(?P<pixel>.+)\.nml(?P<grid>\d+)$', nml_filename) or \
-                re.match(r'^(?P<pixel>.+)\.nml_(?P<grid>.+)$', nml_filename)
-            if m:
-                for kind in ('opf', 'mdl', 'nrd'):
-                    for name in (f"{m.group('pixel')}.{kind}{m.group('grid')}", f"{m.group('pixel')}.{kind}_{m.group('grid')}"):
-                        if os.path.exists(os.path.join(work_dir, name)):
-                            os.remove(os.path.join(work_dir, name))
+            for path in ferre_control_files(nmlfile, 'OPFILE|OFFILE|SFFILE'):
+                if os.path.exists(path):
+                    os.remove(path)
             error_msg = f"FERRE stopped after {limit:.0f} s for {nml_filename}"
             print(f"\nERROR: {error_msg}")
             return (False, FERRE_TIMEOUT_CODE, error_msg)

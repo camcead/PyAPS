@@ -12,7 +12,7 @@ def fake_bin(tmp_path):
     exe.write_text("#!/bin/sh\n: > bin0000.opf1\nexec sleep 60\n")
     exe.chmod(0o755)
     (tmp_path / "bin0000.vrd").write_text("1 0 0 0\n")
-    (tmp_path / "bin0000.nml1").write_text("&LISTA\nPFILE='%s'\n /\n" % (tmp_path / "bin0000.vrd"))
+    (tmp_path / "bin0000.nml1").write_text("&LISTA\nPFILE='%s'\nOPFILE='%s'\n /\n" % (tmp_path / "bin0000.vrd", tmp_path / "bin0000.opf1"))
     return exe, tmp_path / "bin0000.nml1"
 
 
@@ -24,6 +24,27 @@ def test_ferre_is_stopped_at_its_time_limit(tmp_path, monkeypatch):
     assert time.time() - start < 30
     assert not ok and code == aps_ferre.FERRE_TIMEOUT_CODE and "stopped" in message
     assert not os.path.exists(tmp_path / "bin0000.opf1")
+
+
+def test_incomplete_mos_results_are_removed(tmp_path, monkeypatch):
+    """in MOS runs the control file (input.nml_1) and the results (<head>.opf1) have different names"""
+    exe, _ = fake_bin(tmp_path)
+    exe.write_text("#!/bin/sh\nfor k in opf mdl nrd; do echo part > head.${k}1; echo done > head.${k}2; done\nexec sleep 60\n")
+    nml = tmp_path / "input.nml_1"
+    nml.write_text("&LISTA\nOPFILE='head.opf1'\nOFFILE='head.mdl1'\nSFFILE='head.nrd1'\n /\n")
+    monkeypatch.setenv("PYAPS_FERRE_TIMEOUT", "1")
+    assert aps_ferre.ferre_exe_worker([str(nml), str(exe), False])[1] == aps_ferre.FERRE_TIMEOUT_CODE
+    assert sorted(x.name for x in tmp_path.glob("head.*")) == ["head.mdl2", "head.nrd2", "head.opf2"]
+
+
+def test_time_limit_grows_with_the_grid(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYAPS_FERRE_TIMEOUT", raising=False)
+    with open(tmp_path / "g.unf", "wb") as grid:
+        grid.truncate(10 * 10**9)                    # a sparse file: no space is used
+    (tmp_path / "s.vrd").write_text("1 0\n" * 24)
+    nml = tmp_path / "input.nml_1"
+    nml.write_text("&LISTA\nSYNTHFILE(1)='g.hdr'\nPFILE='s.vrd'\n /\n")
+    assert aps_ferre.ferre_time_limit(str(nml)) == 600 + 10 * 120 + 24 * 60 * 3
 
 
 def test_time_limit_grows_with_the_spectra(tmp_path, monkeypatch):

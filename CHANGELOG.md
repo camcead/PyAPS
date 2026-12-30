@@ -6,6 +6,13 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## Unreleased
 
+### Fixed (FERRE: time limit with the 5D grids, 2026-12-30)
+
+- MOS: when a `ferre.x` run was stopped at its time limit, its incomplete results stayed (the names were taken from the control
+  file, which is called differently in MOS runs) and were merged. The names are now read from the control file.
+- The time limit also grows with the size of the grid (120 s per GB, and more time per spectrum), because a normal run with
+  the largest 5D grids takes longer than 600 s + 60 s per spectrum on one thread.
+
 ### Added (FERRE: PCA-compressed grids, 2026-12-29)
 
 - `pca_grids_FR` (`--pca_grids` of `aps_ferre` and `aps_ifu_Gal`), off by default: FERRE reads PCA-compressed versions of the
