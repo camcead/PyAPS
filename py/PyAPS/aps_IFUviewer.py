@@ -41,12 +41,13 @@ from dash import dcc, html, dash_table, no_update
 from werkzeug.local import LocalProxy
 
 from PyAPS.mapviewer.loadData import emifile
-from PyAPS.apsPlot.spaxel_map import spaxel_map_figure, select_colorscale
 from PyAPS.apsPlot.spectra import spectrum_overlay_figure
 from PyAPS.apsPlot import style
 from PyAPS.apsPlot.datatable_export import csv_export_row
+from PyAPS.apsPlot.live import live_figure
 from PyAPS.aps_utils import get_column_unit
 from PyAPS import aps_explorer_session as _sess
+from PyAPS.aps_explorer_data import FileChanged, SpectrumTable, file_stamp, read_rec, shared_product
 
 _GRAPH_CONFIG = style.GRAPH_CONFIG
 
@@ -59,6 +60,12 @@ _GRAPH_CONFIG = style.GRAPH_CONFIG
 
 def _column_names(hdu):
     return list(getattr(getattr(hdu, "columns", None), "names", None) or [])
+
+
+def _to_spaxels(by_bin, rows):
+    """The values of every spaxel from those of its bin (first axis = rows of the bin table); NaN where `rows` is -1."""
+    padded = np.concatenate([np.asarray(by_bin, dtype=np.float64), np.full((1,) + by_bin.shape[1:], np.nan)])
+    return padded[rows]
 
 
 def _load_aps_fits(dirprefix):
@@ -88,18 +95,21 @@ def _load_aps_fits(dirprefix):
     if not Path(aps_file).is_file():
         raise FileNotFoundError(f"No such file: {aps_file}")
 
-    hdul = fits.open(aps_file)
-    extnames = [h.name for h in hdul]
-    # a patch on which no fit could run (redshift without a window) has these extensions, but without columns
-    have_galaxy_table = "GALAXY_TABLE" in extnames and "BIN_ID" in _column_names(hdul["GALAXY_TABLE"])
+    with fits.open(aps_file) as hdul:
+        extnames = [h.name for h in hdul]
+        primary_header = hdul[0].header
+        patch_header = hdul["PATCH_TABLE"].header
+        # a patch on which no fit could run (redshift without a window) has these extensions, but without columns
+        have_galaxy_table = "GALAXY_TABLE" in extnames and "BIN_ID" in _column_names(hdul["GALAXY_TABLE"])
+        have_spec = "GALAXY_SPEC" in extnames and "BIN_ID" in _column_names(hdul["GALAXY_SPEC"])
+        aps_gal_table_head = hdul["GALAXY_TABLE"].header if have_galaxy_table else {}
+        galaxy_table_ext = extnames.index("GALAXY_TABLE") if have_galaxy_table else None
     have_binspec = "PATCH_BINSPEC" in extnames
-    have_spec = "GALAXY_SPEC" in extnames and "BIN_ID" in _column_names(hdul["GALAXY_SPEC"])
     have_star_table = "STAR_TABLE" in extnames
     have_star_spec = "STAR_SPEC" in extnames
-    aps_gal_spec = hdul["GALAXY_SPEC"].data if have_spec else None
-    aps_gal_table, aps_gal_table_head = (
-        fits.getdata(aps_file, extname="GALAXY_TABLE", header=True) if have_galaxy_table else (None, {})
-    )
+    # The parameter tables are read whole; the *_SPEC extensions stay on disk and a plot reads the one row it shows.
+    aps_gal_spec = SpectrumTable(aps_file, "GALAXY_SPEC") if have_spec else None
+    aps_gal_table = read_rec(aps_file, "GALAXY_TABLE") if have_galaxy_table else None
 
     st = dict(aps_file=aps_file, have_spec=have_spec, have_star_spec=have_star_spec)
     # PPXF stellar-kinematics *results* live directly in GALAXY_TABLE
@@ -109,7 +119,7 @@ def _load_aps_fits(dirprefix):
     st["ls_available"] = have_galaxy_table and "LS_RES" in aps_gal_table_head
     st["ls_res"] = aps_gal_table_head.get("LS_RES") if st["ls_available"] else None
 
-    table = fits.open(aps_file)["PATCH_TABLE"].data
+    table = read_rec(aps_file, "PATCH_TABLE")
     # X is already sign-flipped and cos(dec)-corrected upstream, at cube
     # construction time (aps_ifu_v0.py: `cube['x'] = -1 * dx_deg * 3600 *
     # cos(dec)`), and passed straight through by ExGalPrepare.py/
@@ -130,9 +140,10 @@ def _load_aps_fits(dirprefix):
     # below the tabs can show everything available for the current
     # selection without needing to know column names up front.
     st["patch_table_rec"] = table
+    st["stamp"] = file_stamp(aps_file)
     st["galaxy_table_rec"] = aps_gal_table
     try:
-        st["pixelsize"] = float(fits.open(aps_file)["PATCH_TABLE"].header["PIXSIZE"])
+        st["pixelsize"] = float(patch_header["PIXSIZE"])
     except Exception:
         st["pixelsize"] = 0.20
 
@@ -144,15 +155,12 @@ def _load_aps_fits(dirprefix):
     # (shown in the Aladin info box); no code here depends on it.
     st["field_cname"] = None
     try:
-        primary_header = hdul[0].header
         bundle_id = primary_header.get("BUNDLEID", 0)
         bndid = "1" if not bundle_id else str(int(bundle_id)).replace(" ", "")
         st["field_cname"] = primary_header.get(f"CCNAME{bndid}")
     except Exception:
         pass
 
-    _, idx_short_to_long = np.unique(np.abs(table.BIN_ID), return_inverse=True)
-    st["idx_short_to_long"] = idx_short_to_long
     # GALAXY_TABLE/GALAXY_SPEC/PATCH_BINSPEC/STAR_TABLE/STAR_SPEC each
     # carry their own BIN_ID column, and in practice all share the same
     # row order (bin_id N sits at row N) — but that's a convention, not
@@ -162,11 +170,16 @@ def _load_aps_fits(dirprefix):
     # bin_id == row position.
     if have_galaxy_table:
         st["galaxy_table_pos"] = {int(b): i for i, b in enumerate(aps_gal_table.BIN_ID)}
+        # Row of GALAXY_TABLE for every spaxel, by its bin number (without the sign), -1 where the table has no such bin. A bin
+        # that is missing from the table, or a table in another order, leaves holes in a map and never moves a value to
+        # another bin.
+        st["idx_short_to_long"] = np.array(
+            [st["galaxy_table_pos"].get(b, -1) for b in np.abs(table.BIN_ID).tolist()], dtype=int)
 
     if have_binspec:
-        aps_patch_binspec = fits.getdata(aps_file, extname="PATCH_BINSPEC")
+        aps_patch_binspec = SpectrumTable(aps_file, "PATCH_BINSPEC")
         st["spectra"] = aps_patch_binspec.SPEC
-        st["lambda_"] = np.array(aps_patch_binspec.LOGLAM)[0, :]
+        st["lambda_"] = aps_patch_binspec.LOGLAM[0]
         st["binspec_pos"] = {int(b): i for i, b in enumerate(aps_patch_binspec.BIN_ID)}
     if have_spec:
         st["spec_pos"] = {int(b): i for i, b in enumerate(aps_gal_spec.BIN_ID)}
@@ -182,14 +195,14 @@ def _load_aps_fits(dirprefix):
         # indexed via galaxy_table_pos[bin_id] rather than the per-spaxel
         # broadcast below, which is only valid indexed by spaxel position.
         st["ppxf_by_bin"] = ppxf
-        st["ppxf_results"] = ppxf[idx_short_to_long, :]
+        st["ppxf_results"] = _to_spaxels(ppxf, st["idx_short_to_long"])
         if have_spec and "MODEL_PPXF" in aps_gal_spec.columns.names:
             st["ppxf_bestfit"] = aps_gal_spec.MODEL_PPXF
             st["ppxf_lambda"] = aps_gal_spec.LOGLAM_PPXF[0, :]
             st["ppxf_goodpix"] = aps_gal_spec.GOODPIX_PPXF
 
     if st["emippxf_available"]:
-        emi_table = emifile(aps_file, fits.open(aps_file).index_of("GALAXY_TABLE"))
+        emi_table = emifile(aps_file, galaxy_table_ext)
         line_names = [line["name"] for line in emi_table]
         line_lambdas = [line["_lambda"] for line in emi_table]
         n_lines = len(line_names)
@@ -222,7 +235,7 @@ def _load_aps_fits(dirprefix):
                     break
 
         emi_results = np.stack([vel, sigma, flux, ampl, aon], axis=1)
-        gandalf_results = emi_results[idx_short_to_long, :, :]
+        gandalf_results = _to_spaxels(emi_results, st["idx_short_to_long"])
         if st["ppxf_available"]:
             gandalf_results[:, 0, :] -= median_v_stellar
         st["gandalf_results"] = gandalf_results
@@ -241,7 +254,9 @@ def _load_aps_fits(dirprefix):
         # porting apsPlot/emi_bin.py earlier (MODEL_EMI - EMISSION_EMI =
         # the stellar/continuum component).
         if have_spec and "EMISSION_EMI" in aps_gal_spec.columns.names:
-            st["emission_subtracted_bin"] = np.array(aps_gal_spec.FLUX_CLEAN_EMI)
+            if {"FLUX_CLEAN_EMI", "MODEL_CLEAN_EMI"} <= set(aps_gal_spec.columns.names):
+                st["emission_free_flux"] = aps_gal_spec.FLUX_CLEAN_EMI    # observed minus EMISSION_EMI
+                st["emission_free_model"] = aps_gal_spec.MODEL_CLEAN_EMI  # the stellar continuum
             st["gandalf_bestfit"] = aps_gal_spec.EMISSION_EMI
             st["gandalf_lambda"] = aps_gal_spec.LOGLAM_EMI[0, :]
             st["gandalf_goodpix"] = aps_gal_spec.GOODPIX_EMI
@@ -255,7 +270,7 @@ def _load_aps_fits(dirprefix):
                    and c not in ("BIN_ID", "X", "Y", "SNR", "H3", "H4", "LAMBDA_R")]
         if ls_cols:
             ls_data = np.array([aps_gal_table[c] for c in ls_cols]).T
-            st["line_strength"] = ls_data[idx_short_to_long, :]
+            st["line_strength"] = _to_spaxels(ls_data, st["idx_short_to_long"])
             st["ls_list"] = np.array(ls_cols)
         else:
             st["ls_available"] = False
@@ -268,20 +283,19 @@ def _load_aps_fits(dirprefix):
     st["rvs_available"] = False
     st["ferre_available"] = False
     if have_star_table:
-        aps_star_table = fits.getdata(aps_file, extname="STAR_TABLE")
+        aps_star_table = read_rec(aps_file, "STAR_TABLE")
         st["star_table_rec"] = aps_star_table
         st["star_table_pos"] = {int(b): i for i, b in enumerate(aps_star_table.BIN_ID)}
         st["rvs_available"] = "VRAD" in aps_star_table.columns.names
         st["ferre_available"] = "TEFF_FERRE" in aps_star_table.columns.names
 
     if have_star_spec:
-        aps_star_spec = fits.getdata(aps_file, extname="STAR_SPEC")
+        aps_star_spec = SpectrumTable(aps_file, "STAR_SPEC")
         st["star_spec_pos"] = {int(b): i for i, b in enumerate(aps_star_spec.BIN_ID)}
         if "MODEL_RVS" in aps_star_spec.columns.names:
             # RVS's array columns are variable-length FITS P-columns (rows
-            # can differ in length) — `aps_star_spec.LAMBDA_RVS` is an
-            # object array of 1-D arrays, so index-per-row (`[pos]`) works
-            # directly; a plain 2-D slice would not.
+            # can differ in length): index them per row (`[pos]`); a plain
+            # 2-D slice does not exist.
             st["rvs_lambda_rec"] = aps_star_spec.LAMBDA_RVS
             st["rvs_flux_rec"] = aps_star_spec.FLUX_RVS
             st["rvs_model_rec"] = aps_star_spec.MODEL_RVS
@@ -463,6 +477,7 @@ def _auto_select_initial_maptype(st):
 class AppState:
     def __init__(self):
         self.data = None
+        self._dataset = None  # keeps the shared dataset alive while this session shows it (aps_explorer_data.shared)
         self.current_maptype = None
         self.aon_threshold = 4.0
         self.marker_color = "red"
@@ -477,7 +492,8 @@ class AppState:
 
     def load(self, outpath, headname):
         dirprefix = str(Path(outpath) / headname)
-        self.data = _load_aps_fits(dirprefix)
+        self._dataset = shared_product("ifu", dirprefix, _load_aps_fits)
+        self.data = self._dataset.value
         self.current_maptype = _auto_select_initial_maptype(self.data)
         self.outpath = outpath
         self.headname = headname
@@ -490,38 +506,6 @@ class AppState:
 # STATE = LocalProxy(...) for the full rationale (identical pattern,
 # aps_explorer_session.py's own module docstring for the full design).
 STATE = LocalProxy(lambda: _sess.current_bundle().get_or_create("ifu", AppState))
-
-
-def _build_map_figure(maptype, selected_bin=None):
-    st = STATE.data
-    data, title, cbar_label = _resolve_maptype(st, maptype)
-    if data is None:
-        return spaxel_map_figure([], [], [], [], title="No data")
-    # BIN_ID itself, not a plain positional index -- matches
-    # aps_explorer.py's own extra-map-panel figure builder (same real
-    # bug, same fix; see that call site's own comment) and on_map_click
-    # below, which now reads customdata[0] as the BIN_ID directly.
-    indices = st["table"]["BIN_ID"]
-    selected_xy = None
-    if selected_bin is not None:
-        # Highlight the bin's centroid (XBIN/YBIN, same value repeated
-        # across every spaxel belonging to that bin — matches legacy's
-        # `binMarker`), not an arbitrary member spaxel's raw X/Y.
-        match = np.flatnonzero(st["table"]["BIN_ID"] == selected_bin)
-        if match.size:
-            i = match[0]
-            selected_xy = (st["table"]["XBIN"][i], st["table"]["YBIN"][i])
-    return spaxel_map_figure(
-        st["table"]["X"], st["table"]["Y"], data, indices,
-        title=title, colorbar_label=cbar_label, selected_xy=selected_xy,
-        marker_color=STATE.marker_color,
-        # select_colorscale matches against the raw maptype string
-        # (e.g. "PPXF_V"), not the human-readable title ("Stellar
-        # Velocity") — passing title here would silently fall through
-        # to the Inferno default for every quantity.
-        colorscale=select_colorscale(maptype),
-        vmin=STATE.color_vmin, vmax=STATE.color_vmax,
-    )
 
 
 def _bin_spectrum_figure(bin_id):
@@ -541,6 +525,13 @@ def _bin_spectrum_figure(bin_id):
     )
 
 
+def _not_fitted(goodpix, n):
+    """True for the samples that a fit left out. The GOODPIX_* columns hold the numbers of the samples used, filled up with -1."""
+    mask = np.ones(n, dtype=bool)
+    mask[goodpix[(goodpix >= 0) & (goodpix < n)]] = False
+    return mask
+
+
 def _ppxf_fit_figure(bin_id):
     st = STATE.data
     spec_pos = st["spec_pos"][bin_id]
@@ -550,11 +541,8 @@ def _ppxf_fit_figure(bin_id):
     observed = st["spectra"][st["binspec_pos"][bin_id], :]
     observed_interp = (observed if len(obs_wave) == len(ppxf_wave)
                         else np.interp(ppxf_wave, obs_wave, observed))
-    goodpix_idx = st["ppxf_goodpix"][spec_pos, :]
-    mask = np.ones(len(ppxf_wave), dtype=bool)
-    valid = goodpix_idx[goodpix_idx >= 0]
-    valid = valid[valid < len(ppxf_wave)]
-    mask[valid] = False
+    mask = _not_fitted(st["ppxf_goodpix"][spec_pos, :], len(ppxf_wave))
+    ppxf_fit = np.where(mask & (ppxf_fit == 0), np.nan, ppxf_fit)  # the file has zeros where there is no model
 
     residual = observed_interp - ppxf_fit
     title = f"PPXF Fit — Bin {bin_id}"
@@ -578,16 +566,16 @@ def _emission_fit_figure(bin_id):
     spec_pos = st["spec_pos"][bin_id]
     wave = np.exp(st["gandalf_lambda"])
     model = st["gandalf_bestfit"][spec_pos, :]
-    clean = st.get("emission_subtracted_bin")
-    clean = clean[spec_pos, :] if clean is not None else None
-    mask = None
-    if "gandalf_goodpix" in st:
-        goodpix = st["gandalf_goodpix"][spec_pos, :].astype(bool)
-        mask = ~goodpix
+    lines, label = model, "Emission model"
+    if "emission_free_flux" in st:
+        observed = st["emission_free_flux"][spec_pos, :] + model
+        lines = np.where(observed == 0, np.nan, observed - st["emission_free_model"][spec_pos, :])
+        label = "Continuum-subtracted"
+    mask = _not_fitted(st["gandalf_goodpix"][spec_pos, :], len(wave)) if "gandalf_goodpix" in st else None
     fig = spectrum_overlay_figure(
-        ["bin"], {"bin": wave}, {"bin": clean if clean is not None else model}, {"bin": model},
+        ["bin"], {"bin": wave}, {"bin": lines}, {"bin": model},
         mask=({"bin": mask} if mask is not None else None), mask_color="gray",
-        data_label="Continuum-subtracted", rank_labels=["Emission Model"],
+        data_label=label, rank_labels=["Emission Model"],
         flux_unit="Flux", wave_label="Wavelength [Å]",
         figure_title=f"Emission-line Fit — Bin {bin_id}", percentile_clip=(1, 99),
     )
@@ -1021,6 +1009,8 @@ def _source_path_line(path, locked=False):
 def _processing_history_tab_content(locked=False):
     if not STATE.loaded() or not STATE.outpath or not STATE.headname:
         return html.Div("Processing-history location unknown for this dataset.")
+    if "stamp" in STATE.data and file_stamp(STATE.data["aps_file"]) != STATE.data["stamp"]:
+        raise FileChanged(STATE.data["aps_file"])  # its header leads to the folder that is shown here
     patch_headname = STATE.headname
     parent = _parent_headname(patch_headname)
     outpath = _prep_dir(STATE.outpath, STATE.data["aps_file"])
@@ -1093,25 +1083,14 @@ def _processing_history_tab_content(locked=False):
 
 
 def on_map_click(click_data):
-    """Resolve a spaxel-map click to its BIN_ID — the map's customdata is
-    `[index, x, y]` (see apsPlot.spaxel_map.spaxel_map_figure's own
-    docstring for why x/y ride along too — the multi-panel L2 map
-    feature's own cross-panel selection sync needs them client-side).
-    `index` at [0] is the BIN_ID itself directly (both call sites now
-    pass `st["table"]["BIN_ID"]` as `spaxel_map_figure`'s own `indices`
-    — was a plain positional index into PATCH_TABLE, requiring a second
-    lookup here; that mismatch is exactly what made the multi-panel L2
-    map feature's own cross-panel selection restyle land on the wrong
-    point, since that clientside code has no way to do this same lookup
-    — see aps_explorer.py's own extra-map-panel figure builder for the
-    full story)."""
+    """The bin under a click in one of the extra maps."""
     if not click_data or not STATE.loaded():
         return no_update
-    customdata = click_data["points"][0].get("customdata")
-    if customdata is None:
+    point, table = click_data["points"][0], STATE.data["table"]
+    if point.get("x") is None or point.get("y") is None:
         return no_update
-    idx = customdata[0] if isinstance(customdata, (list, tuple)) else customdata
-    return int(idx)
+    away = np.hypot(np.asarray(table["X"]) - float(point["x"]), np.asarray(table["Y"]) - float(point["y"]))
+    return int(table["BIN_ID"][np.nanargmin(away)])
 
 
 # Same fixed-height/overflow-auto pattern aps_l1_preview.py/aps_MOSviewer.py
@@ -1156,7 +1135,7 @@ def _fit_graph(fig):
     `_scrollable_tab`'s own fixed-height scrolling wrapper still keeps
     the tab's footprint on the page consistent regardless.
 
-    `fill_container_width` clears the fixed pixel width these figures
+    `live_figure` clears the fixed pixel width these figures
     default to for their other life as static PNG pipeline-diagnostic
     exports (see its own docstring) — this app's own live view should
     fill its tab's actual width instead of leaving space empty beside a
@@ -1168,7 +1147,7 @@ def _fit_graph(fig):
     aps_MOSviewer._scrollable_graph's own docstring for the full
     live-diagnosed account, found reading `dcc.Graph`'s async-graph.js
     bundle directly): `responsive` defaulting to `'auto'` treats
-    `fill_container_width`'s own `width=None` as reason enough to also
+    `live_figure`'s missing width as reason enough to also
     silently discard the real `height`, replacing it with `height:100%`
     of whatever `_scrollable_tab`'s fixed-height wrapper happens to be —
     most visible on this app's own tallest fit figures (RVS/FERRE's
@@ -1177,10 +1156,8 @@ def _fit_graph(fig):
     on the Graph component itself, matching the figure's own computed
     height, so the inner plot div's "responsive" 100% resolves against
     that real value instead."""
-    fixed_fig = style.fill_container_width(fig)
-    real_height = fixed_fig.layout.height or 320
-    return dcc.Graph(figure=fixed_fig, config=_GRAPH_CONFIG,
-                      style={"height": f"{real_height}px"})
+    figure = live_figure(fig, fit_all=True)
+    return dcc.Graph(figure=figure, config=_GRAPH_CONFIG, style={"height": f"{figure['layout']['height']:.0f}px"})
 
 
 def update_tab_content(tab, bin_id, version, locked=False):

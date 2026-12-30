@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -72,6 +73,7 @@ from urllib.parse import parse_qs
 
 import numpy as np
 import pandas as pd
+from astropy.io import fits
 
 import PyAPS
 
@@ -84,19 +86,24 @@ import PyAPS
 # doesn't.
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
-from dash import ALL, MATCH, Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
+from dash import ALL, MATCH, Dash, Input, Output, Patch, State, ctx, dash_table, dcc, html, no_update, set_props
 from flask import request as flask_request, g as flask_g
 from werkzeug.local import LocalProxy
 
 from PyAPS import aps_constants
+from PyAPS.aps_explorer_data import FileChanged, FluxRows, ServerFull, load_unchanged
 from PyAPS.aps_utils import none_or_str, aps_file_info, l1_fileinfo
 from PyAPS import aps_l1_preview as l1_mod
 from PyAPS import aps_IFUviewer as ifu_mod
 from PyAPS import aps_MOSviewer as mos_mod
 from PyAPS import aps_explorer_session as _sess
 from PyAPS import aps_explorer_auth as _auth
+from PyAPS import aps_explorer_sky as _sky
+from PyAPS import aps_explorer_web as _web
 from PyAPS.apsPlot import style as aps_style
-from PyAPS.apsPlot.flux_cube import flux_cube_figure, DEFAULT_WAVE_BIN_WIDTH_ANGSTROM
+from PyAPS.apsPlot.flux_cube import (
+    DEFAULT_WAVE_BIN_WIDTH_ANGSTROM, MAX_ITEMS as _CUBE_MAX_ITEMS, _auto_square_radius_deg, cube_outline, flux_cube_figure,
+    reduce_cube, selected_marker)
 from PyAPS.apsPlot.datatable_export import csv_export_row
 from PyAPS.apsPlot.spaxel_map import spaxel_map_figure, select_colorscale
 from PyAPS.apsPlot.source_map import source_map_figure
@@ -189,6 +196,9 @@ class _LogBuffer:
     def __init__(self, maxlen=1000):
         self.lines = deque(maxlen=maxlen)
         self.lock = threading.Lock()
+        self.version = 0  # grows with every change
+        self.changed = time.monotonic()
+        self.last_js_error = None  # see on_js_error()
 
     def add(self, tag, text):
         ts = time.strftime("%H:%M:%S")
@@ -197,6 +207,11 @@ class _LogBuffer:
             for line in text.splitlines():
                 if line.strip():
                     self.lines.append(f"[{ts}]{tag} {line}")
+            self._touch()
+
+    def _touch(self):
+        self.version += 1
+        self.changed = time.monotonic()
 
     def snapshot(self):
         with self.lock:
@@ -205,6 +220,7 @@ class _LogBuffer:
     def clear(self):
         with self.lock:
             self.lines.clear()
+            self._touch()
 
 
 # A LocalProxy, not a bare instance: in --multi-session (server/Docker)
@@ -299,6 +315,7 @@ class ExplorerState:
         # happened to be left rotated to. NOT a "sticks across a reload"
         # preference like the fields above (it's reset, on purpose, on
         # every genuinely new dataset).
+        self.flux_cube_built = None  # what the cube on the page was built with, see update_map_mode
         self.flux_cube_camera_version = None
 
     def loaded(self):
@@ -356,6 +373,68 @@ _SECTION_CARD_STYLE = {
 }
 
 
+def _state():
+    """The state object of the kind of dataset now shown, or None."""
+    module = {"l1": l1_mod, "ifu": ifu_mod, "mos": mos_mod}.get(EXPLORER.kind)
+    return module.STATE if module else None
+
+
+@contextlib.contextmanager
+def _new_dataset():
+    """Around every load. `slots["_held"]` names the dataset of this session and is absent while it is being exchanged; so whoever
+    works out something that is kept with the shared dataset can tell whether it still is the same one (_binned_cube)."""
+    bundle = _sess.current_bundle()
+    before = bundle.slots.pop("_held", None)
+    try:
+        yield
+    except BaseException:
+        state = _state()
+        if before and state is not None and state._dataset is before[1]:
+            bundle.slots["_held"] = before  # nothing was exchanged
+        raise
+    if bundle.key is not None:  # a server: a dataset of another kind this tab had before is given back
+        for kind in {"l1", "ifu", "mos"} - {EXPLORER.kind}:
+            bundle.slots.pop(kind, None)
+    _sess.hold(bundle, _state()._dataset)
+
+
+def _load_allowed(files, surveys, allowed, load):
+    """`load()` for a dataset opened from weaveOR: only if the surveys in the files are among the `allowed` ones of this person, and
+    only if the files stay the same from that check to the end of the load. `surveys()` gives the survey codes of every file (None:
+    has none by design)."""
+    if not _auth.REQUIRE_WEAVEOR_AUTH:
+        return load()
+
+    def check_and_load():
+        for found in surveys():
+            refusal = None if found is None else _auth.verify_surveys_allowed(found, allowed)
+            if refusal:
+                raise _auth.Refused(refusal)
+        return load()
+
+    return load_unchanged(files, check_and_load)
+
+
+def _load_l2_allowed(outpath, headname, allowed, load):
+    return _load_allowed([str(Path(outpath) / headname) + "_APS.fits"], lambda: [_l2_surveys(outpath, headname)], allowed, load)
+
+
+def _load_l1_allowed(infiles, caldir, catdir, allowed, load):
+    return _load_allowed(infiles, lambda: (l1_fileinfo([f], catdir=catdir, caldir=caldir).get("srvys") for f in infiles), allowed, load)
+
+
+def _reload_failed(bundle, error):
+    """The answer of the "Load / Reload" buttons when the load does not work."""
+    print(f">>> Load failed: {error}")
+    shown = no_update
+    if isinstance(error, (_auth.Refused, FileChanged)):  # what was shown belongs to a file that is not there any more
+        _forget_dataset(bundle, with_authorization=isinstance(error, _auth.Refused))
+        shown = _main_panel_style(False)
+    elif not isinstance(error, ServerFull):
+        traceback.print_exc()
+    return _load_panel_style(True), shown, no_update, no_update, _redact_paths(f"Load failed: {error}")
+
+
 def _route_and_load_l2(outpath, headname):
     """Build the `_APS.fits` path, classify it with `aps_file_info()`
     (extensions + header content only — never the filename/headname), and
@@ -368,23 +447,36 @@ def _route_and_load_l2(outpath, headname):
     info = aps_file_info(aps_file)
     schema = info["schema"]
     print(f">>> Detected schema={schema} obsmode={info['obsmode']}")
-    if schema == "mos":
-        mos_mod.STATE.load(outpath, headname)
-        EXPLORER.kind = "mos"
-        initial_item = _central_item("mos")
-        mos_mod.STATE.selected_aps_id = initial_item
-    elif schema in ("ifu_exgal", "ifu_gal"):
-        ifu_mod.STATE.load(outpath, headname)
-        EXPLORER.kind = "ifu"
-        initial_item = _central_item("ifu")
-    else:
-        raise ValueError(
-            f"Unrecognized L2 schema for {aps_file} (extensions: {info['extensions']}) — "
-            "expected a mosL2merge, ifuExGalL2merge, or ifuGalL2merge product."
-        )
-    EXPLORER.file_info = info
+    with _new_dataset():
+        if schema == "mos":
+            mos_mod.STATE.load(outpath, headname)
+            EXPLORER.kind = "mos"
+            initial_item = _central_item("mos")
+            mos_mod.STATE.selected_aps_id = initial_item
+        elif schema in ("ifu_exgal", "ifu_gal"):
+            ifu_mod.STATE.load(outpath, headname)
+            EXPLORER.kind = "ifu"
+            initial_item = _central_item("ifu")
+        else:
+            raise ValueError(
+                f"Unrecognized L2 schema for {aps_file} (extensions: {info['extensions']}) — "
+                "expected a mosL2merge, ifuExGalL2merge, or ifuGalL2merge product."
+            )
+        EXPLORER.file_info = info
     print(">>> Load complete.")
     return initial_item
+
+
+def _l2_surveys(outpath, headname):
+    """The survey codes of an L2 MOS file, read before anything of it is loaded; None for IFU products, which have none."""
+    aps_file = str(Path(outpath) / headname) + "_APS.fits"
+    if aps_file_info(aps_file)["schema"] != "mos":
+        return None
+    with fits.open(aps_file, memmap=True) as hdul:
+        if "TARGSRVY" not in hdul["CLASS_TABLE"].columns.names:
+            return []
+        codes = np.asarray(hdul["CLASS_TABLE"].data["TARGSRVY"])  # one code per rank of the target, blank for sky fibres
+    return sorted({str(c).strip() for c in np.unique(codes)} - {""})
 
 
 def _load_l1(args):
@@ -392,9 +484,10 @@ def _load_l1(args):
     `aps_l1_preview._build_arg_parser`/`load_from_form_fields`). Raises
     on a load error; caller decides how to surface that."""
     print(f">>> Loading L1 dataset: {args.infiles or args.infiles_list}")
-    l1_mod.STATE.load(args)
-    EXPLORER.kind = "l1"
-    EXPLORER.file_info = None
+    with _new_dataset():
+        l1_mod.STATE.load(args)
+        EXPLORER.kind = "l1"
+        EXPLORER.file_info = None
     print(">>> Load complete.")
     return _central_item("l1")
 
@@ -697,6 +790,12 @@ def _path_browser_modal():
     )
 
 
+def _path_browser_disabled():
+    """The file browser belongs to the person who started the explorer on their own account. A server for many people opens datasets
+    by link only, so there it must not answer at all: hiding its buttons does not stop a request made by hand."""
+    return _sess.MULTI_SESSION
+
+
 def _path_browser_listing(cwd, mode):
     """Row list for the given directory — folders always navigable, files
     only shown (and selectable) when mode isn't "dir"-only."""
@@ -983,14 +1082,8 @@ def _extra_map_default_palette(maptype):
     return "Viridis"
 
 
-def _build_extra_map_figure(maptype, scale, palette, vmin, vmax, selected_item):
-    """One panel's own figure — dispatches by EXPLORER.kind, reading
-    only STATE.data/_resolve_maptype/_color_by_values (all already
-    -loaded, in-memory, no file I/O — see this section's own module
-    -level comment). `selected_item` seeds the initial "Selected" marker
-    trace only; *live* selection changes afterward are handled by a
-    separate clientside restyle (extra-map-panels-selection-sync below),
-    not by rebuilding this figure — see that callback's own comment."""
+def _build_extra_map_figure(maptype, scale, palette, vmin, vmax):
+    """The figure of one panel, from the loaded dataset alone (no file is read). The selection is drawn by the browser."""
     import plotly.graph_objects as go
 
     if EXPLORER.kind == "ifu":
@@ -1002,29 +1095,9 @@ def _build_extra_map_figure(maptype, scale, palette, vmin, vmax, selected_item):
             fig = go.Figure()
             fig.update_layout(title="No data", autosize=True, height=_EXTRA_MAP_PANEL_HEIGHT)
             return fig
-        # BIN_ID itself (was np.arange(...), a plain positional index) --
-        # real bug, confirmed live: "selected-item" (written by both the
-        # main Aladin map and this panel's own on_extra_map_panel_click)
-        # is always a BIN_ID, but the cross-panel restyle sync (see
-        # extra-map-panels-selection-sync below) can only compare against
-        # whatever this figure's own customdata[0] actually holds --
-        # comparing a BIN_ID to an unrelated row-position number matched
-        # wherever the two numbers happened to coincide (or nowhere),
-        # landing the highlight on a effectively arbitrary point instead
-        # of the one actually clicked ("it shows the cross sign on the
-        # lower right part of the additional map panels" for a centre
-        # click). ifu_mod.on_map_click below is updated to match --
-        # customdata[0] no longer needs its own separate BIN_ID lookup.
-        indices = st["table"]["BIN_ID"]
-        selected_xy = None
-        if selected_item is not None:
-            match = np.flatnonzero(st["table"]["BIN_ID"] == selected_item)
-            if match.size:
-                i = match[0]
-                selected_xy = (st["table"]["XBIN"][i], st["table"]["YBIN"][i])
         return spaxel_map_figure(
-            st["table"]["X"], st["table"]["Y"], data, indices,
-            title=title, colorbar_label=cbar_label, selected_xy=selected_xy,
+            st["table"]["X"], st["table"]["Y"], data, st["table"]["BIN_ID"], size=st["pixelsize"],
+            title=title, colorbar_label=cbar_label,
             colorscale=palette or select_colorscale(maptype), vmin=vmin, vmax=vmax,
             scale=scale or "linear", width=None, height=_EXTRA_MAP_PANEL_HEIGHT,
         )
@@ -1038,20 +1111,25 @@ def _build_extra_map_figure(maptype, scale, palette, vmin, vmax, selected_item):
         values = mos_mod._color_by_values(st, column)
         ra, dec = np.asarray(data_dict["ra"], dtype=np.float64), np.asarray(data_dict["dec"], dtype=np.float64)
         aps_ids = np.asarray(data_dict["class_table"]["APS_ID"])
-        selected_radec = None
-        if selected_item is not None:
-            match = np.flatnonzero(aps_ids == selected_item)
-            if match.size and np.isfinite(ra[match[0]]) and np.isfinite(dec[match[0]]):
-                i = match[0]
-                selected_radec = (float(ra[i]), float(dec[i]))
         return source_map_figure(
             ra, dec, values, aps_ids,
-            title=legend_label, colorbar_label=legend_label, selected_radec=selected_radec,
+            title=legend_label, colorbar_label=legend_label,
             colorscale=palette or default_colorscale or "Viridis", vmin=vmin, vmax=vmax,
             scale=scale or "linear", width=None, height=_EXTRA_MAP_PANEL_HEIGHT,
         )
 
     return go.Figure()
+
+
+#: What the extra panels show at first, one after the other, as far as the dataset has it.
+_EXTRA_MAP_FIRST = ["PPXF_V", "PPXF_SIGMA", "RVS_VRAD", "FERRE_TEFF", "FERRE_LOGG", "FERRE_MH", "PPXF_H3", "PPXF_H4", "Table_FLUX", "Table_SNR"]
+
+
+def _extra_map_default(index, values):
+    """A quantity of its own for every new panel."""
+    first = [v for v in _EXTRA_MAP_FIRST if v in values]
+    order = first + [v for v in values if v not in first]
+    return order[index % len(order)] if order else None
 
 
 def _extra_map_panel_div(index, cfg=None, selected_item=None):
@@ -1069,7 +1147,7 @@ def _extra_map_panel_div(index, cfg=None, selected_item=None):
     valid_values = {opt["value"] for opt in options}
     maptype = cfg.get("maptype")
     if maptype not in valid_values:
-        maptype = options[0]["value"] if options else None
+        maptype = _extra_map_default(index, [opt["value"] for opt in options])
     scale = cfg.get("scale") if cfg.get("scale") in aps_style.COLOR_SCALE_OPTIONS else "linear"
     palette = cfg.get("palette") or _extra_map_default_palette(maptype)
     vmin = cfg.get("vmin")
@@ -1102,8 +1180,8 @@ def _extra_map_panel_div(index, cfg=None, selected_item=None):
             ),
         ], style={"marginBottom": "4px", "display": "flex", "alignItems": "center"}),
         dcc.Graph(
-            id={"type": "extra-map-graph", "index": index}, config=aps_style.GRAPH_CONFIG,
-            figure=_build_extra_map_figure(maptype, scale, palette, vmin, vmax, selected_item),
+            id={"type": "extra-map-graph", "index": index}, config=aps_style.MAP_GRAPH_CONFIG,
+            figure=_build_extra_map_figure(maptype, scale, palette, vmin, vmax),
             # Explicit CSS height on the *wrapper* div — real bug, found
             # only by scrolling a live page, not visible from the figure
             # JSON alone: the figure's own `autosize=True` (see
@@ -1243,6 +1321,23 @@ def _extra_map_panels_section():
     ], id="extra-map-panels-section", style=_EXTRA_MAP_SECTION_STYLE)
 
 
+def _plot_choices():
+    """How the browser draws the spectra (assets/explorer_plots.js). Nothing here asks the server, and the choices stay in the
+    browser for the next visit."""
+    kept = dict(persistence=True, persistence_type="local")
+    label = {"fontSize": "11px", "color": "var(--pyaps-ink-muted)"}
+    return html.Div([
+        html.Span("Smooth the data over", style=label),
+        dcc.Dropdown(id="plot-smooth", value=1, clearable=False, searchable=False, **kept,
+                     options=[{"label": "1 sample (off)", "value": 1}] + [{"label": f"{n} samples", "value": n} for n in (3, 5, 9, 15, 25)],
+                     style={"width": "130px", "fontSize": "11px"}),
+        dcc.Checklist(id="plot-view", value=[], inline=True, **kept, style=label, inputStyle={"marginRight": "4px"},
+                      labelStyle={"marginRight": "12px"},
+                      options=[{"label": "Full flux range", "value": "full"}, {"label": "Keep the zoom for the next target", "value": "keep"}]),
+        html.Div(id="plot-choices-dummy", style={"display": "none"}),
+    ], id="plot-choices", style={"display": "flex", "alignItems": "center", "gap": "8px", "margin": "6px 2px"})
+
+
 def _tabs_for_current(selected_item):
     if EXPLORER.kind == "ifu":
         return ifu_mod._available_tabs(ifu_mod.STATE.data)
@@ -1354,8 +1449,6 @@ def _aladin_target(selected_item):
     return None
 
 
-_ALADIN_N_COLOR_BUCKETS = 16
-
 # Colour-scale ("stretch") options — canonical definitions now live in
 # apsPlot/style.py (see its own comment for why: aps_l1_preview.py's Slit
 # Explorer needs the exact same stretch a user picked here, and can't
@@ -1411,304 +1504,162 @@ def _resolve_palette_override(default_colorscale):
     return default_colorscale  # "default" (or anything unrecognized): unchanged per-kind behaviour
 
 
-def _bucket_by_color(items, ras, decs, values, vmin, vmax, colorscale, scale="linear"):
-    """Groups points into a small number of discrete colour buckets, one
-    Aladin catalog per bucket. Aladin Lite v3's *confirmed* API only
-    documents catalog-wide colour (`Catalog.setColor()`); per-source colour
-    isn't clearly documented either way, so rather than guess at an
-    unconfirmed `A.source(..., {color: ...})` option, this reproduces a
-    continuous-looking colourmap using only the mechanism that's certain
-    to work — visually a very close approximation at 16 buckets, exactly
-    matching the Plotly map's colourscale/vmin/vmax."""
-    import plotly.colors as pc
+def _current_colouring():
+    """What the map shows now: the one source for the points on the sky and for the legend below them, so the two always agree.
+
+    `{"kind": "continuous", "values", "colorscale", "vmin", "vmax", "scale", "label"}` with one value per point in the order of
+    `_sky_positions()`, or `{"kind": "categorical", "levels", "entries": [{"color", "label"}, ...]}` for the availability classes
+    of a MOS product. None if nothing is loaded."""
+    if EXPLORER.kind == "ifu":
+        st = ifu_mod.STATE
+        if st.data is None:
+            return None
+        values, _, label = ifu_mod._resolve_maptype(st.data, st.current_maptype)
+        if values is None:
+            return None
+        default_colorscale, floor, label = select_colorscale(st.current_maptype), None, label or "Value"
+    elif EXPLORER.kind == "l1":
+        st = l1_mod.STATE
+        if not st.loaded():
+            return None
+        label, default_colorscale, floor = l1_mod.COLOR_BY_OPTIONS[st.color_by]
+        values = l1_mod._color_by_values(st, st.color_by)
+    elif EXPLORER.kind == "mos":
+        st = mos_mod.STATE
+        if st.data is None:
+            return None
+        if st.color_by == "availability" or st.color_by not in mos_mod.COLOR_BY_OPTIONS:
+            classes = list(mos_mod._AVAIL_STYLE)
+            return {
+                "kind": "categorical",
+                "levels": np.array([classes.index(c) for c in mos_mod._availability_categories(st.data)], dtype=np.uint8),
+                "entries": [{"color": color, "label": label} for label, color in mos_mod._AVAIL_STYLE.values()],
+            }
+        _, column, default_colorscale, label = mos_mod.COLOR_BY_OPTIONS[st.color_by]
+        values, floor = mos_mod._color_by_values(st, column), None
+    else:
+        return None
 
     values = np.asarray(values, dtype=np.float64)
-    if vmin is None or vmax is None:
-        finite = values[np.isfinite(values)]
-        lo, hi = np.percentile(finite, [1, 99]) if finite.size else (0.0, 1.0)
-        vmin = lo if vmin is None else vmin
-        vmax = hi if vmax is None else vmax
-    span = (vmax - vmin) or 1.0
-    frac = np.clip((values - vmin) / span, 0.0, 1.0)
-    frac = _apply_color_scale(frac, scale)
-    frac = np.nan_to_num(frac, nan=0.0)
-    bin_idx = np.clip((frac * _ALADIN_N_COLOR_BUCKETS).astype(int), 0, _ALADIN_N_COLOR_BUCKETS - 1)
-    bucket_fracs = [(i + 0.5) / _ALADIN_N_COLOR_BUCKETS for i in range(_ALADIN_N_COLOR_BUCKETS)]
-    bucket_colors = pc.sample_colorscale(colorscale, bucket_fracs)
-
-    buckets = {}
-    for i in range(len(values)):
-        if not (np.isfinite(ras[i]) and np.isfinite(decs[i])):
-            continue
-        b = int(bin_idx[i])
-        buckets.setdefault(b, []).append({"ra": float(ras[i]), "dec": float(decs[i]), "item": int(items[i])})
-    return [{"color": bucket_colors[b], "points": pts} for b, pts in buckets.items()]
+    if EXPLORER.kind == "l1":
+        known = values[np.isfinite(values)]
+        vmin = st.color_vmin if st.color_vmin is not None else floor
+        vmax = st.color_vmax if st.color_vmax is not None else (float(known.max()) if known.size else 1.0)
+    else:
+        vmin, vmax = aps_style.auto_range(values, st.color_vmin, st.color_vmax, default_colorscale)
+    return {"kind": "continuous", "values": values, "colorscale": _resolve_palette_override(default_colorscale),
+            "vmin": float(vmin), "vmax": float(vmax), "scale": st.color_scale, "label": label}
 
 
-def _l1_active_color_params(st):
-    """(values, vmin, vmax, colorscale) for whatever L1's own "Colour
-    Aladin points by"/colour-range/scale controls currently say — the
-    exact numbers the main L1 catalog overlay itself is coloured by.
-    Factored out of _aladin_catalog_points's own L1 branch so
-    _contrib_exposures_payload (the "Show contributing exposures"
-    overlay) can colour its own points by the *identical* values —
-    explicit request: "I want the color code [to] come again from the
-    total flux or S/N or whatever the main plot is" — without either
-    call site's own vmin/vmax-default logic being able to drift out of
-    sync with the other's over time."""
-    _, colorscale, default_vmin = l1_mod.COLOR_BY_OPTIONS[st.color_by]
-    values = l1_mod._color_by_values(st, st.color_by)
-    # default_vmin (12.0 for flux, matching the historical
-    # fiber_map_figure default; 0.0 for S/N) rather than
-    # _bucket_by_color's generic percentile fallback, so the catalog
-    # overlay's colours agree with the legend below it.
-    finite = values[np.isfinite(values)]
-    vmin = st.color_vmin if st.color_vmin is not None else default_vmin
-    vmax = st.color_vmax if st.color_vmax is not None else (float(np.nanmax(finite)) if finite.size else 1.0)
-    return values, vmin, vmax, colorscale
-
-
-def _aladin_catalog_points():
-    """{"buckets": [{"color", "points": [{"ra","dec","item"}, ...]}, ...]}
-    for the Aladin overlay — dispatched by kind like _aladin_target,
-    reusing each kind's own colour logic (the same one the now-removed
-    Plotly map used to use) so the overlay is coloured consistently
-    (bucketed, not per-point — see _bucket_by_color for why)."""
+def _sky_positions():
+    """(ids, ra, dec) of every fibre or spaxel of the dataset."""
     if EXPLORER.kind == "ifu":
         data = ifu_mod.STATE.data
-        if data is None:
-            return []
         table = data["table"]
-        values, _, _ = ifu_mod._resolve_maptype(data, ifu_mod.STATE.current_maptype)
-        if values is None:
-            return []
-        colorscale = _resolve_palette_override(ifu_mod.select_colorscale(ifu_mod.STATE.current_maptype))
-        # RA/Dec per spaxel: PATCH_TABLE.X_0/Y_0 are the *constant* field
-        # centre (same value every row, confirmed on real data), and X/Y
-        # are already cos(dec)-corrected arcsec offsets from that centre
-        # (aps_ifu_v0.py: `cube['x'] = -dx_deg*3600*cos(dec)`, Y
-        # uncorrected) — see _load_aps_fits's own comment for the same
-        # convention. Inverting: RA = X_0 - X/(3600*cos(dec)), Dec = Y_0 + Y/3600.
         ra0 = float(np.nanmean(data["patch_table_rec"].X_0))
         dec0 = float(np.nanmean(data["patch_table_rec"].Y_0))
         cos_dec = np.cos(np.radians(dec0)) or 1.0
-        ra = ra0 - np.asarray(table["X"], dtype=np.float64) / (3600.0 * cos_dec)
-        dec = dec0 + np.asarray(table["Y"], dtype=np.float64) / 3600.0
-        return _bucket_by_color(table["BIN_ID"], ra, dec, values,
-                                 ifu_mod.STATE.color_vmin, ifu_mod.STATE.color_vmax, colorscale,
-                                 scale=ifu_mod.STATE.color_scale)
-
+        # X grows to the west on these maps (see _aladin_target)
+        return (table["BIN_ID"], ra0 - np.asarray(table["X"], dtype=np.float64) / (3600.0 * cos_dec),
+                dec0 + np.asarray(table["Y"], dtype=np.float64) / 3600.0)
     if EXPLORER.kind == "l1":
         st = l1_mod.STATE
-        if not st.loaded():
-            return []
-        values, vmin, vmax, colorscale = _l1_active_color_params(st)
-        return _bucket_by_color(st.aps_id_arr, st.coord_arr[:, 0], st.coord_arr[:, 1], values,
-                                 vmin, vmax, _resolve_palette_override(colorscale), scale=st.color_scale)
+        return st.aps_id_arr, st.coord_arr[:, 0], st.coord_arr[:, 1]
+    data = mos_mod.STATE.data
+    return np.asarray(data["class_table"]["APS_ID"]), np.asarray(data["ra"]), np.asarray(data["dec"])
 
-    if EXPLORER.kind == "mos":
-        data = mos_mod.STATE.data
-        if data is None:
-            return []
-        ra_arr, dec_arr = np.asarray(data["ra"]), np.asarray(data["dec"])
-        aps_ids = np.asarray(data["class_table"]["APS_ID"])
-        color_by = mos_mod.STATE.color_by
 
-        if color_by == "availability" or color_by not in mos_mod.COLOR_BY_OPTIONS:
-            # Categorical (Gal/ExGal/Both/None) — one exact bucket per
-            # category via the same _AVAIL_STYLE colours the Plotly map
-            # itself used to use, no continuous-colourmap approximation.
-            buckets = {}
-            for i, aid in enumerate(aps_ids):
-                if not (np.isfinite(ra_arr[i]) and np.isfinite(dec_arr[i])):
-                    continue
-                av = mos_mod._target_availability(data, int(aid))
-                has_gal = av["rvs"] or av["ferre"]
-                has_exgal = av["ppxf"] or av["emi"]
-                key = "both" if (has_gal and has_exgal) else "gal" if has_gal else "exgal" if has_exgal else "none"
-                buckets.setdefault(key, []).append(
-                    {"ra": float(ra_arr[i]), "dec": float(dec_arr[i]), "item": int(aid)}
-                )
-            return [{"color": mos_mod._AVAIL_STYLE[key][1], "points": pts} for key, pts in buckets.items()]
-
-        # Continuous alternative (redshift/S/N) — reuses the same bucketed
-        # approach as IFU/L1, per explicit user request for more than just
-        # the one categorical colouring option.
-        _, column, colorscale, _ = mos_mod.COLOR_BY_OPTIONS[color_by]
-        values = mos_mod._color_by_values(mos_mod.STATE, column)
-        return _bucket_by_color(aps_ids, ra_arr, dec_arr, values,
-                                 mos_mod.STATE.color_vmin, mos_mod.STATE.color_vmax,
-                                 _resolve_palette_override(colorscale),
-                                 scale=mos_mod.STATE.color_scale)
-
-    return []
+def _sky_points():
+    """Everything the browser needs to draw the points on the sky map (`aps_explorer_sky.SkyPoints`), or None."""
+    colouring = _current_colouring()
+    if colouring is None:
+        return None
+    ids, ra, dec = _sky_positions()
+    if colouring["kind"] == "categorical":
+        levels, lut = colouring["levels"], [e["color"] for e in colouring["entries"]]
+    else:
+        levels = _sky.colour_levels(colouring["values"], colouring["vmin"], colouring["vmax"], colouring["scale"])
+        lut = _sky.colour_table(colouring["colorscale"])
+    square = EXPLORER.kind == "ifu" or (EXPLORER.kind == "l1" and not l1_mod.STATE.is_fibre_level())
+    size = _fibre_or_spaxel_radius_deg()
+    if square and size is None:
+        ra, dec = np.asarray(ra, dtype=np.float64), np.asarray(dec, dtype=np.float64)
+        here = np.isfinite(ra) & np.isfinite(dec)
+        if here.sum() > 1:
+            size = _auto_square_radius_deg(ra[here], dec[here], np.cos(np.radians(dec[here].mean())))
+    return _sky.SkyPoints(ids, ra, dec, levels, lut, square=square, size_deg=size)
 
 
 def _l1_flux_cube_data():
-    """(ra, dec, wave, flux_matrix, items, fibre_radius_deg, shape) for
-    the 3D flux-cube view — L1's own `STATE.targs` already carries a real
-    per-target spectrum (one `APSSPEC` per arm, `.wave`/`.flux`), so no
-    new data needs loading; arms are concatenated end-to-end per target
-    (same convention `_build_spectra_figure`'s own flux/ivar dicts use)
-    to give one composite spectrum spanning every loaded arm. Confirmed
-    on real data that every target shares byte-identical wave grids per
-    arm (same instrument setup within one load) — targets are still
-    checked individually and dropped (not just assumed) if any turns out
-    not to match, rather than letting a ragged-array error surface from
-    deep inside numpy.
-
-    `shape` follows `is_fibre_level()` exactly — a real "circle" fibre
-    aperture for single-exposure MOS/MOSLIFU/MOSMIFU, a "square" WCS
-    grid cell for a stacked/co-added cube (no single real fibre per
-    spatial position there at all — same distinction the Slit Explorer
-    and "True fibre/spaxel size" overlay already gate on) — explicit
-    request: "is it possible to have square spaxels instead of circle in
-    case of no fibre mode.\""""
+    """`_flux_cube_data` for L1: all loaded arms one after the other, on the wavelengths of the first target. The rare target with
+    other array lengths (a fibre that failed in one arm) is left out: a wrong bin assignment would be worse than a gap."""
     st = l1_mod.STATE
     if not st.loaded():
         return None
-    n_arms = len(st.targs[0].spectra)
-    ref_wave = np.concatenate([st.targs[0].spectra[i].wave for i in range(n_arms)])
-    n_wave = len(ref_wave)
-
-    ra_list, dec_list, item_list, flux_rows = [], [], [], []
-    for t in st.targs:
-        try:
-            if len(t.spectra) != n_arms:
-                continue
-            row = np.concatenate([t.spectra[i].flux for i in range(n_arms)])
-            if len(row) != n_wave:
-                continue
-        except Exception:
-            continue
-        ra_list.append(t.targra)
-        dec_list.append(t.targdec)
-        item_list.append(t.aps_id)
-        flux_rows.append(row)
-    if not flux_rows:
+    first = st.targs[0].spectra
+    lengths = [len(s.wave) for s in first]
+    use = [i for i, t in enumerate(st.targs) if [len(s.flux) for s in t.spectra] == lengths]
+    if not use:
         return None
+    targs = st.targs
 
-    shape = "circle" if st.is_fibre_level() else "square"
-    # The real WEAVE fibre *aperture* diameter only means something for
-    # `shape="circle"` (a genuine single fibre per position). For a
-    # stacked/co-added cube (`shape="square"`), the relevant size is the
-    # *reconstructed cube's* own WCS pixel spacing — a different, usually
-    # much smaller, number that this fibre-diameter lookup was never
-    # actually measuring. Passing it through unconditionally used to make
-    # every square-mode voxel several times too large, heavily
-    # overlapping its neighbours — confirmed live: "I guess if you select
-    # the right spaxel size these should not have overlapped at all as
-    # they are blocks." `flux_cube_figure`'s own square branch now always
-    # measures the real spacing directly from the data instead (see
-    # `_auto_square_radius_deg`), so `None` here just means "no
-    # meaningful fallback available if that measurement can't run" —
-    # never the wrong physical size.
-    if shape == "circle":
-        mode = st.targs[0].meta[0].get("mode") if st.targs[0].meta else None
-        diam_arcsec = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get(mode)
-        fibre_radius_deg = (diam_arcsec / 2.0 / 3600.0) if diam_arcsec else None
-    else:
-        fibre_radius_deg = None
+    def rows(k):
+        return np.stack([np.concatenate([s.flux for s in targs[use[i]].spectra]) for i in k])
 
-    return (np.array(ra_list), np.array(dec_list), ref_wave, np.array(flux_rows),
-            np.array(item_list), fibre_radius_deg, shape)
+    # A real fibre is round and has a known size; a position of a stacked cube is a pixel of its grid.
+    fibre = st.is_fibre_level()
+    return (st.coord_arr[use, 0], st.coord_arr[use, 1], np.concatenate([s.wave for s in first]),
+            FluxRows(len(use), sum(lengths), rows), st.aps_id_arr[use],
+            _fibre_or_spaxel_radius_deg() if fibre else None, "circle" if fibre else "square")
 
 
 def _mos_flux_cube_data():
-    """Same shape as _l1_flux_cube_data, sourced from MOS's own Redrock
-    fit inputs (`class_spec`'s `LAMBDA_RR_<arm>`/`FLUX_RR_<arm>`
-    columns — the one spectral source essentially every MOS target
-    actually has, unlike STAR_SPEC/GALAXY_SPEC which only cover
-    whichever subset turned out Galactic/ExGal) — arms concatenated the
-    same way `_redrock_figure` itself builds its own wave/flux dicts.
-    `st["ra"]`/`st["dec"]` are already aligned row-for-row with
-    `class_table`'s own `APS_ID` order (the same array `_build_source_
-    map_figure` indexes directly), so no separate position lookup is
-    needed beyond that existing convention. MOS mode is real fibres by
-    definition (see aps_l1_preview.AppState.is_fibre_level's own
-    docstring — MOS/MOSLIFU/MOSMIFU all count), so always "circle."""
+    """`_flux_cube_data` for a MOS product: the flux of the classification (`FLUX_RR_*`), which every target has."""
     st = mos_mod.STATE.data
     if not st:
         return None
-    arms = st["arms"]
-    cs = st["class_spec"]
-    pos_map = st["class_spec_pos"]
+    spectra, position = st["class_spec"], st["class_spec_pos"]
     aps_ids = np.asarray(st["class_table"]["APS_ID"])
-    ra_arr, dec_arr = st["ra"], st["dec"]
-
-    ref_wave = None
-    ra_list, dec_list, item_list, flux_rows = [], [], [], []
-    for i, aid in enumerate(aps_ids):
-        aid = int(aid)
-        spos = pos_map.get(aid)
-        if spos is None or not (np.isfinite(ra_arr[i]) and np.isfinite(dec_arr[i])):
-            continue
-        try:
-            wave = np.concatenate([np.asarray(cs[f"LAMBDA_RR_{a}"][spos]) for a in arms])
-            flux = np.concatenate([np.asarray(cs[f"FLUX_RR_{a}"][spos]) for a in arms])
-        except Exception:
-            continue
-        if ref_wave is None:
-            ref_wave = wave
-        elif len(wave) != len(ref_wave):
-            continue
-        ra_list.append(ra_arr[i])
-        dec_list.append(dec_arr[i])
-        item_list.append(aid)
-        flux_rows.append(flux)
-    if not flux_rows:
+    where = np.array([position.get(int(a), -1) for a in aps_ids])
+    use = np.flatnonzero((where >= 0) & np.isfinite(st["ra"]) & np.isfinite(st["dec"]))
+    if not len(use):
         return None
+    columns = [spectra[f"FLUX_RR_{a}"] for a in st["arms"]]
+    wave = np.concatenate([np.asarray(spectra[f"LAMBDA_RR_{a}"][where[use[0]]]) for a in st["arms"]])
 
-    diam_arcsec = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get("MOS")
-    fibre_radius_deg = diam_arcsec / 2.0 / 3600.0
+    def rows(k):
+        return np.stack([np.concatenate([c[where[use[i]]] for c in columns]) for i in k])
 
-    return (np.array(ra_list), np.array(dec_list), ref_wave, np.array(flux_rows),
-            np.array(item_list), fibre_radius_deg, "circle")
+    # Any obsmode with this schema has fibres, whatever its name.
+    radius = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get("MOS") / 2.0 / 3600.0
+    return (np.asarray(st["ra"])[use], np.asarray(st["dec"])[use], wave, FluxRows(len(use), len(wave), rows), aps_ids[use],
+            radius, "circle")
 
 
 def _ifu_flux_cube_data():
-    """Same shape again, sourced from IFU's own `PATCH_BINSPEC` extension
-    — already loaded as a full (n_bins, n_wave) matrix (`st["spectra"]`)
-    plus its shared *log*-wavelength grid (`st["lambda_"]`, `np.exp()`'d
-    here — the established `PATCH_BINSPEC`-is-log-rebinned convention
-    already used by every PPXF/EMI figure builder in this module).
-    Per-*spaxel* resolution (one x/y point per `PATCH_TABLE` row, several
-    spaxels legitimately sharing one bin's own spectrum), not deduped to
-    one point per unique bin — matching the main 2D catalog's own
-    per-spaxel `_aladin_catalog_points` convention exactly, since the
-    explicit requirement is "x and y... as it is now." A PATCH_TABLE row
-    is always a WCS spaxel, never a real fibre — always "square"."""
+    """`_flux_cube_data` for an IFU product: every spaxel with the spectrum of its bin, so the cube has the spatial detail of the
+    map and the spectral content of the binned data."""
     st = ifu_mod.STATE.data
     if not st or not st.get("binspec_pos") or st.get("spectra") is None:
         return None
-    table = st["table"]
-    ra0 = float(np.nanmean(st["patch_table_rec"].X_0))
-    dec0 = float(np.nanmean(st["patch_table_rec"].Y_0))
-    cos_dec = np.cos(np.radians(dec0)) or 1.0
-    ra_all = ra0 - np.asarray(table["X"], dtype=np.float64) / (3600.0 * cos_dec)
-    dec_all = dec0 + np.asarray(table["Y"], dtype=np.float64) / 3600.0
-    bin_ids_all = np.asarray(table["BIN_ID"])
-
-    pos_map = st["binspec_pos"]
-    rows = np.array([pos_map.get(int(b), -1) for b in bin_ids_all])
-    valid = (rows >= 0) & np.isfinite(ra_all) & np.isfinite(dec_all)
-    if not valid.any():
+    ids, ra, dec = _sky_positions()
+    where = np.array([st["binspec_pos"].get(int(b), -1) for b in np.asarray(ids)])
+    use = np.flatnonzero((where >= 0) & np.isfinite(ra) & np.isfinite(dec))
+    if not len(use):
         return None
+    wave = np.exp(np.asarray(st["lambda_"], dtype=np.float64))  # the axis is the natural logarithm of the wavelength
 
-    wave = np.exp(np.asarray(st["lambda_"], dtype=np.float64))
-    flux_matrix = np.asarray(st["spectra"])[rows[valid]]
-    pixelsize_arcsec = st.get("pixelsize")
-    fibre_radius_deg = (pixelsize_arcsec / 2.0 / 3600.0) if pixelsize_arcsec else None
+    def rows(k):
+        bins, back = np.unique(where[use[k]], return_inverse=True)
+        return np.stack([st["spectra"][int(b)] for b in bins])[back]
 
-    return (ra_all[valid], dec_all[valid], wave, flux_matrix, bin_ids_all[valid],
-            fibre_radius_deg, "square")
+    return (ra[use], dec[use], wave, FluxRows(len(use), len(wave), rows, where[use]), np.asarray(ids)[use], _fibre_or_spaxel_radius_deg(),
+            "square")
 
 
 def _flux_cube_data():
-    """Dispatched by kind, mirroring _aladin_catalog_points's own
-    dispatch pattern — returns `None` whenever there's nothing to build a
-    cube from (nothing loaded yet, or the per-kind helper found no usable
-    spectra)."""
+    """(ra, dec, wave, flux rows, ids, fibre or spaxel radius in degrees, shape) for the 3D view, or None. Cheap: the flux is a
+    `FluxRows`, read when it is used."""
     if EXPLORER.kind == "l1":
         return _l1_flux_cube_data()
     if EXPLORER.kind == "mos":
@@ -1718,52 +1669,55 @@ def _flux_cube_data():
     return None
 
 
-def _true_size_radius_deg():
-    """Real angular radius (degrees) of one fibre/spaxel on the sky, for
-    the optional "true fibre/spaxel size" Aladin overlay mode — explicit
-    user request: "instead of a fixed-size symbol, a circle with the size
-    of the fibre width, so I can see exactly how [each] fibre [maps] on
-    the sky." None wherever there's no single well-defined size to show:
-    a stacked L1 cube has no one fibre per spatial position (see
-    l1_mod.AppState.is_fibre_level's own docstring), and an unrecognized
-    MOS obsmode has no entry in aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC
-    to fall back on (never guessed). Also None whenever the toggle itself
-    (EXPLORER.aladin_true_size) is off — the normal, default state."""
-    if not EXPLORER.aladin_true_size:
+def _binned_cube(bin_width_angstrom):
+    """(`CubeBins`, radius, shape) of the dataset for one bin width, or None. Summing the bins is the expensive part of the 3D view
+    and depends on neither colours nor selection, so the last few results stay with the (shared) dataset."""
+    slots = _sess.current_bundle().slots
+    held = slots.get("_held")
+    cubes = held[1].value.setdefault("_cubes", {}) if held else {}
+    kept = cubes.get(bin_width_angstrom)
+    if kept is not None:
+        return kept
+    data = _flux_cube_data()
+    if data is None:
         return None
+    ra, dec, wave, flux, items, radius, shape = data
+    cube = reduce_cube(ra, dec, wave, flux, items, shape=shape, wave_bin_width_angstrom=bin_width_angstrom,
+                       max_items=_CUBE_MAX_SPAXELS if shape == "square" else _CUBE_MAX_ITEMS)
+    if held and slots.get("_held") is held:  # else this tab got another dataset meanwhile, and the cube may be of that one
+        while len(cubes) >= 3:
+            cubes.pop(next(iter(cubes)), None)
+        cubes[bin_width_angstrom] = cube, radius, shape
+    return cube, radius, shape
 
+
+_CUBE_MAX_SPAXELS = 2500  # a flat plate has 4 corners, a disc 11
+
+
+def _fibre_or_spaxel_radius_deg():
+    """Real angular radius (half the side for a spaxel) on the sky, in degrees. None where there is no single well-defined size: a
+    stacked L1 cube says nothing about one fibre per position (see l1_mod.AppState.is_fibre_level), and a MOS obsmode without an
+    entry in aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC is never guessed."""
+    diam_arcsec = None
     if EXPLORER.kind == "mos":
-        obsmode = (EXPLORER.file_info or {}).get("obsmode")
-        diam_arcsec = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get(obsmode)
-        return (diam_arcsec / 2.0 / 3600.0) if diam_arcsec else None
-
-    if EXPLORER.kind == "l1":
-        if not l1_mod.STATE.is_fibre_level():
-            return None
-        mode = l1_mod.STATE.targs[0].meta[0].get("mode")
-        diam_arcsec = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get(mode)
-        return (diam_arcsec / 2.0 / 3600.0) if diam_arcsec else None
-
-    if EXPLORER.kind == "ifu":
-        data = ifu_mod.STATE.data
-        pixsize_arcsec = data.get("pixelsize") if data else None
-        return (pixsize_arcsec / 2.0 / 3600.0) if pixsize_arcsec else None
-
-    return None
+        diam_arcsec = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get((EXPLORER.file_info or {}).get("obsmode"))
+    elif EXPLORER.kind == "l1" and l1_mod.STATE.is_fibre_level():
+        diam_arcsec = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC.get(l1_mod.STATE.targs[0].meta[0].get("mode"))
+    elif EXPLORER.kind == "ifu" and ifu_mod.STATE.data:
+        diam_arcsec = ifu_mod.STATE.data.get("pixelsize")
+    return (diam_arcsec / 2.0 / 3600.0) if diam_arcsec else None
 
 
-def _aladin_catalog_payload():
-    """The one and only place that builds Output("aladin-catalog-data")'s
-    value — every callback that touches this Store (maptype/colour-by/
-    colour-range/colour-scale/true-size-toggle changes, the initial load)
-    must go through this, not hand-roll `{"buckets": ...}` itself. Same
-    "Dash replaces the whole prop on every Output, never merges it" trap
-    this codebase has already been bitten by more than once (see
-    _load_panel_style/_main_panel_style's own comments) — with `buckets`
-    and `radius_deg` both living in this one Store, a callback that only
-    remembered to set one would silently blank out the other on its next
-    fire."""
-    return {"buckets": _aladin_catalog_points(), "radius_deg": _true_size_radius_deg()}
+def _true_size_radius_deg():
+    """The radius for the "true fibre/spaxel size" option of the sky map, None while that is off."""
+    return _fibre_or_spaxel_radius_deg() if EXPLORER.aladin_true_size else None
+
+
+def _aladin_catalog_payload(positions=False):
+    """The value of the "aladin-catalog-data" store; every callback that changes the map goes through this. Only a new dataset
+    needs the `positions`; the other changes recolour the points the browser has."""
+    points = _sky_points()
+    return points.payload(true_size=EXPLORER.aladin_true_size, positions=positions) if points is not None else None
 
 
 # Real angular radius (degrees), same convention/reasoning as
@@ -1875,42 +1829,11 @@ def _contrib_exposures_payload():
     if not valid_files:
         return None
 
-    st = l1_mod.STATE
-    target_values, vmin, vmax, colorscale = _l1_active_color_params(st)
-
+    colouring = _current_colouring()
     files_payload = []
     for f in valid_files:
-        ra, dec = np.asarray(f["ra"]), np.asarray(f["dec"])
-        nearest = np.asarray(f["nearest_idx"])
-        finite = np.isfinite(ra) & np.isfinite(dec) & (nearest >= 0)
-        ra_f, dec_f, nearest_f = ra[finite], dec[finite], nearest[finite]
-        # Flattened to one point-list per *file*, each point carrying its
-        # own already-resolved colour string, rather than one nested list
-        # of points per (file, colour-bucket) pair — confirmed directly
-        # (empirically, in a real browser, not assumed from the docs)
-        # that `A.circle(ra, dec, radius, {color: ...})` genuinely accepts
-        # a *per-shape* colour, not just the catalog-wide colour
-        # `_bucket_by_color`'s own docstring says is the only *confirmed*
-        # option for `A.source`/`A.catalog` markers — that limitation
-        # never applied to `A.circle`/`A.graphicOverlay` shapes at all.
-        # This lets the clientside drawing callback build exactly one
-        # A.graphicOverlay per *file* (16 here) instead of one per
-        # (file, bucket) pair (up to 16*13=208) — the same real angular-
-        # size, colour-matches-the-main-plot points either way, just far
-        # fewer overlay *objects* for Aladin to construct/register, which
-        # is what made the very first "turn the overlay on" build slower
-        # than intended in an earlier version of this per-file-overlay
-        # redesign (live-profiled at ~12s, up from a few seconds) before
-        # being cut back down by this flattening.
-        points = []
-        if len(ra_f):
-            point_values = target_values[nearest_f]
-            buckets = _bucket_by_color(nearest_f, ra_f, dec_f, point_values,
-                                        vmin, vmax, colorscale, scale=st.color_scale)
-            for bucket in buckets:
-                color = bucket["color"]
-                for p in bucket["points"]:
-                    points.append({"ra": p["ra"], "dec": p["dec"], "color": color})
+        ra, dec, nearest = np.asarray(f["ra"]), np.asarray(f["dec"]), np.asarray(f["nearest_idx"])
+        here = np.isfinite(ra) & np.isfinite(dec) & (nearest >= 0)
         files_payload.append({
             "file": f["file"],
             "label": " + ".join(
@@ -1918,11 +1841,14 @@ def _contrib_exposures_payload():
                 + [o["file"] + (f" ({o['camera']})" if o.get("camera") else "")
                    for o in f.get("other_files", [])]
             ),
-            "points": points,
+            "ra": _sky.pack(ra[here], "<f8"), "dec": _sky.pack(dec[here], "<f8"),
+            "levels": _sky.pack(_sky.colour_levels(colouring["values"][nearest[here]], colouring["vmin"], colouring["vmax"],
+                                                   colouring["scale"]), "u1"),
         })
 
     return {
         "files": files_payload,
+        "lut": _sky.colour_table(colouring["colorscale"]),
         "radius_deg": _CONTRIB_MARKER_RADIUS_DEG,
         "arm_used": result["arm_used"],
         "n_arms_loaded": result["n_arms_loaded"],
@@ -1982,71 +1908,11 @@ def _contrib_exposures_note_text(payload):
 
 
 def _aladin_legend_info():
-    """Colour-legend metadata for the bar under the Aladin panel. Kept as
-    its own function rather than a return value of _bucket_by_color (which
-    would mean threading it through both call sites) — but it deliberately
-    re-derives the *exact same* vmin/vmax percentile fallback
-    _bucket_by_color applies internally, so the legend can never show a
-    range that disagrees with what's actually plotted. Returns None if
-    nothing is loaded; otherwise either
-    {"kind": "continuous", "colorscale", "vmin", "vmax", "label"} (IFU/L1)
-    or {"kind": "categorical", "entries": [{"color", "label"}, ...]} (MOS)."""
-    if EXPLORER.kind == "ifu":
-        data = ifu_mod.STATE.data
-        if data is None:
-            return None
-        values, _, cbar_label = ifu_mod._resolve_maptype(data, ifu_mod.STATE.current_maptype)
-        if values is None:
-            return None
-        colorscale = _resolve_palette_override(ifu_mod.select_colorscale(ifu_mod.STATE.current_maptype))
-        vmin, vmax = ifu_mod.STATE.color_vmin, ifu_mod.STATE.color_vmax
-        if vmin is None or vmax is None:
-            finite = np.asarray(values, dtype=np.float64)
-            finite = finite[np.isfinite(finite)]
-            lo, hi = np.percentile(finite, [1, 99]) if finite.size else (0.0, 1.0)
-            vmin = lo if vmin is None else vmin
-            vmax = hi if vmax is None else vmax
-        return {"kind": "continuous", "colorscale": colorscale,
-                "vmin": float(vmin), "vmax": float(vmax), "label": cbar_label or "Value"}
-
-    if EXPLORER.kind == "l1":
-        st = l1_mod.STATE
-        if not st.loaded():
-            return None
-        label, colorscale, default_vmin = l1_mod.COLOR_BY_OPTIONS[st.color_by]
-        values = l1_mod._color_by_values(st, st.color_by)
-        # Same defaults as _aladin_catalog_points's L1 branch so the legend
-        # agrees with the plotted colours.
-        finite = values[np.isfinite(values)]
-        vmin = st.color_vmin if st.color_vmin is not None else default_vmin
-        vmax = st.color_vmax if st.color_vmax is not None else (float(np.nanmax(finite)) if finite.size else 1.0)
-        return {"kind": "continuous", "colorscale": _resolve_palette_override(colorscale),
-                "vmin": float(vmin), "vmax": float(vmax), "label": label}
-
-    if EXPLORER.kind == "mos":
-        data = mos_mod.STATE.data
-        if data is None:
-            return None
-        color_by = mos_mod.STATE.color_by
-        if color_by == "availability" or color_by not in mos_mod.COLOR_BY_OPTIONS:
-            # Categorical (Gal/ExGal/Both/None) — exact swatches, no
-            # continuous bar, matching _aladin_catalog_points's MOS branch.
-            return {"kind": "categorical",
-                    "entries": [{"color": color, "label": label}
-                                for label, color in mos_mod._AVAIL_STYLE.values()]}
-
-        _, column, colorscale, legend_label = mos_mod.COLOR_BY_OPTIONS[color_by]
-        values = mos_mod._color_by_values(mos_mod.STATE, column)
-        vmin, vmax = mos_mod.STATE.color_vmin, mos_mod.STATE.color_vmax
-        if vmin is None or vmax is None:
-            finite = values[np.isfinite(values)]
-            lo, hi = np.percentile(finite, [1, 99]) if finite.size else (0.0, 1.0)
-            vmin = lo if vmin is None else vmin
-            vmax = hi if vmax is None else vmax
-        return {"kind": "continuous", "colorscale": _resolve_palette_override(colorscale),
-                "vmin": float(vmin), "vmax": float(vmax), "label": legend_label}
-
-    return None
+    """What the legend needs of `_current_colouring()` (or None)."""
+    colouring = _current_colouring()
+    if colouring is None or colouring["kind"] == "categorical":
+        return colouring
+    return {k: colouring[k] for k in ("kind", "colorscale", "vmin", "vmax", "label", "scale")}
 
 
 def _aladin_legend_children():
@@ -2080,7 +1946,9 @@ def _aladin_legend_children():
 
     import plotly.colors as pc
     n_stops = 32
-    stop_colors = pc.sample_colorscale(info["colorscale"], [i / (n_stops - 1) for i in range(n_stops)])
+    # the bar runs linearly from vmin to vmax, so its colours go through the same stretch as the points
+    stop_colors = pc.sample_colorscale(
+        info["colorscale"], [float(aps_style.apply_color_scale(i / (n_stops - 1), info["scale"])) for i in range(n_stops)])
     gradient = "linear-gradient(to right, " + ", ".join(stop_colors) + ")"
     return [
         html.Div(info["label"], style={"fontSize": "14px", "fontWeight": "700", "marginBottom": "3px"}),
@@ -2458,16 +2326,9 @@ def _slit_explorer_container(selected_item):
 _LOGO_DIR = Path(__file__).resolve().parent / "data"
 
 
-def _logo_data_uri(filename):
-    try:
-        data = (_LOGO_DIR / filename).read_bytes()
-    except Exception:
-        return None
-    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
-
-
-_WEAVE_LOGO_URI = _logo_data_uri("weave_logo.png")
-_CAMCEAD_LOGO_URI = _logo_data_uri("camCEAD_main_logo.png")
+STATIC = _web.Static(_sess.URL_PREFIX, _LOGO_DIR)
+_WEAVE_LOGO_URI = STATIC.logo_url("weave_logo.png")
+_CAMCEAD_LOGO_URI = STATIC.logo_url("camCEAD_main_logo.png")
 
 # Both the banner and the toolbar beneath it are `position: sticky` (not
 # `fixed`) — the earlier design used a `fixed` floating "☰ Load dataset"
@@ -2629,7 +2490,7 @@ def _identity_text(bundle=None):
     "toolbar-identity" directly after a successful handoff, this text
     would only ever reflect what was true one full page load ago."""
     auth = _auth.current_auth(bundle if bundle is not None else _sess.current_bundle())
-    return f"Logged in as {auth['user']} (via WeaveOR)" if auth else ""
+    return f"Logged in as {auth['user']} (via WeaveOR)" if auth and auth.get("user") else ""
 
 
 def _toolbar():
@@ -2820,6 +2681,8 @@ def serve_layout():
         # "Input on a component that doesn't exist yet silently kills the
         # *whole* callback" gotcha (see update_map_mode's own docstring
         # and this project's own established "Dash gotcha #1").
+        dcc.Store(id="map-version", data=0),
+        dcc.Store(id="tabs-shown", data=[[t.value, t.label] for t in tabs]),
         dcc.Store(id="color-range-version", data=0),
         # The 3D flux cube's own current camera (eye/up/center), written
         # directly by a clientside `plotly_relayout` listener on every
@@ -2898,6 +2761,8 @@ def serve_layout():
         # the much longer SESSION_TTL_SECONDS passive sweep.
         dcc.Store(id="idle-kill-trigger"),
         html.Div(id="idle-kill-status", style={"display": "none"}),
+        dcc.Store(id="session-closed"),
+        html.Div(id="session-closed-dummy", style={"display": "none"}),
         # aladin-target/aladin-div below are the embedded Aladin Lite (JS)
         # sky-view panel — clicking a point on the map recenters it, and
         # clicking a point in it selects that target on the map (see the
@@ -2905,6 +2770,7 @@ def serve_layout():
         # handler inside it).
         dcc.Store(id="aladin-target"),
         dcc.Store(id="aladin-catalog-data"),
+        html.Div(id="aladin-selected-dummy", style={"display": "none"}),
         # "Show contributing exposures" overlay data (see
         # _contrib_exposures_payload) — a separate Store/dummy-div pair
         # from aladin-catalog-data/aladin-catalog-dummy above rather than
@@ -2918,7 +2784,8 @@ def serve_layout():
         dcc.Store(id="contrib-fibre-data"),
         html.Div(id="contrib-fibre-dummy", style={"display": "none"}),
         html.Div(id="contrib-legend-toggle-dummy", style={"display": "none"}),
-        dcc.Interval(id="log-poll", interval=700, n_intervals=0),
+        dcc.Interval(id="log-poll", interval=_LOG_POLL_BUSY_MS, n_intervals=0),
+        dcc.Store(id="log-seen", data=LOG.version),
         # Permanently present, invisible, never touched by any callback —
         # exists purely so Dash's client requests dcc.Graph's own lazily-
         # loaded JS chunk (async-graph.js) once, at initial page load. With
@@ -2953,7 +2820,8 @@ def serve_layout():
         html.Div(id="aladin-catalog-dummy", style={"display": "none"}),
         html.Div(id="log-scroll-dummy", style={"display": "none"}),
         html.Div(id="js-error-dummy", style={"display": "none"}),
-        dcc.Store(id="path-browser-state", data={"target": None, "mode": "dir", "cwd": _PATH_BROWSER_DEFAULT_ROOT}),
+        dcc.Store(id="path-browser-state", data=None if _path_browser_disabled() else {
+            "target": None, "mode": "dir", "cwd": _PATH_BROWSER_DEFAULT_ROOT}),
         dcc.Store(id="path-browser-result"),
         html.Div(id="path-browser-commit-dummy", style={"display": "none"}),
         _path_browser_modal(),
@@ -3074,7 +2942,9 @@ def serve_layout():
                         # runs), not by this server-rendered style, so it
                         # stays correctly matched even if the sidebar/window
                         # resizes it after this initial render.
-                        html.Div(id="aladin-div", style=_ALADIN_DIV_STYLE),
+                        # data-sky: this server's own sky image; data-outside: may others be asked? (explorer_sky.js)
+                        html.Div(id="aladin-div", style=_ALADIN_DIV_STYLE, **{
+                            "data-sky": SKY.url or "", "data-outside": "no" if _auth.REQUIRE_WEAVEOR_AUTH else "yes"}),
                         html.Div(
                             id="aladin-legend",
                             children=_aladin_legend_children() if loaded else None,
@@ -3094,6 +2964,8 @@ def serve_layout():
                                 # dataset/session via the checkbox itself.
                                 value=["show"], style={"display": "inline-block", "fontSize": "12px"},
                             ),
+                            html.Span(id="aladin-image-note", style={"fontSize": "11px", "marginLeft": "6px",
+                                                                     "color": "var(--pyaps-ink-muted)"}),
                             # Flip removed — explicit request, "nobody
                             # uses it".
                             dcc.Checklist(
@@ -3109,6 +2981,8 @@ def serve_layout():
                                                   "marginLeft": "16px"},
                             ),
                         ], style={"marginTop": "8px"}),
+                        html.Div("Sky image: Digitized Sky Survey © STScI/AURA, Caltech, AAO/ROE; colour: CDS; CC BY-NC-SA 4.0",
+                                 style={"fontSize": "10px", "color": "var(--pyaps-ink-muted)"}),
                         # "Show contributing exposures" — L1 stacked/
                         # superstacked/cube datasets only (see
                         # _contrib_exposures_row_style); a separate row below
@@ -3533,6 +3407,7 @@ def serve_layout():
                     # click fires makes "yes, your click registered, this
                     # is loading" immediately obvious even before the
                     # (potentially slow, for a large fit) new plot arrives.
+                    _plot_choices(),
                     dcc.Loading(**aps_style.LOADING_KWARGS, children=[html.Div(id="tab-content")]),
                 # flex: "1 1 0%" (was "width": "54%") -- see the map
                 # column's own comment just above: this makes the tabs/
@@ -3592,6 +3467,21 @@ app = Dash(__name__, title="PyAPS Explorer", suppress_callback_exceptions=True,
            # start failing this project's own existing drawer-timing
            # regression tests).
            assets_path_ignore=["vendor"])
+
+
+def _may_have_sky():
+    """The sky image goes to the same people as the data: with weaveOR's sign-in only to a browser that has opened a dataset."""
+    if not _auth.REQUIRE_WEAVEOR_AUTH:
+        return True
+    if not _sess.MULTI_SESSION:
+        return _auth.current_auth(_sess.current_bundle()) is not None
+    sid = flask_request.cookies.get(_sess.SESSION_COOKIE_NAME)
+    return bool(sid) and any(_auth.current_auth(b) is not None for b in _sess.bundles_of(sid))
+
+
+SKY = _web.LocalSky(_sess.URL_PREFIX, os.environ.get("PYAPS_EXPLORER_SKY_DIR"), _may_have_sky)
+# before the session hooks below: a request for a script needs no session
+_web.install(app.server, _sess.URL_PREFIX, STATIC, SKY, only_here=lambda: _auth.REQUIRE_WEAVEOR_AUTH)
 
 
 def _table_rows_to_csv_download(table_id, virtual_data, raw_data, columns):
@@ -3694,6 +3584,21 @@ if _sess.MULTI_SESSION:
                 var IDLE_MIN = %(idle_min)d;
                 var lastActivity = Date.now();
                 var killed = false;
+                window.PyAPSEnded = function(text) {
+                    if (killed) { return; }
+                    killed = true;
+                    window.dash_clientside.set_props("log-poll", {disabled: true});
+                    cover(text);
+                };
+                function cover(text) {
+                    var overlay = document.createElement("div");
+                    overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;" +
+                        "background:rgba(255,255,255,0.97);z-index:99999;display:flex;" +
+                        "align-items:center;justify-content:center;font-family:sans-serif;" +
+                        "font-size:16px;color:#333;text-align:center;padding:20px;white-space:pre-line;";
+                    overlay.textContent = text;
+                    document.body.appendChild(overlay);
+                }
                 ["mousemove", "keydown", "click", "scroll", "touchstart"].forEach(function(evt) {
                     window.addEventListener(evt, function() { lastActivity = Date.now(); }, {passive: true});
                 });
@@ -3709,18 +3614,51 @@ if _sess.MULTI_SESSION:
                         }
                     }
                     trySet(30);
-                    var overlay = document.createElement("div");
-                    overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;" +
-                        "background:rgba(255,255,255,0.97);z-index:99999;display:flex;" +
-                        "align-items:center;justify-content:center;font-family:sans-serif;" +
-                        "font-size:16px;color:#333;text-align:center;padding:20px;";
-                    overlay.innerHTML = "<div>Session ended after " + IDLE_MIN +
-                        " minutes of inactivity.<br>Refresh the page to start a new one.</div>";
-                    document.body.appendChild(overlay);
+                    cover("Session ended after " + IDLE_MIN + " minutes of inactivity.\\nRefresh the page to start a new one.");
                 }, 15000);
             })();
         </script>
     """ % {"idle_ms": _sess.IDLE_TIMEOUT_MINUTES * 60 * 1000, "idle_min": _sess.IDLE_TIMEOUT_MINUTES}
+
+# Gives the browser tab an id and sends it, and the tab's own address, with every request of the page: see bind_request() in
+# aps_explorer_session.py. A tab that is opened with a link gets a new id, because the browser copies the storage of the page the
+# link was on; reloading keeps the id and so the dataset.
+_TAB_SCRIPT = ""
+if _sess.MULTI_SESSION:
+    _TAB_SCRIPT = """
+        <script>
+            (function() {
+                var KEY = "pyaps_tab", id = null, search = window.location.search;
+                var how = (performance.getEntriesByType("navigation")[0] || {}).type;
+                try { id = sessionStorage.getItem(KEY); } catch (e) { /* storage switched off */ }
+                if (!id || (search.length > 1 && how === "navigate")) {
+                    id = Array.from(crypto.getRandomValues(new Uint8Array(12)), function(b) {
+                        return b.toString(16).padStart(2, "0"); }).join("");
+                    try { sessionStorage.setItem(KEY, id); } catch (e) { /* then every load is a new tab */ }
+                }
+                var lastUse = Date.now();  // the server closes the pages nobody uses first when its memory is full
+                ["mousemove", "keydown", "click", "scroll", "touchstart", "visibilitychange"].forEach(function(evt) {
+                    window.addEventListener(evt, function() { if (!document.hidden) { lastUse = Date.now(); } }, {passive: true, capture: true});
+                });
+                var plainFetch = window.fetch;
+                window.fetch = function(url, options) {
+                    var address = String(url && url.url || url);
+                    if (address.indexOf("_dash-layout") === -1 && address.indexOf("_dash-update-component") === -1) {
+                        return plainFetch.apply(this, arguments);
+                    }
+                    options = Object.assign({}, options);
+                    options.headers = new Headers(options.headers || {});
+                    options.headers.set("X-PyAPS-Tab", id);
+                    options.headers.set("X-PyAPS-Idle", Math.round((Date.now() - lastUse) / 1000));
+                    if (document.hidden) { options.headers.set("X-PyAPS-Hidden", "1"); }
+                    if (address.indexOf("_dash-layout") !== -1) { options.headers.set("X-PyAPS-Search", search); }
+                    return plainFetch.call(this, url, options);
+                };
+            })();
+        </script>
+    """
+
+_ALADIN_URL = _web.versioned(app.get_asset_url("vendor/aladin.js"), Path(__file__).resolve().parent / "assets/vendor/aladin.js")
 
 app.index_string = """<!DOCTYPE html>
 <html>
@@ -3887,7 +3825,7 @@ app.index_string = """<!DOCTYPE html>
                 });
             })();
         </script>
-        __IDLE_TIMEOUT_SCRIPT__
+        __TAB_SCRIPT____IDLE_TIMEOUT_SCRIPT__
     </head>
     <body>
         {%app_entry%}
@@ -3897,7 +3835,8 @@ app.index_string = """<!DOCTYPE html>
             {%renderer%}
         </footer>
     </body>
-</html>""".replace("__IDLE_TIMEOUT_SCRIPT__", _idle_timeout_script)
+</html>""".replace("__IDLE_TIMEOUT_SCRIPT__", _idle_timeout_script).replace(
+    "__TAB_SCRIPT__", _TAB_SCRIPT + f'<script>window.PYAPS_ALADIN_URL = "{_ALADIN_URL}";</script>')
 
 
 # --------------------------------------------------------------------------- #
@@ -3920,7 +3859,7 @@ _SESSION_EXEMPT_PATHS = {"/healthz", "/templatesz"}
 # whatever external path prefix a reverse proxy adds.
 _SESSION_EXEMPT_PREFIXES = tuple(
     _sess.URL_PREFIX.rstrip("/") + p
-    for p in ("/assets/", "/_dash-component-suites/", "/_favicon")
+    for p in ("/assets/", "/_dash-component-suites/", "/_favicon", "/_static/", "/_sky/")
 )
 
 
@@ -3950,8 +3889,10 @@ def _is_dash_internal_request(path):
 def _bind_session():
     if not _sess.MULTI_SESSION or _session_exempt(flask_request.path):
         return
-    bundle, sid, token = _sess.bind_request(flask_request.cookies.get(_sess.SESSION_COOKIE_NAME))
+    bundle, sid, token = _sess.bind_request(flask_request.cookies.get(_sess.SESSION_COOKIE_NAME),
+                                            tab=flask_request.headers.get("X-PyAPS-Tab"))
     flask_g._pyaps_session_id = sid
+    bundle.note_use(flask_request.headers.get("X-PyAPS-Idle"), flask_request.headers.get("X-PyAPS-Hidden"))
     # Stashed here, read back by `_incoming_url_wants_different_dataset`
     # (called from `serve_layout()`) — see that function's own docstring
     # for why capturing it *here*, on the genuine page-navigation
@@ -3963,6 +3904,8 @@ def _bind_session():
     # which carries no query string of its own to read.
     if not _is_dash_internal_request(flask_request.path):
         bundle.slots["_pending_url_search"] = flask_request.query_string.decode("utf-8", "ignore")
+    elif "X-PyAPS-Search" in flask_request.headers:  # the layout request of a tab: its own address, see _TAB_SCRIPT
+        bundle.slots["_pending_url_search"] = flask_request.headers["X-PyAPS-Search"].lstrip("?")
     flask_g._pyaps_session_token = token
 
 
@@ -4021,8 +3964,9 @@ def _require_weaveor_entry():
         return
     if flask_request.args.get("token"):
         return  # a real handoff in progress -- let handle_url_handoff verify it
-    bundle = _sess.current_bundle()
-    if _auth.current_auth(bundle) is not None:
+    sid = getattr(flask_g, "_pyaps_session_id", None)
+    bundles = _sess.bundles_of(sid) if sid else [_sess.current_bundle()]
+    if any(_auth.current_auth(b) is not None for b in bundles):
         return  # already-authorized session (e.g. reloading after a real handoff)
     return _weaveor_redirect_response()
 
@@ -4041,6 +3985,9 @@ def _set_session_cookie(response):
         response.set_cookie(
             _sess.SESSION_COOKIE_NAME, sid, max_age=_sess.SESSION_TTL_SECONDS,
             httponly=True, samesite="Lax",
+            # Its own path: two explorers on one host (/weave/ and /weave-dev/) would overwrite each other's cookie otherwise.
+            path=_sess.URL_PREFIX,
+            secure=flask_request.is_secure or flask_request.headers.get("X-Forwarded-Proto", "").lower() == "https",
         )
     return response
 
@@ -4050,7 +3997,9 @@ def _healthz():
     """Container liveness/readiness probe target — confirms the process
     is actually serving requests, not just that it started. Deliberately
     outside Dash's own callback machinery (a plain Flask view) so it
-    stays cheap and independent of any dataset being loaded."""
+    stays cheap and independent of any dataset being loaded. Being called
+    regularly, it also clears the sessions of closed pages."""
+    _sess.sweep()
     return {"status": "ok"}, 200
 
 
@@ -4066,25 +4015,27 @@ def _templatesz():
     return {"pyaps_version": PyAPS.__version__, "templates": info}, 200
 
 
-@app.server.after_request
-def _no_cache(response):
-    """Given how much trouble this session has had with genuine server-
-    side fixes not appearing to take effect in the browser, remove
-    caching as a possible confound entirely rather than keep guessing
-    about it: no response from this app — the initial page included —
-    should ever be served from a cached copy. A plain SSH port-forward
-    has no caching proxy in the middle, so any staleness has to be the
-    browser's own HTTP cache, and this header set eliminates that
-    unconditionally, on every request/reload."""
-    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    response.headers["Pragma"] = "no-cache"
-    return response
 app.layout = serve_layout
 
 
-@app.callback(Output("log-panel", "children"), Input("log-poll", "n_intervals"))
-def update_log_panel(n_intervals):
-    return "\n".join(LOG.snapshot())
+_LOG_POLL_BUSY_MS, _LOG_POLL_QUIET_MS = 1000, 5000
+
+
+@app.callback(
+    Output("log-panel", "children"), Output("log-seen", "data"), Output("log-poll", "interval"),
+    Input("log-poll", "n_intervals"), State("log-seen", "data"), State("log-poll", "interval"),
+)
+def update_log_panel(n_intervals, seen=None, interval=None):
+    """The log, if there is anything new since the version the page has. While lines arrive the page asks every second, otherwise
+    every five (the page itself switches back to one second when a load starts)."""
+    closed = _sess.current_bundle().slots.get("_closed")  # by the server, see aps_explorer_session.hold()
+    if closed:
+        set_props("session-closed", {"data": closed})
+    version, age = LOG.version, time.monotonic() - LOG.changed
+    pace = _LOG_POLL_BUSY_MS if age < 15 else _LOG_POLL_QUIET_MS
+    if seen == version:
+        return no_update, no_update, (no_update if pace == interval else pace)
+    return "\n".join(LOG.snapshot()), version, (no_update if pace == interval else pace)
 
 
 @app.callback(
@@ -4095,9 +4046,6 @@ def update_log_panel(n_intervals):
 def on_log_clear(n_clicks):
     LOG.clear()
     return ""
-
-
-_last_js_error_msg = None
 
 
 @app.callback(
@@ -4114,13 +4062,12 @@ def on_js_error(entry):
     every retry) would otherwise flood the log with dozens of copies of the
     exact same line — still logs the first occurrence, just not every
     repeat of it."""
-    global _last_js_error_msg
     if not entry or not isinstance(entry, dict):
         return no_update
     msg = entry.get("msg", "")
-    if not msg or msg == _last_js_error_msg:
+    if not msg or msg == LOG.last_js_error:
         return no_update
-    _last_js_error_msg = msg
+    LOG.last_js_error = msg
     LOG.add(" [browser]", f"[{entry.get('kind', '?')}] {msg}")
     return no_update
 
@@ -4138,558 +4085,34 @@ def handle_idle_kill(_data):
     rather than waiting for the much longer SESSION_TTL_SECONDS passive
     sweep — the actual memory reclaim a busy multi-user deployment needs,
     not just a UI nicety."""
-    sid = getattr(flask_g, "_pyaps_session_id", None)
-    if sid:
-        _sess.end_session(sid)
-        print(f">>> Session {sid[:8]}... ended after "
-              f"{_sess.IDLE_TIMEOUT_MINUTES} min of inactivity.")
+    key = _sess.current_bundle().key
+    if key:
+        print(f">>> Session ended after {_sess.IDLE_TIMEOUT_MINUTES} min of inactivity.")
+        _sess.end_session(key)
     return ""
 
 
+app.clientside_callback("function(text) { if (text && window.PyAPSEnded) { window.PyAPSEnded(text); } return ''; }",
+                        Output("session-closed-dummy", "children"), Input("session-closed", "data"))
+
+
+# The sky map lives in assets/explorer_sky.js; these only hand it the values.
+_SKY_CALL = "function(...values) { if (window.PyAPSSky) { window.PyAPSSky.%s(...values); } return ''; }"
 app.clientside_callback(
-    """
-    function(target, showDssValue) {
-        var div = document.getElementById("aladin-div");
-        if (!div) { return ""; }
-
-        // Explicit request: "in all coordinate in 2d and 3d plots, can
-        // you disable the click to centre behaviour... right now in 2d
-        // aladin or 3d when I double click on a point, it make[s] it
-        // cent[]re of the field which is annoying." Confirmed directly
-        // by reading Aladin Lite's own (unminified-enough-to-read)
-        // bundled JS rather than guessing/trusting the public API
-        // reference (which is silent on this): Aladin binds its own
-        // `dblclick` listener straight onto its `catalogCanvas` element
-        // via a plain, non-capturing `addEventListener` (`l.on = (el,
-        // types, fn) => el.addEventListener(type, fn)` — bubble phase,
-        // confirmed by reading that helper's own definition), whose
-        // handler calls `pointTo()`/`setRotation(0)` — a genuine
-        // recentre-and-reset-rotation on every double-click, exactly
-        // matching the reported behaviour, and with no documented public
-        // option to disable it. Since it's an ordinary bubble-phase
-        // listener on a *descendant* of this div, a `dblclick` listener
-        // registered here in the *capture* phase (the `true` third
-        // argument below) runs first and, by calling `stopPropagation()`,
-        // prevents the event from ever reaching `catalogCanvas` at all —
-        // Aladin's own handler never fires. Guarded on the DOM node
-        // itself (this callback re-runs on every target change) so it's
-        // only ever attached once.
-        if (!div._pyapsDblclickGuarded) {
-            div._pyapsDblclickGuarded = true;
-            div.addEventListener("dblclick", function(e) {
-                e.stopPropagation();
-                e.preventDefault();
-            }, true);
-        }
-
-        // Always the single source of truth for "should DSS be visible
-        // right now" — read from here (not a closure-captured value) so a
-        // retry scheduled by an *earlier* invocation (see applyDssVisibility
-        // below) still picks up the latest desired state if the checkbox
-        // changed again before that retry fired.
-        window._aladinDesiredDssVisible = showDssValue && showDssValue.indexOf("show") !== -1;
-
-        // WHICH DSS server to use (2026-11-06). The survey used to be the
-        // bare id 'P/DSS2/color', which Aladin Lite resolves and then
-        // loads from CDS (alasky.cds.unistra.fr) only. When CDS cannot be
-        // reached (it resets the connection from IoA servers and from other
-        // networks; reproduced with this very aladin.js in headless Chromium:
-        // the map stays grey on "DSS colored loading...", for ever) the
-        // background never appears and nothing says why. The same survey
-        // (CDS/P/DSS2/color, byte for byte the same HiPS, ESA calls it a
-        // public mirror) is also served by ESA Sky with CORS open, so the
-        // browser asks the candidates below in turn (the HiPS `properties`
-        // file, 4 s each) and gives Aladin the first one that answers. If
-        // none answers it falls back to the old id, which is what happened
-        // before. Probed once per page load; the answer is kept in
-        // window._dssSurvey and the name of the source is logged.
-        // (the probe can finish before aladin.js has loaded or before there is
-        // a target; then the script's own onload/poll path calls createAndGo)
-        window._dssOnReady = function() {
-            if (window._aladinReady && window._aladinPendingTarget) { createAndGo(30); }
-        };
-        if (!window._dssProbeStarted) {
-            window._dssProbeStarted = true;
-            var DSS_SOURCES = [
-                {name: 'ESA Sky mirror', url: 'https://skies.esac.esa.int/DSSColor'},
-                {name: 'CDS', url: 'https://alasky.cds.unistra.fr/DSS/DSSColor'}
-            ];
-            var DSS_LAST_RESORT = {name: 'CDS id (no source answered)', url: 'P/DSS2/color'};
-            var dssDone = function(src) {
-                window._dssSurvey = src.url;
-                window._dssSurveyName = src.name;
-                console.info('PyAPS: DSS background source: ' + src.name + ' (' + src.url + ')');
-                if (window._dssOnReady) { window._dssOnReady(); }
-            };
-            var dssTry = function(i) {
-                if (i >= DSS_SOURCES.length || typeof fetch !== 'function') { dssDone(DSS_LAST_RESORT); return; }
-                var src = DSS_SOURCES[i], settled = false;
-                var next = function() { if (!settled) { settled = true; dssTry(i + 1); } };
-                var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
-                var timer = setTimeout(function() { if (ctl) { ctl.abort(); } next(); }, 4000);
-                fetch(src.url + '/properties', {mode: 'cors', signal: ctl ? ctl.signal : undefined})
-                    .then(function(r) {
-                        clearTimeout(timer);
-                        if (r.ok && !settled) { settled = true; dssDone(src); } else { next(); }
-                    })
-                    .catch(function() { clearTimeout(timer); next(); });
-            };
-            dssTry(0);
-        }
-
-        function applyDssVisibility(attemptsLeft) {
-            if (attemptsLeft === undefined) { attemptsLeft = 20; }
-            if (!window._aladinInstance || !window._aladinInstance.getBaseImageLayer) { return; }
-            var base = window._aladinInstance.getBaseImageLayer();
-            if (base && base.setOpacity) {
-                base.setOpacity(window._aladinDesiredDssVisible ? 1 : 0);
-            } else if (attemptsLeft > 0) {
-                // The base image layer's survey metadata loads
-                // asynchronously (an HTTP fetch to the HiPS server's
-                // properties file) — immediately after A.aladin() returns,
-                // getBaseImageLayer() can still return something not yet
-                // usable. Retry rather than silently leaving DSS at
-                // Aladin's own default (visible) until the next unrelated
-                // target/checkbox change happens to re-trigger this — this
-                // is exactly why "hidden by default" wasn't taking effect
-                // even though toggling the checkbox later worked fine.
-                setTimeout(function() { applyDssVisibility(attemptsLeft - 1); }, 200);
-            }
-        }
-
-        if (!target || target.ra === undefined || target.ra === null) {
-            applyDssVisibility();
-            return "";
-        }
-
-        // Always the single source of truth for "where should Aladin be
-        // pointed right now" — every path below (already ready, still
-        // loading, first-ever call) reads from here rather than closing
-        // over this particular invocation's `target`, so a target update
-        // that arrives while the script is still loading is never lost
-        // and never overwritten by a stale one.
-        window._aladinPendingTarget = target;
-
-        function goToPending() {
-            var t = window._aladinPendingTarget;
-            if (!t || !window._aladinInstance) { return; }
-            window._aladinInstance.gotoRaDec(t.ra, t.dec);
-            // Deliberately NOT calling setFov() here on every recentre —
-            // a fresh target arrives on every selection/colour-range
-            // change with `fov` sized to the *whole dataset*, and
-            // unconditionally re-applying it discarded any zoom the user
-            // had set by scrolling/zooming inside Aladin itself.
-            // setFov() is only ever called once, at instance creation
-            // (see createAndGo below), to establish a sensible initial
-            // view.
-            applyDssVisibility();
-        }
-
-        // Aladin Lite reads the container's *current* pixel box when it
-        // is first created and does not reliably notice a size that
-        // wasn't actually laid out yet (e.g. a percentage width that
-        // hadn't resolved against its parent column) — creating the
-        // instance against that would produce a wrongly-sized view. Once
-        // created, Aladin Lite's own view *does* auto-adapt to later
-        // container resizes (per its docs), so this retry-until-laid-out
-        // dance is only needed for the one-time creation step, not for
-        // every subsequent target update. Sizing itself is pure CSS now
-        // (aladin-div's own width:100%/height:_MAP_HEIGHT, set
-        // server-side — see _ALADIN_DIV_STYLE) since there's no longer a
-        // separate Plotly map to measure/match.
-        function createAndGo(attemptsLeft) {
-            // Guard against this function ever running more than once.
-            // Three separate async paths can each eventually call it (a
-            // requestAnimationFrame retry loop waiting for layout, a
-            // script.onload -> A.init.then() chain, and a setInterval
-            // poller for an already-in-flight script load) — and this
-            // whole clientside_callback can genuinely re-fire more than
-            // once before the very first call finishes: its Input,
-            // aladin-target, changes on both selected-item and dataset-
-            // version, which commonly both change within a single load
-            // (see handle_l1_load/_route_and_load_l2), so a second
-            // invocation landing here while the first is still mid-async
-            // is a real, not theoretical, race — confirmed as the most
-            // plausible mechanism after two independent live reports
-            // ("Aladin background goes white after several clicks" and
-            // "the Slit Explorer sometimes doesn't pick up the new NSPEC
-            // after clicking a target in Aladin") that this file's
-            // earlier defensive try/catch mitigation didn't resolve.
-            // Without this guard, a second call would create a *second*
-            // A.aladin() instance/WebGL context fighting the first one
-            // over the same <div> and register a *second* objectClicked
-            // listener — a real, concrete explanation for both a broken
-            // canvas and inconsistent click routing (whichever instance
-            // happens to still be attached handles the click, not
-            // necessarily the one every other part of the page still
-            // thinks is "the" instance).
-            if (window._aladinInstance) {
-                goToPending();
-                return;
-            }
-            if (!window._dssSurvey) {
-                // the DSS source is still being chosen (see above); the
-                // probe calls createAndGo again as soon as it has chosen
-                return;
-            }
-            var rect = div.getBoundingClientRect();
-            if (rect.width < 5 || rect.height < 5) {
-                if (attemptsLeft > 0) {
-                    window.requestAnimationFrame(function() { createAndGo(attemptsLeft - 1); });
-                }
-                return;
-            }
-            var t = window._aladinPendingTarget;
-            // ICRS matches WEAVE's data throughout (CNAME encoding,
-            // aps_utils.py's own SkyCoord(frame="icrs") usage) —
-            // "equatorial" is not a valid cooFrame value at all. SIN
-            // (Aladin's own default) is the standard zenithal/gnomonic
-            // projection for a small pointed field like every WEAVE map
-            // here, as opposed to an all-sky projection (AIT/Mollweide
-            // etc).
-            window._aladinInstance = A.aladin('#aladin-div', {
-                target: t.ra + ' ' + t.dec,
-                fov: t.fov || 0.1,
-                survey: window._dssSurvey,
-                cooFrame: 'ICRS',
-                projection: 'SIN',
-                showCooGridControl: true,
-                // Disabled per explicit user request ("disable aladin
-                // maximize... it is destroying the page structure and
-                // some text boxes are overlaid and some behind"):
-                // Aladin's own fullscreen control apparently escapes this
-                // div's position:relative/zIndex containment (that
-                // containment only holds position:absolute descendants —
-                // Aladin's fullscreen toggle plausibly reflows the page
-                // itself rather than staying inside an absolutely
-                // positioned box), so disabling the control outright at
-                // the source is far more robust than trying to keep
-                // containing whatever it does next.
-                showFullscreenControl: false,
-            });
-            window._aladinInstance.on('objectClicked', function(obj) {
-                if (obj && obj.data && obj.data.item !== undefined) {
-                    window.dash_clientside.set_props(
-                        "selected-item", {data: obj.data.item}
-                    );
-                }
-            });
-            if (window._aladinPendingCatalog) {
-                window._aladinApplyCatalog(window._aladinPendingCatalog);
-            }
-            if (window._contribPendingData && window._aladinApplyContribOverlay) {
-                window._aladinApplyContribOverlay(window._contribPendingData);
-            }
-            applyDssVisibility();
-        }
-
-        if (window._aladinInstance) {
-            goToPending();
-            return "";
-        }
-        if (window._aladinReady) {
-            createAndGo(30);
-            return "";
-        }
-        if (!window._aladinScriptLoading) {
-            window._aladinScriptLoading = true;
-            var script = document.createElement('script');
-            // Self-hosted (assets/vendor/aladin.js — see its own README
-            // for version/license/why), not the external
-            // aladin.cds.unistra.fr CDN this used to load straight from.
-            // Explicit report: "Could not load the sky-map library from
-            // aladin.cds.unistra.fr — check your network connection...
-            // it may be blocking this external site." A real, reported
-            // failure mode, not hypothetical: some institutional VPNs
-            // block or reroute traffic to that external CDN, and every
-            // single 2D map on the page depends on reaching it before
-            // any of this even runs. A relative URL (not one hardcoded
-            // to a particular url_base_pathname) — the current page is
-            // always already being served at exactly the right prefix,
-            // so "assets/vendor/aladin.js" resolves correctly against it
-            // in any deployment (server-mode /weave/ prefix, standalone
-            // with none, or a future different one) with no Python-side
-            // string-building needed.
-            //
-            // Note this only fixes the *library* failing to load — the
-            // actual DSS/HiPS background imagery and catalog lookups
-            // Aladin Lite performs at runtime are still separate live
-            // requests to CDS's own servers regardless (see the vendor
-            // README's own "not fixed by this" section); a VPN blocking
-            // *those* specifically would still show a blank/broken sky
-            // background even though the map's own UI now loads fine.
-            script.src = 'assets/vendor/aladin.js';
-            script.onload = function() {
-                A.init.then(function() {
-                    window._aladinReady = true;
-                    createAndGo(30);
-                });
-            };
-            // Kept even though this is now a same-origin, always-
-            // reachable request in practice — a deployment/caching
-            // hiccup on our own server is still possible, and silently
-            // hanging forever with zero user-facing sign anything's
-            // wrong (window._aladinScriptLoading never reset) is worse
-            // than a clear, resettable-for-retry error either way.
-            script.onerror = function() {
-                window._aladinScriptLoading = false;
-                var div = document.getElementById('aladin-div');
-                if (div) {
-                    div.textContent = 'Could not load the sky-map library — ' +
-                        'try reloading the page. If this keeps happening, ' +
-                        'contact your PyAPS administrator.';
-                    div.style.padding = '20px';
-                    div.style.color = 'var(--pyaps-error)';
-                    div.style.fontSize = '13px';
-                }
-            };
-            document.head.appendChild(script);
-        } else {
-            // Script load already kicked off by an earlier invocation —
-            // wait for it the same way, rather than doing nothing until
-            // the *next* target update happens to fire.
-            var waitForReady = setInterval(function() {
-                if (window._aladinReady) {
-                    clearInterval(waitForReady);
-                    createAndGo(30);
-                }
-            }, 100);
-        }
-        return "";
-    }
-    """,
-    Output("aladin-lite-dummy", "children"),
-    Input("aladin-target", "data"),
-    Input("aladin-show-dss", "value"),
+    "(smooth, view) => { window.PyAPSPlots.choose({smooth: smooth || 1, full: (view || []).includes('full'), "
+    "keep: (view || []).includes('keep')}); return ''; }",
+    Output("plot-choices-dummy", "children"), Input("plot-smooth", "value"), Input("plot-view", "value"),
 )
 
 
-app.clientside_callback(
-    """
-    function(catalogData) {
-        if (!catalogData || !catalogData.buckets) {
-            return "";
-        }
-
-        // Same "always read the latest pending value, never a stale
-        // closure" pattern as aladin-target's goToPending — a catalog
-        // update that arrives before Aladin has finished loading must
-        // not be lost.
-        window._aladinPendingCatalog = catalogData;
-
-        window._aladinApplyCatalog = function(data) {
-            if (!window._aladinInstance || !window.A) { return; }
-            // Every Aladin call below is wrapped in try/catch and logged
-            // via console.error (which index_string's own interceptor
-            // already forwards into the Log panel — see that script's own
-            // comment) rather than left to throw silently. Added directly
-            // in response to a real report ("double or triple click on a
-            // fibre in true-size mode sometimes turns the Aladin
-            // background white") that couldn't be reproduced or root-
-            // caused without browser access — this at minimum turns any
-            // future recurrence into a visible, diagnosable Log entry
-            // instead of a silent blank canvas.
-            try {
-                if (window._aladinCatalogLayers) {
-                    window._aladinCatalogLayers.forEach(function(cat) {
-                        window._aladinInstance.removeLayer(cat);
-                    });
-                }
-            } catch (e) { console.error('PyAPS: removing old catalog layers failed: ' + e); }
-            window._aladinCatalogLayers = [];
-            // Separate from the catalog layers above — see the
-            // radius_deg branch below for why these exist as their own
-            // thing rather than just resizing the catalog markers.
-            try {
-                if (window._aladinOverlayLayers) {
-                    window._aladinOverlayLayers.forEach(function(ov) {
-                        window._aladinInstance.removeLayer(ov);
-                    });
-                }
-            } catch (e) { console.error('PyAPS: removing old true-size overlay layers failed: ' + e); }
-            window._aladinOverlayLayers = [];
-
-            // "True fibre/spaxel size" mode (item: "a circle with the
-            // size of the fibre width, so I can see exactly how mapping
-            // is fibre on the sky"). Confirmed against Aladin Lite v3's
-            // own API reference before writing this, not guessed:
-            // A.catalog's own `sourceSize` is explicitly documented as
-            // "size in pixels" — a fixed *screen* size with no sky-
-            // angular equivalent — so real angular sizing has to go
-            // through the separate A.graphicOverlay()/A.circle(ra, dec,
-            // radiusDeg) shape-overlay API instead (the docs' own
-            // explicitly recommended workaround for per-source real-size
-            // shapes, not a workaround invented here). That API's Circle
-            // objects, in turn, have no documented way to attach a
-            // custom data payload the way A.source(ra, dec, {item:...})
-            // does (confirmed by reading the Circle shape's own
-            // constructor) — so circles alone can't drive click-to-
-            // select, and (confirmed too) Circle/overlay shapes carry
-            // their *own* built-in select()/hover() interactivity that
-            // can't be turned off via any documented option. Solution:
-            // keep the normal A.catalog/A.source markers as the *only*
-            // click target, at their normal full size in both modes
-            // (deliberately NOT shrunk in true-size mode — a smaller
-            // click target only raises the odds of a near-miss landing on
-            // the circle's own undocumented-and-unremovable interactivity
-            // instead, plausibly related to the white-background report),
-            // and layer real-angular-size A.circle() shapes purely for
-            // the visual footprint underneath/around them.
-            var trueSizeDeg = data.radius_deg;
-
-            // One A.catalog() per colour bucket (see _bucket_by_color's
-            // docstring for why) — each catalog's sources all share that
-            // bucket's single colour, set catalog-wide via the confirmed
-            // `color` option, rather than relying on an unconfirmed
-            // per-source colour option.
-            data.buckets.forEach(function(bucket) {
-                try {
-                    var cat = A.catalog({
-                        name: 'PyAPS', sourceSize: 8, shape: 'circle', color: bucket.color,
-                    });
-                    var sources = bucket.points.map(function(p) {
-                        return A.source(p.ra, p.dec, {item: p.item});
-                    });
-                    cat.addSources(sources);
-                    window._aladinInstance.addCatalog(cat);
-                    window._aladinCatalogLayers.push(cat);
-                } catch (e) { console.error('PyAPS: building catalog layer failed: ' + e); }
-
-                if (trueSizeDeg) {
-                    try {
-                        var overlay = A.graphicOverlay({color: bucket.color, lineWidth: 1});
-                        window._aladinInstance.addOverlay(overlay);
-                        var circles = bucket.points.map(function(p) {
-                            return A.circle(p.ra, p.dec, trueSizeDeg);
-                        });
-                        overlay.addFootprints(circles);
-                        window._aladinOverlayLayers.push(overlay);
-                    } catch (e) { console.error('PyAPS: building true-size overlay failed: ' + e); }
-                }
-            });
-        };
-
-        if (window._aladinReady && window._aladinInstance) {
-            window._aladinApplyCatalog(catalogData);
-        }
-        return "";
-    }
-    """,
-    Output("aladin-catalog-dummy", "children"),
-    Input("aladin-catalog-data", "data"),
-)
-
-
-app.clientside_callback(
-    """
-    function(data) {
-        window._contribPendingData = data;
-        // window._contribFilesData: {file: [overlay, overlay, ...]} — every
-        // known file's own real angular-size A.circle/A.graphicOverlay
-        // shapes, built once here and never torn down/rebuilt again just
-        // because a per-file checkbox was ticked/unticked (see below and
-        // _contrib_exposures_payload's own docstring for why a full
-        // rebuild-on-every-toggle design was replaced: a live JS-timing
-        // profile showed the rebuild alone costing 1-2s and *growing* on
-        // each successive toggle — a real, apparently cumulative cost in
-        // repeatedly tearing down and recreating thousands of Aladin
-        // shapes, not something worth paying more than once per genuine
-        // data change).
-        window._contribFilesData = window._contribFilesData || {};
-
-        window._contribApplyVisibility = function() {
-            // null/undefined (nothing has told us otherwise yet, e.g. the
-            // very first draw before the checklist's own clientside
-            // callback has had a chance to fire) means "show everything" —
-            // matches the checklist's own default `value` (every file
-            // checked) on a fresh build.
-            var checked = window._contribCheckedFiles;
-            Object.keys(window._contribFilesData).forEach(function(file) {
-                var show = (checked == null) || checked.indexOf(file) !== -1;
-                try { show ? window._contribFilesData[file].show() : window._contribFilesData[file].hide(); }
-                catch (e) { /* overlay not yet fully initialised */ }
-            });
-        };
-
-        window._aladinApplyContribOverlay = function(payload) {
-            if (!window._aladinInstance || !window.A) { return; }
-            // Same try/catch + console.error-per-step pattern as
-            // window._aladinApplyCatalog above, for the same reason —
-            // any future failure here becomes a diagnosable Log-panel
-            // entry instead of a silent blank/broken overlay. This
-            // teardown only ever runs on a genuine data change (fresh
-            // load, colour-by change, or the main on/off checkbox) — see
-            // the separate, pure-visibility-toggle callback below for
-            // per-file show/hide, which never reaches this function at all.
-            try {
-                Object.keys(window._contribFilesData).forEach(function(file) {
-                    window._aladinInstance.removeLayer(window._contribFilesData[file]);
-                });
-            } catch (e) { console.error('PyAPS: clearing old contributing-exposure layers failed: ' + e); }
-            window._contribFilesData = {};
-            window._contribCheckedFiles = null;  // back to "everything" until the checklist says otherwise
-
-            if (!payload || !payload.files) { return; }
-
-            // Real angular-size A.circle/A.graphicOverlay shapes (this
-            // feature's own established design — see
-            // _contrib_exposures_payload's docstring for the two earlier,
-            // explicitly-rejected alternatives), one A.graphicOverlay per
-            // *file* (confirmed live that A.circle's own per-shape
-            // `color` option works, so each file's whole point set —
-            // spanning however many colour buckets — fits in a single
-            // overlay object, not one per file-and-bucket pair) — colour
-            // still matches the main catalog's own flux/S-N colouring
-            // exactly (explicit request: "the color code [should] come
-            // again from the total flux or S/N or whatever the main plot
-            // is"), file identity now determines only *grouping* (so a
-            // whole file's shapes can be shown/hidden together via one
-            // show()/hide() call), never appearance.
-            payload.files.forEach(function(fileEntry) {
-                try {
-                    var overlay = A.graphicOverlay({lineWidth: 1});
-                    window._aladinInstance.addOverlay(overlay);
-                    var circles = fileEntry.points.map(function(p) {
-                        return A.circle(p.ra, p.dec, payload.radius_deg, {color: p.color});
-                    });
-                    overlay.addFootprints(circles);
-                    window._contribFilesData[fileEntry.file] = overlay;
-                } catch (e) { console.error('PyAPS: building contributing-exposure overlay failed: ' + e); }
-            });
-            window._contribApplyVisibility();
-        };
-
-        if (window._aladinReady && window._aladinInstance) {
-            window._aladinApplyContribOverlay(data);
-        }
-        return "";
-    }
-    """,
-    Output("contrib-fibre-dummy", "children"),
-    Input("contrib-fibre-data", "data"),
-)
-
-
-app.clientside_callback(
-    """
-    function(checked_files) {
-        // Purely client-side — explicit request: "I want to have the
-        // option to select and deselect each contributed single file in
-        // the plot... so I can manage it by myself." No server round-trip
-        // at all: every file's own overlay shapes already exist (built
-        // once by the callback above), so showing/hiding one is just a
-        // show()/hide() call on objects Aladin already has — see
-        // _contrib_exposures_payload's own docstring for why this is
-        // *correct*, not just faster (colour-bucket boundaries never
-        // actually depended on which files were selected).
-        window._contribCheckedFiles = checked_files || [];
-        if (window._contribApplyVisibility) { window._contribApplyVisibility(); }
-        return "";
-    }
-    """,
-    Output("contrib-legend-toggle-dummy", "children"),
-    Input("contrib-legend-checklist", "value"),
-)
+app.clientside_callback(_SKY_CALL % "target", Output("aladin-lite-dummy", "children"),
+                        Input("aladin-target", "data"), Input("aladin-show-dss", "value"))
+app.clientside_callback(_SKY_CALL % "select", Output("aladin-selected-dummy", "children"), Input("selected-item", "data"))
+app.clientside_callback(_SKY_CALL % "points", Output("aladin-catalog-dummy", "children"), Input("aladin-catalog-data", "data"))
+app.clientside_callback(_SKY_CALL % "exposures", Output("contrib-fibre-dummy", "children"), Input("contrib-fibre-data", "data"))
+# One exposure on or off is a matter of the browser alone: its shapes are there already.
+app.clientside_callback(_SKY_CALL % "showExposures", Output("contrib-legend-toggle-dummy", "children"),
+                        Input("contrib-legend-checklist", "value"))
 
 
 app.clientside_callback(
@@ -4757,8 +4180,8 @@ app.clientside_callback(
     prevent_initial_call=True,
 )
 def on_close_load_panel(n_clicks):
-    """Close button pinned inside the sidebar itself."""
-    return _load_panel_style(False)
+    """Close button pinned inside the sidebar itself. A panel with new contents has a new button, which Dash reports as well."""
+    return _load_panel_style(False) if n_clicks else no_update
 
 
 @app.callback(
@@ -4827,6 +4250,8 @@ app.clientside_callback(
     prevent_initial_call=True,
 )
 def open_path_browser(n_clicks_list):
+    if _path_browser_disabled():
+        return no_update, no_update, no_update
     triggered = ctx.triggered_id
     if not triggered or not any(n_clicks_list):
         return no_update, no_update, no_update
@@ -4862,6 +4287,8 @@ def navigate_path_browser(up_clicks, typed_path, entry_clicks, state):
     folder row — all just change `cwd` and let the listing-render callback
     below pick it up. File clicks are handled separately (they commit a
     selection, not a navigation)."""
+    if _path_browser_disabled():
+        return no_update
     if state is None:
         return no_update
     trigger = ctx.triggered_id
@@ -4888,6 +4315,8 @@ def navigate_path_browser(up_clicks, typed_path, entry_clicks, state):
     Input("path-browser-state", "data"),
 )
 def render_path_browser_listing(state):
+    if _path_browser_disabled():
+        return no_update, no_update
     if not state:
         return no_update, no_update
     cwd = state.get("cwd", _PATH_BROWSER_DEFAULT_ROOT)
@@ -4910,6 +4339,8 @@ def select_path(file_clicks, use_dir_clicks, state):
     real field write (has to be clientside since the target field id is
     only known at runtime, not something a normal Dash Output can point
     at)."""
+    if _path_browser_disabled():
+        return no_update, no_update
     if state is None:
         return no_update, no_update
     trigger = ctx.triggered_id
@@ -5040,11 +4471,11 @@ def handle_l2_load(run_clicks, fullfile, outpath, headname, version):
     if auth_error:
         return _load_panel_style(True), no_update, no_update, no_update, auth_error
     try:
-        initial_item = _route_and_load_l2(outpath, headname)
+        # The same file name can hold another product by now, so the surveys are looked at again.
+        initial_item = _load_l2_allowed(outpath, headname, (_auth.current_auth(bundle) or {}).get("allowed_surveys"),
+                                        lambda: _route_and_load_l2(outpath, headname))
     except Exception as e:
-        print(f">>> Load failed: {e}")
-        traceback.print_exc()
-        return _load_panel_style(True), no_update, no_update, no_update, f"Load failed: {e}"
+        return _reload_failed(bundle, e)
     return _load_panel_style(False), _main_panel_style(True), initial_item, (version or 0) + 1, ""
 
 
@@ -5115,6 +4546,10 @@ def handle_l1_load(run_clicks, infiles_text, infiles_list, l1ref, l2ref, apsids,
         _, infiles_tuple = auth["authorized_dataset"]
         infiles_text = "\n".join(infiles_tuple)
         infiles_list = None
+        # Every path comes from the link too; what the browser sends for them is ignored.
+        opened = l1_mod.STATE.load_args if l1_mod.STATE.loaded() else None
+        l1ref = l2ref = configdir = None
+        caldir, catdir = getattr(opened, "caldir", None), getattr(opened, "catdir", None)
     print(f">>> Loading L1 dataset: {infiles_text or infiles_list}")
     # No-op unless REQUIRE_WEAVEOR_AUTH or MULTI_SESSION is on — see
     # aps_explorer_auth.check_load_authorized's own docstring. Given the
@@ -5133,7 +4568,8 @@ def handle_l1_load(run_clicks, infiles_text, infiles_list, l1ref, l2ref, apsids,
     # default is configured for this deployment.
     caldir = caldir or _sess.DEFAULT_CALDIR
     catdir = catdir or _sess.DEFAULT_CATDIR
-    try:
+
+    def load():
         l1_mod.load_from_form_fields(infiles_text, infiles_list, l1ref, l2ref, apsids, targsrvy, targclass,
                                       maskids, area, mask_areas, wlranges, arms_ratio, caldir, catdir,
                                       configdir, flags, advanced_flags=advanced_flags, lsftype=lsftype,
@@ -5143,11 +4579,13 @@ def handle_l1_load(run_clicks, infiles_text, infiles_list, l1ref, l2ref, apsids,
                                       decimate_stride=decimate_stride)
         EXPLORER.kind = "l1"
         EXPLORER.file_info = None
+
+    try:
+        with _new_dataset():
+            _load_l1_allowed(infiles_for_auth, caldir, catdir, (_auth.current_auth(bundle) or {}).get("allowed_surveys"), load)
         initial_item = _central_item("l1")
     except Exception as e:
-        print(f">>> Load failed: {e}")
-        traceback.print_exc()
-        return _load_panel_style(True), no_update, no_update, no_update, f"Load failed: {e}"
+        return _reload_failed(bundle, e)
     print(">>> Load complete.")
     return _load_panel_style(False), _main_panel_style(True), initial_item, (version or 0) + 1, ""
 
@@ -5214,6 +4652,7 @@ app.clientside_callback(
         var myGen = window._pyapsLoadOverlayGen;
         var overlay = document.getElementById("global-load-overlay");
         if (overlay) { overlay.style.display = "flex"; }
+        window.dash_clientside.set_props("log-poll", {interval: 1000});
         setTimeout(function() {
             if (window._pyapsLoadOverlayGen !== myGen) { return; }
             var el = document.getElementById("global-load-overlay");
@@ -5236,6 +4675,7 @@ app.clientside_callback(
         var myGen = window._pyapsLoadOverlayGen;
         var overlay = document.getElementById("global-load-overlay");
         if (overlay) { overlay.style.display = "flex"; }
+        window.dash_clientside.set_props("log-poll", {interval: 1000});
         setTimeout(function() {
             if (window._pyapsLoadOverlayGen !== myGen) { return; }
             var el = document.getElementById("global-load-overlay");
@@ -5264,6 +4704,29 @@ app.clientside_callback(
     Input("dataset-version", "data"),
     prevent_initial_call=True,
 )
+
+
+def _l1_args_for(infiles, caldir, catdir):
+    """The load options of an L1 dataset opened by a link: the defaults, with this server's own CAL/CAT folders if the link has none."""
+    args = l1_mod._build_arg_parser().parse_args([])
+    args.infiles = infiles
+    args.caldir = caldir or _sess.DEFAULT_CALDIR
+    args.catdir = catdir or _sess.DEFAULT_CATDIR
+    return args
+
+
+def _forget_dataset(bundle, with_authorization=False):
+    """Back to "nothing loaded" for this session."""
+    for slot in ("explorer", "l1", "ifu", "mos", "_held") + ((_auth._AUTH_SLOT,) if with_authorization else ()):
+        bundle.slots.pop(slot, None)
+
+
+def _handoff_failed(message):
+    """The answer of handle_url_handoff when the link does not open: nothing is shown but the reason (it used to be only in the log)."""
+    note = html.Div(_redact_paths(message), id="handoff-error", style={
+        "color": "crimson", "fontSize": "14px", "fontWeight": "600", "padding": "20px 20px 0 20px"})
+    return (_load_panel_style(True), _main_panel_style(False), no_update, no_update, "", no_update,
+            html.Div([note, _load_form()]))
 
 
 @app.callback(
@@ -5312,121 +4775,73 @@ def handle_url_handoff(search, version):
 
     params = parse_qs(search.lstrip("?"))
     token = (params.get("token") or [None])[0]
+    bundle = _sess.current_bundle()
 
     if token:
         try:
             claims = _auth.verify_token(token)
         except _auth.TokenError as e:
             print(f">>> WeaveOR handoff rejected: {e}")
-            # _load_panel_style(True), not no_update: a real load was
-            # attempted (a token was present) and it failed -- reopen the
-            # form rather than leaving the page's now-closed-by-default
-            # drawer (see serve_layout's own comment) with no visible
-            # sign anything was even tried. Every other genuine-attempt
-            # failure below in this function does the same; the two
-            # "there was nothing to attempt in the first place" early
-            # returns above/below (no search string at all; a query
-            # string present but REQUIRE_WEAVEOR_AUTH with no token)
-            # deliberately do not, and stay closed.
-            return _load_panel_style(True), no_update, no_update, no_update, "", no_update, no_update
-        bundle = _sess.current_bundle()
-        _auth.apply_token(bundle, claims)
-        # At most one live session per identified weaveOR user (see
-        # aps_explorer_session.claim_session_for_user's own docstring for
-        # why this is needed even though same-tab reloads already share
-        # one cookie) -- evicts any *other* session already open for
-        # this same user before proceeding with this one.
+            return _handoff_failed(str(e))
+        # At most one browser session per weaveOR user, see claim_session_for_user().
         this_sid = getattr(flask_g, "_pyaps_session_id", None)
         if this_sid:
             _sess.claim_session_for_user(claims.get("user"), this_sid)
         kind = claims.get("kind")
         try:
+            bundle.slots.pop("_closed", None)
+            allowed = claims.get("allowed_surveys")
+
+            def load():  # comes after the check: a refused dataset is never recorded for this session
+                _auth.apply_token(bundle, claims)
+                return _route_and_load_l2(claims["outpath"], claims["headname"]) if kind == "l2" else _load_l1(l1_args)
+
             if kind == "l2":
-                initial_item = _route_and_load_l2(claims["outpath"], claims["headname"])
+                initial_item = _load_l2_allowed(claims["outpath"], claims["headname"], allowed, load)
             elif kind == "l1":
-                l1_args = l1_mod._build_arg_parser().parse_args([])
-                l1_args.infiles = claims.get("infiles")
-                # weaveOR's own token has no clean source for caldir/catdir
-                # today (see weave/lib/aps_explorer_handoff.py's own
-                # docstring) -- fall back to this deployment's own archive
-                # root (PYAPS_EXPLORER_DEFAULT_CALDIR/_CATDIR) rather than
-                # silently loading with no LSF/FWHM diagnostics at all.
-                l1_args.caldir = claims.get("caldir") or _sess.DEFAULT_CALDIR
-                l1_args.catdir = claims.get("catdir") or _sess.DEFAULT_CATDIR
-                _load_l1(l1_args)
-                initial_item = _central_item("l1")
-                # L1-only defense-in-depth (see aps_explorer_auth.py's own
-                # docstring for why there's no L2-IFU equivalent): confirm
-                # the file's own survey codes are really a subset of what
-                # the token claims, via the same fast catalog-only read
-                # l1_fileinfo's own load sequence already does internally.
-                found = l1_fileinfo(l1_args.infiles, catdir=l1_args.catdir, caldir=l1_args.caldir).get("srvys")
-                err = _auth.verify_l1_surveys_allowed(found, claims.get("allowed_surveys"))
-                if err:
-                    print(f">>> WeaveOR handoff rejected after load: {err}")
-                    return _load_panel_style(True), no_update, no_update, no_update, "", no_update, no_update
+                l1_args = _l1_args_for(claims.get("infiles"), claims.get("caldir"), claims.get("catdir"))
+                initial_item = _load_l1_allowed(l1_args.infiles, l1_args.caldir, l1_args.catdir, allowed, load)
             else:
                 raise ValueError(f"unknown kind {kind!r} in handoff token")
+        except _auth.Refused as e:
+            print(f">>> WeaveOR handoff rejected: {e}")
+            _forget_dataset(bundle, with_authorization=True)
+            return _handoff_failed(str(e))
+        except ServerFull as e:
+            print(f">>> Not loaded: {e}")
+            _forget_dataset(bundle)
+            return _handoff_failed(str(e))
         except Exception as e:
             print(f">>> Handoff load failed: {e}")
             traceback.print_exc()
-            return _load_panel_style(True), no_update, no_update, no_update, "", no_update, no_update
+            _forget_dataset(bundle)  # what was shown before is not what this session is authorized for now
+            return _handoff_failed(f"The dataset could not be loaded: {e}")
         print(">>> WeaveOR handoff load complete.")
         return (_load_panel_style(False), _main_panel_style(True), initial_item, (version or 0) + 1, "",
                 _identity_text(bundle), _load_form())
 
     if _auth.REQUIRE_WEAVEOR_AUTH:
-        # No token, and unauthenticated direct access is disabled —
-        # leave the query string alone (nothing to consume) and load
-        # nothing; the sidebar form's own access-denied messaging (via
-        # check_load_authorized) covers the rest of this session's visit.
+        # A plain deep link means nothing in this mode: only a signed token opens a dataset.
         return no_update, no_update, no_update, no_update, no_update, no_update, no_update
 
     kind = (params.get("kind") or [None])[0]
-    if kind == "l2":
-        outpath = (params.get("outpath") or [None])[0]
-        headname = (params.get("headname") or [None])[0]
-        if not outpath or not headname:
-            # kind=l2 was explicit but malformed (missing a required
-            # param) -- a real attempt, so reopen (see the token
-            # branch's own comment on this distinction).
+    outpath, headname = (params.get("outpath") or [None])[0], (params.get("headname") or [None])[0]
+    infiles = params.get("infiles")
+    if kind in ("l1", "l2"):
+        if (kind == "l2" and not (outpath and headname)) or (kind == "l1" and not infiles):
             return _load_panel_style(True), no_update, no_update, no_update, no_update, no_update, no_update
         try:
-            initial_item = _route_and_load_l2(outpath, headname)
+            if kind == "l2":
+                initial_item = _route_and_load_l2(outpath, headname)
+                _auth.record_dataset_loaded(bundle, "l2", outpath=outpath, headname=headname)
+            else:
+                _load_l1(_l1_args_for(infiles, *((params.get(k) or [None])[0] for k in ("caldir", "catdir"))))
+                initial_item = _central_item("l1")
+                _auth.record_dataset_loaded(bundle, "l1", infiles=infiles)
         except Exception as e:
             print(f">>> Deep-link load failed: {e}")
             traceback.print_exc()
-            return _load_panel_style(True), no_update, no_update, no_update, "", no_update, no_update
-        # Records this dataset as "what this session is showing", the
-        # same as a real weaveOR token would (apply_token above) — see
-        # aps_explorer_auth.check_load_authorized's MULTI_SESSION branch:
-        # once recorded, the sidebar form may only reload *this* dataset
-        # with different params, never switch to a different one. A
-        # cheap no-op when MULTI_SESSION is off (nothing reads it then).
-        _auth.record_dataset_loaded(_sess.current_bundle(), "l2", outpath=outpath, headname=headname)
-        return (_load_panel_style(False), _main_panel_style(True), initial_item, (version or 0) + 1, "",
-                no_update, _load_form())
-
-    if kind == "l1":
-        infiles = params.get("infiles")
-        if not infiles:
-            # kind=l1 was explicit but malformed (no infiles) -- a real
-            # attempt, so reopen (see the token branch's own comment).
-            return _load_panel_style(True), no_update, no_update, no_update, no_update, no_update, no_update
-        l1_args = l1_mod._build_arg_parser().parse_args([])
-        l1_args.infiles = infiles
-        # See the token branch above for why this fallback exists.
-        l1_args.caldir = (params.get("caldir") or [None])[0] or _sess.DEFAULT_CALDIR
-        l1_args.catdir = (params.get("catdir") or [None])[0] or _sess.DEFAULT_CATDIR
-        try:
-            _load_l1(l1_args)
-        except Exception as e:
-            print(f">>> Deep-link load failed: {e}")
-            traceback.print_exc()
-            return _load_panel_style(True), no_update, no_update, no_update, "", no_update, no_update
-        initial_item = _central_item("l1")
-        # See the L2 branch above for why this is recorded unconditionally.
-        _auth.record_dataset_loaded(_sess.current_bundle(), "l1", infiles=infiles)
+            return _handoff_failed(f"The dataset could not be loaded: {e}")
         return (_load_panel_style(False), _main_panel_style(True), initial_item, (version or 0) + 1, "",
                 no_update, _load_form())
 
@@ -5452,13 +4867,6 @@ def refresh_shell(version):
             _aladin_color_range_control())
 
 
-@app.callback(
-    Output("tabs", "children"),
-    Output("tabs", "value"),
-    Input("selected-item", "data"),
-    Input("dataset-version", "data"),
-    State("tabs", "value"),
-)
 def refresh_tabs(selected_item, version, current_tab):
     """Input on selected-item (not just dataset-version) because MOS-kind
     tabs are per-target (Redrock always; Stellar/Galaxy vary target to
@@ -5485,35 +4893,31 @@ def refresh_tabs(selected_item, version, current_tab):
 # --------------------------------------------------------------------------- #
 
 @app.callback(
-    Output("dataset-version", "data", allow_duplicate=True),
+    Output("map-version", "data", allow_duplicate=True),
     Input("maptype-dd", "value"),
-    State("dataset-version", "data"),
+    State("map-version", "data"),
     prevent_initial_call=True,
 )
 def on_ifu_maptype_change(maptype, version):
-    """The no-op guard (skip if unchanged) matters more than it looks:
-    dcc.Dropdown's Input fires once when the settings panel is first
-    inserted into the DOM after a load (a Dash quirk — prevent_initial_call
-    only suppresses *app*-startup firing, not a dynamically-added
-    component's first mount), always with maptype == STATE.current_maptype
-    already. Without this guard that spurious firing bumps dataset-version
-    for no real reason, which — since dataset-version also drives
-    refresh_tabs — could clobber a just-made manual tab selection."""
+    """Another quantity on the map. Only what shows the map's colours follows from `map-version` (see refresh_map); the spectra,
+    tables and tabs of the selected bin are the same as before. The guard matters: a dropdown fires once when the settings panel
+    is inserted after a load."""
     if EXPLORER.kind != "ifu" or not maptype or maptype == ifu_mod.STATE.current_maptype:
         return no_update
     ifu_mod.STATE.current_maptype = maptype
+    ifu_mod.STATE.color_vmin = ifu_mod.STATE.color_vmax = None  # a range typed for one quantity means nothing for another
     return (version or 0) + 1
 
 
 @app.callback(
-    Output("dataset-version", "data", allow_duplicate=True),
+    Output("map-version", "data", allow_duplicate=True),
     Input("maptype-category-dd", "value"),
-    State("dataset-version", "data"),
+    State("map-version", "data"),
     prevent_initial_call=True,
 )
 def on_ifu_maptype_category_change(category, version):
     """Switching category picks that category's first quantity as the new
-    current_maptype and bumps dataset-version, which rebuilds the settings
+    current_maptype and bumps map-version, which rebuilds the settings
     panel (showing the new category's own, much shorter, Map dropdown) —
     same no-op-guard pattern as on_ifu_maptype_change above."""
     if EXPLORER.kind != "ifu" or not category:
@@ -5525,6 +4929,7 @@ def on_ifu_maptype_category_change(category, version):
     if not opts:
         return no_update
     ifu_mod.STATE.current_maptype = opts[0][0]
+    ifu_mod.STATE.color_vmin = ifu_mod.STATE.color_vmax = None
     return (version or 0) + 1
 
 
@@ -5558,11 +4963,23 @@ def on_mos_id_entry(n_clicks, aps_id):
 # --------------------------------------------------------------------------- #
 
 @app.callback(
-    Output("tab-content", "children"),
+    Output("tab-content", "children"), Output("tabs", "children"), Output("tabs", "value"), Output("tabs-shown", "data"),
     Input("tabs", "value"),
     Input("selected-item", "data"),
     Input("dataset-version", "data"),
+    State("tabs-shown", "data"),
 )
+def update_tabs_and_content(tab, selected_item, version, shown):
+    """The tabs and the content of the current one in one answer. For MOS the tabs differ from target to target, so the tab to show
+    is known only after they are; two callbacks meant two round trips to the server for every selection."""
+    if not EXPLORER.loaded():
+        return update_tab_content(tab, selected_item, version), no_update, no_update, no_update
+    tabs, value = refresh_tabs(selected_item, version, tab)
+    names = [[t.value, t.label] for t in tabs]
+    return (update_tab_content(value, selected_item, version), no_update if names == shown else tabs,
+            no_update if value == tab else value, no_update if names == shown else names)
+
+
 def update_tab_content(tab, selected_item, version):
     if not EXPLORER.loaded() or selected_item is None:
         return html.Div("No selection.")
@@ -5623,20 +5040,18 @@ def update_mos_value_tables(selected_item, version):
 
 
 @app.callback(
-    Output("dataset-version", "data", allow_duplicate=True),
+    Output("map-version", "data", allow_duplicate=True),
     Input("mos-color-by", "value"),
-    State("dataset-version", "data"),
+    State("map-version", "data"),
     prevent_initial_call=True,
 )
 def on_mos_color_by_change(color_by, version):
     """No-op guard for the same reason as on_ifu_maptype_change above.
     Resets any previously-typed colour range on every switch — a Min/Max
     left over from "redshift" would silently miscolour "S/N" (different
-    units, different sane range) if carried across. Bumping dataset-version
-    (rather than writing aladin-catalog-data directly) is deliberate: this
-    also drives refresh_shell, which is what makes the Min/Max/Reset
-    control itself appear/disappear as color_by switches to/from
-    "availability"."""
+    units, different sane range) if carried across. refresh_map then also
+    makes the Min/Max/Reset control appear or disappear as color_by
+    switches to/from "availability"."""
     if EXPLORER.kind != "mos" or not color_by or color_by == mos_mod.STATE.color_by:
         return no_update
     mos_mod.STATE.color_by = color_by
@@ -5646,9 +5061,9 @@ def on_mos_color_by_change(color_by, version):
 
 
 @app.callback(
-    Output("dataset-version", "data", allow_duplicate=True),
+    Output("map-version", "data", allow_duplicate=True),
     Input("l1-color-by", "value"),
-    State("dataset-version", "data"),
+    State("map-version", "data"),
     prevent_initial_call=True,
 )
 def on_l1_color_by_change(color_by, version):
@@ -5832,10 +5247,11 @@ def on_cube_transparency_toggle_change(value, crversion):
 
 @app.callback(
     Output("aladin-target", "data"),
-    Input("selected-item", "data"),
-    Input("dataset-version", "data"),
+    inputs={"version": Input("dataset-version", "data")},
+    state={"selected_item": State("selected-item", "data")},
 )
 def update_aladin_target(selected_item, version):
+    """Where the map starts for a dataset. A later selection moves it without asking the server: the page has all positions."""
     if not EXPLORER.loaded():
         return no_update
     target = _aladin_target(selected_item)
@@ -5843,17 +5259,29 @@ def update_aladin_target(selected_item, version):
 
 
 @app.callback(
+    Output("aladin-catalog-data", "data", allow_duplicate=True),
+    Output("aladin-color-range-container", "children", allow_duplicate=True),
+    Output("settings-panel", "children", allow_duplicate=True),
+    Input("map-version", "data"),
+    prevent_initial_call=True,
+)
+def refresh_map(version):
+    """The map shows another quantity: its colours, its colour-range control and (for the IFU map lists) the settings row."""
+    if not EXPLORER.loaded():
+        return no_update, no_update, no_update
+    return (_aladin_catalog_payload(), _aladin_color_range_control(),
+            _settings_panel_children() if EXPLORER.kind == "ifu" else no_update)
+
+
+@app.callback(
     Output("aladin-catalog-data", "data"),
     Input("dataset-version", "data"),
 )
 def update_aladin_catalog(version):
-    """Rebuilds the whole point set only when the data/colouring could
-    have changed (dataset-version already covers a fresh load, a maptype
-    switch, or a colour-range tweak) — not on every click, unlike
-    aladin-target above."""
+    """The points of a dataset, once per load. refresh_map and the colour-range callbacks only send new colours."""
     if not EXPLORER.loaded():
         return no_update
-    return _aladin_catalog_payload()
+    return _aladin_catalog_payload(positions=True)
 
 
 @app.callback(
@@ -5867,17 +5295,13 @@ def update_contrib_exposures_row_visibility(version):
 @app.callback(
     Output("contrib-fibre-data", "data"),
     Input("dataset-version", "data"),
+    Input("map-version", "data"),
+    Input("color-range-version", "data"),
 )
-def update_contrib_fibre_data(version):
-    """Mirrors update_aladin_catalog's own pattern exactly: recomputes on
-    every dataset-version change (fresh load or "Load different
-    dataset"), not just on the checkbox itself — `_contrib_exposures_
-    payload()` already internally checks `EXPLORER.contrib_exposures_on`
-    and no-ops (returns None) when it's off, so this is what makes a
-    previously-checked toggle keep working after a reload without any
-    special-cased persistence logic, the same free behaviour
-    aladin-true-size already gets from update_aladin_catalog above."""
-    if not EXPLORER.loaded():
+def update_contrib_fibre_data(version, map_version=None, crversion=None):
+    """Follows every change of the map's colours, like the main points. `_contrib_exposures_payload()` returns None while the option
+    is off, and an option that is on stays on after a reload."""
+    if not EXPLORER.loaded() or not EXPLORER.contrib_exposures_on:
         return no_update
     return _contrib_exposures_payload()
 
@@ -6193,64 +5617,45 @@ def update_map_mode(mode, version, selected_item, color_range_version, bin_width
 
     if not is_3d or not EXPLORER.loaded():
         return style_2d, style_3d, main_panel_class, no_update, no_update
-    result = _flux_cube_data()
-    if result is None:
-        return style_2d, style_3d, main_panel_class, no_update, no_update
-    ra, dec, wave, flux_matrix, items, radius, shape = result
-    # See EXPLORER.flux_cube_camera_version's own docstring: only reuse
-    # the stored camera when this rebuild is for the *same* dataset it
-    # was itself captured against — otherwise (a genuinely new dataset)
-    # reset to flux_cube_figure's own default top-down view rather than
-    # inheriting a stale angle left over from a previous dataset's cube.
+    # Only for the same dataset is the stored camera used again, see EXPLORER.flux_cube_camera_version.
     camera = stored_camera if EXPLORER.flux_cube_camera_version == version else None
     EXPLORER.flux_cube_camera_version = version
-    # A real, confirmed Dash quirk found by live testing (not a Playwright
-    # artifact — reproduced identically with three different real
-    # select-all-then-retype interaction methods): a *debounced*
-    # `dcc.Input(type="number")` can commit `None` on blur after its
-    # field was cleared and retyped, even though the actual DOM value at
-    # that moment is genuinely the newly-typed one. Switched this field
-    # to `type="text"` (sidesteps the browser's own native number-input
-    # semantics and Dash's number-specific handling entirely — the same
-    # class of workaround commonly used for this exact `dcc.Input`
-    # flakiness) with manual parsing here instead of trusting a numeric
-    # prop type. `bin_width` is therefore a plain string (or `None`
-    # before the field has ever rendered) — parsed defensively, falling
-    # back to `flux_cube_figure`'s own default (`None`) for anything
-    # empty/unparseable rather than erroring the whole callback.
+    # A text field, parsed here: a debounced number field of Dash can send None although a number was typed.
     try:
         bin_width_angstrom = float(bin_width) if bin_width not in (None, "") else None
     except (TypeError, ValueError):
         bin_width_angstrom = None
-    # Only the *stretch* (scale) is shared with the 2D view's own Colour
-    # range control, not its literal vmin/vmax numbers — those describe a
-    # different quantity entirely (whatever the 2D catalog is currently
-    # coloured by, e.g. "S/N", a handful to a few hundred) from the 3D
-    # cube's own per-bin summed flux (routinely 1e5-1e7 on real data, see
-    # flux_cube_figure's own vmin/vmax docstring) — reusing 2D's typed
-    # numbers here would silently saturate/blank the whole cube on any
-    # dataset where the two quantities' natural ranges don't happen to
-    # overlap. vmin/vmax stay `None` (flux_cube_figure's own 1st/99th
-    # percentile fallback, computed from the cube's own real data) either
-    # way; only the shape of the stretch applied to that range is shared.
+    # Of the colour range of the 2D map only the stretch applies here; its limits belong to another quantity (S/N, a velocity).
     range_state = _color_range_state()
-    scale = range_state.color_scale if range_state is not None else "linear"
+    look = dict(scale=range_state.color_scale if range_state is not None else "linear",
+                transparent=EXPLORER.cube_transparency_on,
+                depth_mode=depth_mode if depth_mode in ("slice", "cube") else "slice")
+    built = (version, bin_width_angstrom, EXPLORER.color_palette, *look.values())
+    height = int(_MAP_HEIGHT.rstrip("px"))
     try:
-        fig = flux_cube_figure(ra, dec, wave, flux_matrix, items,
-                                 fibre_radius_deg=radius, shape=shape, selected_item=selected_item,
-                                 scale=scale, colorscale=_resolve_palette_override("Jet"),
-                                 transparent=EXPLORER.cube_transparency_on,
-                                 wave_bin_width_angstrom=bin_width_angstrom,
-                                 depth_mode=depth_mode if depth_mode in ("slice", "cube") else "slice",
-                                 height=int(_MAP_HEIGHT.rstrip("px")),
-                                 camera=camera)
+        found = _binned_cube(bin_width_angstrom)
+        if found is None or found[0] is None:
+            return style_2d, style_3d, main_panel_class, no_update, no_update
+        cube, radius, shape = found
+        if rebuild_version and EXPLORER.flux_cube_built == built:
+            # The page has this cube (rebuild_version is 0 on a new page): only the marker of the selected item moves.
+            fig = Patch()
+            for axis, values in selected_marker(cube, selected_item, cube_outline(cube, shape, radius)[1:]).items():
+                fig["data"][1][axis] = values
+            if camera:
+                fig["layout"]["scene"]["camera"] = camera
+        else:
+            fig = flux_cube_figure(cube=cube, fibre_radius_deg=radius, shape=shape, selected_item=selected_item,
+                                   colorscale=_resolve_palette_override("Jet"), height=height, camera=camera,
+                                   keep_marker=True, **look)
+            EXPLORER.flux_cube_built = built
     except Exception as e:
         traceback.print_exc()
         import plotly.graph_objects as go
         fig = go.Figure()
-        fig.update_layout(title=f"Flux cube error: {e}", height=int(_MAP_HEIGHT.rstrip("px")))
-    next_rebuild_version = (rebuild_version or 0) + 1
-    return style_2d, style_3d, main_panel_class, fig, next_rebuild_version
+        fig.update_layout(title=f"Flux cube error: {e}", height=height)
+        EXPLORER.flux_cube_built = None
+    return style_2d, style_3d, main_panel_class, fig, (rebuild_version or 0) + 1
 
 
 def _flux_cube_wave_bounds():
@@ -6280,7 +5685,6 @@ def _fmt_wave_angstrom(v):
     Output("flux-cube-wave-min", "value"),
     Output("flux-cube-wave-max", "value"),
     Input("dataset-version", "data"),
-    prevent_initial_call=True,
 )
 def on_dataset_loaded_set_wave_range(version):
     """Pre-fills the wavelength sub-range fields with the dataset's real
@@ -6990,48 +6394,15 @@ def update_aladin_info_box(selected_item, version):
     Output("slit-explorer-container", "children"),
     Input("selected-item", "data"),
     Input("dataset-version", "data"),
-    Input("aladin-catalog-data", "data"),
+    Input("map-version", "data"),
+    Input("color-range-version", "data"),
 )
-def update_slit_explorer(selected_item, version, catalog_data):
-    """Rebuilt wholesale on any trigger (not split into a separate
-    dataset-version-only "does the panel exist at all" callback plus a
-    selected-item-only "move the marker" one) deliberately — with two
-    callbacks both potentially firing on the same dataset-version tick,
-    nothing would guarantee the container's own Graph existed in the DOM
-    yet by the time a figure-only update tried to target it. Rebuilding
-    the whole (small, cheap) figure every time sidesteps that ordering
-    hazard entirely.
+def update_slit_explorer(selected_item, version, map_version=None, crversion=None):
+    """Rebuilt wholesale on any trigger: with a second callback for the figure alone, nothing would guarantee that the panel's graph
+    exists when that one answers. It listens to everything that recolours the map, because both use the same colours.
 
-    `Input("aladin-catalog-data", ...)` added for a real, confirmed gap —
-    explicit report: "when I change the scale in the coordinate map, it
-    should also change the colour scale in the Slit Explorer to match" —
-    `_build_slit_explorer_figure` already reads `STATE.color_scale`
-    (and color_vmin/color_vmax/color_by) fresh on every call, so the
-    figure itself was never wrong once rebuilt; the gap was purely that
-    nothing told this callback *to* rebuild when only the Scale dropdown/
-    Min/Max boxes/Reset button changed — `on_color_scale_change`/
-    `on_color_range_typed`/`on_color_range_reset` all write straight to
-    `aladin-catalog-data` (the Aladin overlay's own redraw trigger)
-    without touching `dataset-version` at all, so before this fix the
-    Slit Explorer only visually caught up the next time a *selection* or
-    full dataset change happened to fire it anyway — easy to miss as "not
-    updating" when only the scale itself was actually changed. Listening
-    to the exact same store the Aladin overlay redraws from guarantees
-    the two can never disagree, the same guarantee the docstring on
-    `_build_slit_explorer_figure` already claimed but didn't fully honour
-    until now.
-
-    Wrapped in try/except (same pattern as update_tab_content above) in
-    direct response to a real report — "sometimes the connection between
-    the Aladin map and Slit Explorer drops... it doesn't get the updated
-    NSPEC when I click a new target" — that's most simply explained by an
-    uncaught exception somewhere in this path: Dash leaves an Output at
-    whatever it last successfully rendered when a callback raises, which
-    looks exactly like "stopped updating" from the outside, with nothing
-    surfaced to the user at all. This doesn't claim to have found (or
-    fixed) whatever specific input triggers it, if that's really what's
-    happening — but it guarantees any future occurrence becomes a visible
-    Log-panel entry instead of a silent, undiagnosable stall."""
+    An error is shown in the panel and in the log; Dash would otherwise keep the previous target's plot, which looks as if the
+    panel had stopped following the selection."""
     try:
         return _slit_explorer_container(selected_item)
     except Exception as e:
@@ -7062,14 +6433,12 @@ def on_slit_explorer_click(click_data):
 
 @app.callback(
     Output("aladin-legend", "children"),
-    Input("aladin-catalog-data", "data"),
+    Input("dataset-version", "data"),
+    Input("map-version", "data"),
+    Input("color-range-version", "data"),
 )
-def update_aladin_legend(catalog_data):
-    """Triggered off aladin-catalog-data itself (not dataset-version
-    directly) so the legend redraws on exactly the same events the catalog
-    overlay's own colours do — a fresh load, a maptype switch, or a
-    colour-range typed/reset — without listing each of those triggers a
-    second time here and risking the two drifting out of sync."""
+def update_aladin_legend(version=None, map_version=None, crversion=None):
+    """Follows everything that recolours the map. (Not the points themselves: as an Input the browser would send them all back.)"""
     if not EXPLORER.loaded():
         return None
     return _aladin_legend_children()
@@ -7223,7 +6592,7 @@ def update_extra_map_panel_figure(maptype, scale, palette, vmin, vmax, selected_
     "avoid to load files every time for each [panel]" requirement."""
     if not _extra_map_visible() or maptype is None:
         return no_update
-    return _build_extra_map_figure(maptype, scale, palette, vmin, vmax, selected_item)
+    return _build_extra_map_figure(maptype, scale, palette, vmin, vmax)
 
 
 @app.callback(
@@ -7248,102 +6617,11 @@ def on_extra_map_panel_click(click_data):
     return no_update
 
 
-# Cross-panel selection sync — deliberately clientside, not a server
-# -side figure rebuild for every panel on every click (see this
-# feature's own module-level comment for the explicit efficiency
-# requirement behind that choice). Each panel's own trace index 1 is
-# *always* present (see spaxel_map_figure/source_map_figure's own
-# comments on why — an empty x/y when nothing's selected, not a
-# conditionally-omitted trace), so this can always Plotly.restyle()
-# straight onto it, for every currently-rendered panel, with no server
-# round trip at all. Each point's own [index, x, y] customdata triple
-# (see both figure builders' own docstrings) is what makes this possible
-# purely client-side — no separate coordinate lookup service needed.
+# The selection in the extra maps is drawn by the browser alone (assets/explorer_plots.js), without a new figure.
 app.clientside_callback(
-    """
-    function(selectedItem) {
-        // Confirmed live: a .js-plotly-plot element's own "id" is always
-        // empty -- Dash sets the real id on its *wrapper* div instead
-        // (same established pattern used elsewhere in this file, e.g.
-        // document.getElementById("flux-cube-graph").querySelector(
-        // ".js-plotly-plot")) -- querying .js-plotly-plot.id directly
-        // here meant this callback silently matched nothing at all,
-        // ever, caught only by live testing (a real click correctly
-        // updated the shared selection and the main map, but every
-        // panel's own marker stayed frozen at whatever it was built
-        // with), not by reading the diff.
-        window._pyapsLastSelectedItem = selectedItem;
-
-        function applySel(gd, item) {
-            if (!gd || !gd.data || gd.data.length < 2) { return false; }
-            var main = gd.data[0];
-            var cd = main.customdata;
-            if (!cd) { return false; }
-            // Build (and cache on the graph element itself) an id -> [x,
-            // y] Map once per distinct customdata array, instead of a
-            // fresh O(n) linear scan through every point on *every*
-            // single click -- explicit follow-up report: "the click on
-            // the main panel become[s] really laggy and nonresponsive"
-            // once several panels are open. The cache key is the
-            // customdata array's own identity, so a genuine figure
-            // rebuild (a new array) transparently invalidates it -- no
-            // separate cache-clearing needed.
-            if (gd._pyapsSelCd !== cd) {
-                var m = new Map();
-                for (var i = 0; i < cd.length; i++) {
-                    if (cd[i]) { m.set(cd[i][0], [cd[i][1], cd[i][2]]); }
-                }
-                gd._pyapsSelMap = m;
-                gd._pyapsSelCd = cd;
-            }
-            var xy = (item !== null && item !== undefined) ? gd._pyapsSelMap.get(item) : undefined;
-            var x = xy ? xy[0] : null, y = xy ? xy[1] : null;
-            Plotly.restyle(gd, {x: [x === null ? [] : [x]], y: [y === null ? [] : [y]]}, [1]);
-            gd._pyapsSelApplied = item;
-            return true;
-        }
-        var wrappers = Array.from(document.querySelectorAll('div[id*="extra-map-graph"]'));
-
-        // Measured live: with the grid at its own max size (3 rows x 6
-        // columns = 18 panels), a single click's Plotly.restyle() loop
-        // over every panel blocked the main thread solid for the whole
-        // batch -- Plotly.restyle() isn't free per call regardless of
-        // how little data changes, and calling it 18 times synchronously
-        // in a row (competing with the same selection change's other,
-        // pre-existing callbacks -- a new spectrum plot, value tables,
-        // the info box -- all sharing this one JS thread) is what
-        // actually produced "the click on the main panel become[s]
-        // really laggy and nonresponsive" once several panels are open,
-        // and the broader "more memory management is needed... it seems
-        // very laggy" ask. Fix: spread *this feature's own* restyle
-        // calls across several animation frames, a handful of panels
-        // each, instead of one long synchronous loop. This can't make
-        // the underlying per-panel Plotly cost any smaller, and a
-        // maxed-out 18-panel grid can still take a couple of seconds to
-        // finish rippling through every panel while the rest of that
-        // selection change's own work is also competing for the same
-        // thread -- but the page keeps responding to input throughout
-        // instead of freezing solid for the duration, which is what was
-        // actually reported. Every panel is still updated eventually,
-        // regardless of whether it's currently on-screen (a simpler,
-        // safer trade-off than skipping off-screen panels for extra
-        // speed — see this callback's git history for why that path,
-        // once tried, was reverted: an off-screen panel could still be
-        // mid-render from page load, and a one-shot catch-up could miss
-        // it permanently).
-        var CHUNK = 3, i = 0;
-        function step() {
-            var end = Math.min(i + CHUNK, wrappers.length);
-            for (; i < end; i++) { applySel(wrappers[i].querySelector('.js-plotly-plot'), selectedItem); }
-            if (i < wrappers.length) { requestAnimationFrame(step); }
-        }
-        if (wrappers.length) { step(); }
-        return "";
-    }
-    """,
+    "(item) => { window.PyAPSPlots.select(item); return ''; }",
     Output("extra-map-selection-sync-dummy", "children"),
     Input("selected-item", "data"),
-    prevent_initial_call=True,
 )
 
 

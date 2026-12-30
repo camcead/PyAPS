@@ -38,6 +38,10 @@ import os
 
 os.environ.setdefault("PYAPS_EXPLORER_MULTI_SESSION", "1")
 
+from PyAPS.aps_explorer_data import few_memory_pools  # noqa: E402
+
+few_memory_pools()
+
 from PyAPS import aps_explorer  # noqa: E402  (must follow the env var default above)
 
 server = aps_explorer.app.server
