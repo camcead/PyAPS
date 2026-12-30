@@ -255,7 +255,7 @@ class TestDust:
         arms, T, flux, weights = self.spectrum(ebv)
         terms = aps_rr._LevelTerms(arms, [len(f) for f in flux], np.concatenate(weights), np.concatenate(flux))
         for positive in (True, False):
-            assert abs(terms.best_ebv(T, 3.5, positive) - ebv) < 0.1
+            assert abs(terms.best_ebv(T, 3.5, "STAR", positive) - ebv) < 0.1
 
     @pytest.mark.parametrize("mode,cls,limit,good", [("star", "STAR", 2.0, True), ("star", "STAR", 0.5, False), ("star", "GALAXY", 2.0, False),
                                                      ("all", "GALAXY", 1.5, True), ("all", "QSO", 0.5, False), ("off", "STAR", 2.0, False)])
@@ -279,6 +279,47 @@ class TestDust:
             a.aps_ebv = 0.04
         on = self.fit(arms, T, flux, weights)
         assert off[0][0] == on[0][0] and np.array_equal(off[1], on[1])
+
+    @pytest.mark.parametrize("cls", ["STAR", "GALAXY", "QSO"])
+    @pytest.mark.parametrize("real", [0.0, 0.7, 1.5, 1.8])
+    def test_a_wrong_map_does_not_decide(self, cls, real, monkeypatch):
+        """The map says 1.5. Whatever the real dust is, the right template fits, at a bounded cost."""
+        arms, T, flux, weights = self.spectrum(real)
+        monkeypatch.setattr(aps_rr, "_RR_DUST", "all")
+        monkeypatch.setattr(aps_rr, "_FIT_CLASS", cls)
+        free = self.fit(arms, T, flux, weights)[0][0] if real == 0 else None
+        for a in arms:
+            a.aps_ebv = 1.5
+        chi2, coeff = self.fit(arms, T, flux, weights)
+        most = -2 * np.log(aps_rr._DUST_OUTLIER)
+        assert chi2[0] < 1.1 * 5000 and abs(coeff[0][0] / 10 - 1) < 0.1
+        if real == 0:
+            assert -2 < chi2[0] - free < most + 0.1
+
+    def test_no_fitted_amount_for_galaxies_behind_opaque_dust(self):
+        arms, T, flux, weights = self.spectrum(0.7)
+        terms = aps_rr._LevelTerms(arms, [len(f) for f in flux], np.concatenate(weights), np.concatenate(flux))
+        assert terms.best_ebv(T, 2.5, "QSO", True) == 2.5 and abs(terms.best_ebv(T, 2.5, "STAR", True) - 0.7) < 0.1
+
+    def test_prior(self):
+        p = aps_rr._dust_penalty
+        assert p(1.0, 1.0, "GALAXY") == 0 and p(0.0, 1.0, "STAR") == 0 and p(1.0, 1.0, "STAR") == 0
+        assert 0 < p(0.9, 1.0, "QSO") < p(0.5, 1.0, "QSO") <= -2 * np.log(aps_rr._DUST_OUTLIER) + 1e-9
+        assert p(1.4, 1.0, "STAR") == p(1.4, 1.0, "GALAXY") > 0
+        from redrock.constants import min_deltachi2
+        assert p(0.0, 9.0, "GALAXY") < min_deltachi2          # what only the map decides is always marked by Redrock
+
+    def test_curve_belongs_to_the_wavelengths(self):
+        """Two files can use the same arm name for grids of the same length."""
+        a, b = Arm("0", 2000, 3700, 5900), Arm("0", 2000, 4700, 5500)
+        first, second = aps_rr._dust_curve(a), aps_rr._dust_curve(b)
+        assert abs(first[0] - second[0]) > 0.3 and np.array_equal(aps_rr._dust_curve(a), first)
+
+    def test_galaxy_behind_opaque_dust_is_marked(self, monkeypatch):
+        from astropy.table import Table
+        t = Table(dict(APS_ID=[1, 1, 2, 3, 4], ZNUM=[0, 1, 0, 0, 0], CLASS=["QSO", "GALAXY", "GALAXY", "STAR", "GALAXY"], ZWARN=[0] * 5))
+        monkeypatch.setattr(aps_rr, "_DUST_MAP", {1: 4.6, 2: 1.9, 3: 6.0})
+        assert aps_rr._mark_behind_dust(t) == 1 and list(t["ZWARN"]) == [aps_rr._ZWARN_APS_WEAK, 0, 0, 0, 0]
 
     def test_missing_map_is_not_an_error(self, monkeypatch):
         class Target:
