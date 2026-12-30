@@ -2883,6 +2883,7 @@ def run_ppxf_emi_mos(templates, emi_template, emi_template_unbroadened, log_bin_
         if emission_setup.get('unobserved_nan', False):
             seen = aps_line_flux.observed_lines(fitted_lines, lam_emi_template, line_velocities, line_sigmas, lam_emi, goodpixels,
                                                 [(line_wavelengths or {}).get(name, np.nan) for name in line_names])
+            seen = aps_line_flux.lines_with_partners(seen, line_names, emission_fluxes, line_sigmas, line_wavelengths)
             emission_fluxes = aps_line_flux.blank_lines(seen, emission_fluxes, mc_results, formal_error)
 
         return ({"stellar": stellar_sol, "emi": emi_sol},

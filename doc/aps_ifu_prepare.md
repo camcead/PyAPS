@@ -1226,7 +1226,7 @@ and template library coverage:
 The window used for each target is always printed:
 ```
 pPXF window:  3000 – 5750 Å rest  (z=0.6000  window=2750 Å)
-EMI  window:  2425 – 5750 Å rest  (z=0.6000  window=3325 Å)
+EMI  window:  2375 – 5800 Å rest  (z=0.6000  window=3425 Å)
 ```
 
 ---

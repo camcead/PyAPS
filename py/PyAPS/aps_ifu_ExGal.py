@@ -165,7 +165,7 @@ def ppxf_limits(
     LYMAN ALPHA FOREST
     -------------------
     For z > 2, IGM absorption increasingly neutralises flux blueward of
-    Lyα (1216 Å rest).  The blue limit is raised to 1216 + edge_buffer
+    Lyα (1216 Å rest).  The blue limit is raised to 1216 + 50 Å
     to avoid the forest, regardless of library coverage.
 
     MINIMUM WINDOW CHECK
@@ -214,7 +214,8 @@ def ppxf_limits(
     edge_buffer : float, optional
         Margin in Angstroms to trim from each end of the spectrograph
         coverage before computing the window.  Avoids arm edge artefacts
-        and template extrapolation regions.
+        and template extrapolation regions.  0 for the emission-line window:
+        a line near the end of the spectrum is fitted if good pixels cover it.
         Default: 50.0
 
     min_window : float, optional
@@ -334,9 +335,9 @@ def ppxf_limits(
             if cah_obs <= obs_lmax:
                 lmin = max(lmin, float(cah_blue_edge))
 
-        # Lyman alpha forest floor for z > 2
+        # Lyman alpha forest floor for z > 2, 50 A above the line whatever the edge_buffer
         if z > 2.0:
-            lmin = max(lmin, 1216.0 + edge_buffer)
+            lmin = max(lmin, 1216.0 + 50.0)
 
     # ------------------------------------------------------------------
     # Minimum window check
@@ -345,6 +346,28 @@ def ppxf_limits(
         return None, None
 
     return float(lmin), float(lmax)
+
+# ------------------------------------------------------------------
+
+def emi_limits(z, wave, configs):
+    """
+    Rest-frame window (lmin, lmax) of the emission-line fit for a spectrum with observed wavelengths `wave`; (None, None)
+    if it is too narrow. Where LMAX_EMI is not covered it ends with the spectrum, as for MOS, not 50 A before it as the
+    window of the stellar fit: in high resolution those 50 A hide H-alpha from z = 0.025 and [N II] 6583 from z = 0.022.
+    Lines without good pixels are set to NaN after the fit (EMI_UNOBSERVED_NAN).
+    """
+    return ppxf_limits(
+        z,
+        obs_lmin   = float(np.min(wave)),
+        obs_lmax   = float(np.max(wave)),
+        lib_lmin   = float(configs.get("PPXF_LIB_LMIN", 1000.)),
+        lib_lmax   = float(configs.get("PPXF_LIB_LMAX", 10000.)),
+        lowz_lmin  = float(configs.get("LMIN_EMI",  2000.)),
+        lowz_lmax  = float(configs.get("LMAX_EMI",  8600.)),
+        edge_buffer    = 0.,
+        min_window     = 200.,    # EMI needs less range than stellar continuum
+        cah_blue_clamp = False,   # no blue clamp for emission lines
+    )
 
 # ------------------------------------------------------------------
 
@@ -793,18 +816,7 @@ def ifu_ExGal_prepare(
     # EMI window: same logic but using the config EMI limits as the
     # preferred low-z range.  No Ca H&K clamp — emission lines extend
     # further into the UV and the blue edge matters less for gas kinematics.
-    lmin_emi, lmax_emi = ppxf_limits(
-        z_input[0],
-        obs_lmin   = float(np.min(targs[0].spectra[0].wave)),
-        obs_lmax   = float(np.max(targs[0].spectra[0].wave)),
-        lib_lmin   = float(configs.get("PPXF_LIB_LMIN", 1000.)),
-        lib_lmax   = float(configs.get("PPXF_LIB_LMAX", 10000.)),
-        lowz_lmin  = float(configs.get("LMIN_EMI",  2000.)),
-        lowz_lmax  = float(configs.get("LMAX_EMI",  8600.)),
-        edge_buffer    = 50.,
-        min_window     = 200.,    # EMI needs less range than stellar continuum
-        cah_blue_clamp = False,   # no blue clamp for emission lines
-    )
+    lmin_emi, lmax_emi = emi_limits(z_input[0], targs[0].spectra[0].wave, configs)
 
     if lmin_emi is None:
         configs["LMIN_EMI"] = None

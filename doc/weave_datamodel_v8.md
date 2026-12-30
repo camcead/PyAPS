@@ -885,7 +885,8 @@ For each emission line (EL) at wavelength W:
 | **ERR_EW_*EL*_*W*** | Angstrom | Error in equivalent width (flux-error-only propagation) |
 
 All values of a line are NaN where it was not observed: outside the spectrum, between the arms, in a chip gap or in masked
-pixels. Errors hold the noise only, not the 1 to 5 per cent uncertainty of the continuum under the line, which dominates
+pixels. The weaker line of a doublet is also NaN without the stronger one, as are the [N II] lines without Halpha and one line of a
+close pair ([S II], [O II]) without the other. Errors hold the noise only, not the 1 to 5 per cent uncertainty of the continuum under the line, which dominates
 at high signal-to-noise. Lines wider than about 800 km/s (active nuclei) are not described by this fit.
 
 **Telling old and new files apart.** The headers of the galaxy tables (PPXF, EMIPPXF, LS and the merged file, MOS and IFU)

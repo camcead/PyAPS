@@ -26,6 +26,14 @@ def test_hr_quasar_leaves_room_for_the_lines_only():
     assert 200.0 <= lmax - lmin < 500.0
 
 
+def test_the_line_window_reaches_the_end_of_the_spectrum():
+    """HR red arm to 6780 A: at z = 0.026 it ends at 6608 A (rest), after [N II] 6583; 50 A less would hide H-alpha."""
+    lmin, lmax = exgal.emi_limits(0.026, np.array([4760.0, 6780.0]), {"LMIN_EMI": 2000.0, "LMAX_EMI": 8600.0})
+    assert (lmin, lmax) == pytest.approx((4760.0 / 1.026, 6780.0 / 1.026))
+    assert exgal.emi_limits(0.026, np.array([3800.0, 9280.0]), {"LMIN_EMI": 2000.0, "LMAX_EMI": 8600.0}) == (2000.0, 8600.0)
+    assert exgal.emi_limits(2.5, np.array([3800.0, 9280.0]), {})[0] == 1266.0                  # still off Ly-alpha
+
+
 def run_patch(tmp_path, monkeypatch, flags, requested=("PPXF", "EMIPPXF", "LS")):
     """One patch through ``_run_exgal_patch`` with the preparation, the fits and the merge replaced."""
     configs = {"LS_MODE": 1, "LS_RES": "ADAPTED", "SKIP_PPXF": False, "SKIP_EMI": False, "SKIP_LS": False, **flags}
