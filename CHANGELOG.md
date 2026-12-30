@@ -84,11 +84,20 @@ results of the IFU. Products made before must not be mixed with new ones.
   (PPXF, EMIPPXF, LS), and the lines were fitted without width and with the same lower limit. Same keys. The stellar
   continuum under the lines was made for all targets with one general curve and the redshift of the first target; each
   target now has its own (also `LSF_REST_FRAME`).
-- `FLUX_<line>` is the observed flux of the line, the integral over observed wavelength (IFU and MOS). Before it was the
+- `FLUX_<line>` is the flux of the line, the integral over observed wavelength (IFU and MOS), corrected for Galactic dust
+  like the spectrum it is measured on (that correction is on by default). Before it was the
   weight of the template divided by its scale: wrong by the square of the scale (differs from target to target) and
   without the width of a pixel. `AMPL_<line>` is the height of the line in the spectrum; before it was wrong by the
   scale and left out the broadening by the gas. `AON_<line>` is `AMPL` over the error at the line. Ratios of lines of one
   target or bin were nearly right. `EMI_FLUX_ABSOLUTE: 0` gives the former values.
+- MOS, several processes: line values stood under the names of other lines when targets with different lines finished out of
+  order (since version 2.0). Names now move with their target. A failed target no longer stops the run.
+- Lines that were not observed (chip gaps, between the arms, masked pixels) got any flux and `AON` up to 1e10. All their
+  values are now NaN (`EMI_UNOBSERVED_NAN: 0`: as before).
+- The headers say what was done: `LINEREV` 2 (absent in older products) and the state of each switch (`SW...` keywords, see
+  `doc/weave_datamodel_v8.md`). `AMPL_` columns of `emippxf_BIN` have their unit. The version numbers are unchanged.
+- The switches of this section can be 1/0, true/false or the same as text; the text "0" or "False" was read differently by
+  IFU and MOS.
 - Monte Carlo errors of the lines: the simulated spectra held the stars too, but were fitted with lines only, and had
   half the noise. They now hold the lines and the noise of the error spectrum, scaled to the scatter about the fit.
   `EMI_MC_LINES: 0` gives the former ones. Formal errors of flux and amplitude come from the fit (before: one constant).
@@ -100,7 +109,8 @@ results of the IFU. Products made before must not be mixed with new ones.
 - `EBMV` of the emission-line tables is the Galactic E(B-V) the spectrum was corrected for (before: NaN), `ERR_EBMV` 16 per
   cent of it. At |b| < 5 deg the SFD map is not reliable: `ERR_EBMV` is NaN, the headers have `EBMVFLAG` 1 and the number of
   such values in `EBMVNLOW`, and the log warns. The correction is still applied.
-- `EW_<line>` took the continuum at `rest wavelength x (1 + z)` on the rest-frame axis, that is at the wrong place.
+- `EW_<line>` took the continuum at `rest wavelength x (1 + z)` on the rest-frame axis, that is at the wrong place. This and
+  the `EBMV` columns have no switch.
 - IFU RVSpecFit and FERRE use the resolution curve of the bin, which they were given but did not use. The models are
   broadened from the width of the templates to that of the data; where the data are sharper than the templates nothing
   is done, and the log says for how much of the spectrum. `RVS_LSF: 0` and `FERRE_LSF: 0` give the former behaviour.

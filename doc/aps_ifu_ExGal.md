@@ -645,15 +645,17 @@ The calibration gives the FWHM (Å) against *observed* wavelength; the spectra a
 | `LSF_REST_FRAME` | `1` | `0`: as before 2026-12-29. The curves per bin were used without the division by `1 + z`, and all curves were read at the rest wavelength. The data were taken to be broader than they are, and stellar and line dispersions came out too small, more so with redshift. No effect at z = 0. |
 | `EMI_LSF_FULL` | `1` | Line templates with the full width of the data, so that `SIGMA_<line>` is the dispersion of the gas; lower limit 1 km/s. `0`: as before. With a fixed stellar continuum the templates had no width, `SIGMA_<line>` included the instrumental width, and it could not go below the larger of 25 km/s and half the stellar dispersion; otherwise the templates had the width `sqrt(data² − template²)`, correct for stellar templates only. |
 | `EMI_SCALE_ALL_GROUPS` | `1` | The line templates of all resolution groups are scaled alike. `0`: as before, only those of the first group, so that fluxes of bins in different groups were not on one scale. |
-
-| `EMI_FLUX_ABSOLUTE` | `1` | `FLUX_<line>`: observed line flux, in the unit of the spectrum times Å. `AMPL_<line>`: height of the line in the spectrum. `AON_<line>`: `AMPL` over the error at the line. `0`: as before (template weight over template scale). |
+| `EMI_UNOBSERVED_NAN` | `1` | All values of a line are NaN when no good pixel lies within one line width of its centre, or when the good pixels hold less than 15 per cent of the weight of its profile (chip gaps, between the arms, masked pixels). `0`: as before, a line in a gap can get any flux. |
+| `EMI_FLUX_ABSOLUTE` | `1` | `FLUX_<line>`: line flux integrated over observed wavelength, in the unit of the spectrum times Å. Like the spectrum it is corrected for Galactic dust when that correction is on (default). `AMPL_<line>`: height of the line in the spectrum. `AON_<line>`: `AMPL` over the error at the line. `0`: as before (template weight over template scale). |
 | `EMI_MC_LINES` | `1` | Monte Carlo errors of the lines from simulated lines with the noise of the error spectrum. `0`: as before. |
 | `EMI_MASK_STELLAR_FIT` | `1` | The stellar fit that gives the continuum under the lines leaves out 800 km/s on each side of the strong emission lines. `0`: they are fitted as stars, as before; strong lines then lose flux and width. |
 | `PPXF_MASK_EMISSION` | `1` | The same mask in the first stellar fit, which gives `V`, `SIGMA`, `H3`, `H4`, but without He I 5876, which is next to stellar Na D. `0`: as before. |
 
-The same keys, except `EMI_SCALE_ALL_GROUPS`, act on MOS (`aps_mosExGal`).
+The same keys, except `EMI_SCALE_ALL_GROUPS`, act on MOS (`aps_mosExGal`). A switch can be given as 1/0, true/false or the same as text.
 
-`EW_<line>` is `FLUX_<line>` over the continuum, both as observed; the rest-frame equivalent width is `EW / (1 + z)`.
+The headers of the output tables hold `LINEREV` = 2 and the state of every switch (`SWLSFRST`, `SWPPXMSK`, `SWCNTMSK`, `SWFLXABS`, `SWLSFFUL`, `SWMCLINE`, `SWSCLGRP`, `SWUNOBSN`; IFU stars `SWRVSLSF`, `SWFERLSF`). Files without `LINEREV` are older; see `doc/weave_datamodel_v8.md`. The errors of the lines hold noise only, not the uncertainty of the continuum (1 to 5 per cent).
+
+`EW_<line>` is `FLUX_<line>` over the continuum, both on the observed wavelength scale; the rest-frame equivalent width is `EW / (1 + z)`.
 
 ### What actually changes when you turn it on
 

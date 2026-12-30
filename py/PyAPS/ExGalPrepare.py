@@ -23,7 +23,7 @@ from matplotlib.patches import Rectangle
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from scipy.spatial import Voronoi, cKDTree, voronoi_plot_2d
 
-from PyAPS import aps_cube_corrections
+from PyAPS import aps_cube_corrections, aps_line_flux
 from PyAPS.apsPlot.exgal_prepare import (
     plot_all,
     plot_preparation_summary,
@@ -378,6 +378,7 @@ def write_ebmv_header(header, configs):
     """
     applied = configs.get('EBmV_APPLIED', 'OFF')
     write_cube_header(header, configs)
+    aps_line_flux.write_switches(header, configs)
     header['EBMVAPPL'] = (str(applied) if isinstance(applied, str) else applied,
                            'Galactic E(B-V) actually applied (SFD98+Fitzpatrick99)')
     low = configs.get('EBmV_LOW_LATITUDE', 0)

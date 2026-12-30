@@ -26,6 +26,7 @@ import subprocess
 import shutil
 import tempfile
 from pathlib import Path
+from PyAPS import aps_line_flux
 
 
 def read_binned_spectra_for_ferre(binspec_file, configs_gal=None):
@@ -1001,7 +1002,7 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
                              else lsf)
             # FERRE_LSF (default 1): the models are broadened to the resolution of the bin. 0: compared as they are, as before
             if lsf_this_bin is not None:
-                lsf_this_bin = (wave, lsf_this_bin) if int((configs_gal or {}).get('FERRE_LSF', 1)) else None
+                lsf_this_bin = (wave, lsf_this_bin) if aps_line_flux.switch_on(configs_gal, 'FERRE_LSF') else None
             ferre_result = run_ferre_on_bin(
                 bin_id, pixel, ferre_workpath, ferre_exe, ferre_templates,
                 ferre_grid_ids, ferre_grid_prefix, configs_gal, nthreads, lsf_this_bin
@@ -1108,6 +1109,7 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     outtab.meta['EXTNAME'] = 'FERRE_IFU_TABLE'
     outtab.meta['APS_FR_V'] = (aps_constants.__aps_ferre_version__, 'PYAPS FERRE wrapper version (>=2.1: MH_FERRE, MH_ERR_FERRE)')
     outtab.meta['APSVERS'] = (PyAPS.__version__, 'APS version')
+    aps_line_flux.write_switches(outtab.meta, configs_gal, stars=True)
     outtab.meta['BINSPEC'] = (os.path.basename(binspec_file), 'Input binned spectra file')
     outtab.meta['NBINS'] = (n_bins, 'Total number of bins in input')
     outtab.meta['NPROC'] = (len(results), 'Number of successfully processed bins')

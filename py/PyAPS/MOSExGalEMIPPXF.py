@@ -300,6 +300,7 @@ def save_emi_kinematics_mos(rootname, configs, outdir, metalist, bin_data, bin_e
     emiHDU.header['TEMPL'] = (configs['SSP_LIB'], 'The library of spectral template')
     emiHDU.header['PPXF_V'] = (PPXF_VERSION, 'PPXF version')
     emiHDU.header['APSVERS'] = (APSVERS, 'APS version')
+    aps_line_flux.write_switches(emiHDU.header, configs)
     emiHDU.header['APSPPXFV'] = (aps_constants.__aps_ppxf_version__, 'PyAPS (MOS) PPXF wrapper version')
     emiHDU.header['CSB_PPXF'] = (configs['stitched'], 'Combines Spectral Bands Status for PPXF')
 
@@ -418,6 +419,7 @@ def save_emi_kinematics_mos(rootname, configs, outdir, metalist, bin_data, bin_e
     specHDU.header['CNF_EMI'] = (configs['CONFIG_FILE'], 'Configs. Filename used by emi analysis')
     specHDU.header['PPXF_V'] = (PPXF_VERSION, 'PPXF version')
     specHDU.header['APSVERS'] = (APSVERS, 'APS version')
+    aps_line_flux.write_switches(specHDU.header, configs)
     specHDU.header['SAMPLING'] = (1, 'Sampling mode (0: linear, 1: logarithmic)')
 
     # Add line categorization statistics to spectra file too - per-target aware
@@ -618,6 +620,7 @@ def save_emi_kinematics_mos(rootname, configs, outdir, metalist, bin_data, bin_e
     mappingHDU.name = 'LINE_MAPPING'
 
     # Add comprehensive statistics to mapping header - per-target aware + per-line kinematics + flux filtering
+    aps_line_flux.write_switches(mappingHDU.header, configs)
     mappingHDU.header['N_LINES_ALL'] = (len(all_line_names), 'Total lines in emission config')
     mappingHDU.header['N_TARGETS'] = (len(ubins), 'Total number of targets')
     mappingHDU.header['TOT_FITTED'] = (total_fitted, 'Total line fittings across all targets')
@@ -1231,7 +1234,7 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
         # Main parameters - includes NaN for non-fitted lines, per-line kinematics for fitted lines
         cols.append(fits.Column(name='FLUX'+'_'+names[iin], unit=line_unit_str, format='D',
                                array=np.array(sol_emi_F[:, iin])))
-        cols.append(fits.Column(name='AMPL'+'_'+names[iin], format='D',
+        cols.append(fits.Column(name='AMPL'+'_'+names[iin], unit=flux_unit_str, format='D',
                                array=np.array(sol_emi_A[:, iin])))
 
         # Convert per-line velocity to redshift (EMIPPXF format) - handle NaN properly
@@ -1259,7 +1262,7 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
         if for_errors:
             cols.append(fits.Column(name='ERR_FLUX'+'_'+names[iin], unit=line_unit_str, format='D',
                                    array=np.array(esol_emi_F[:, iin])))
-            cols.append(fits.Column(name='ERR_AMPL'+'_'+names[iin], format='D',
+            cols.append(fits.Column(name='ERR_AMPL'+'_'+names[iin], unit=flux_unit_str, format='D',
                                    array=np.array(esol_emi_A[:, iin])))
 
             # Per-line redshift error calculation (same as EMIPPXF) - handle NaN properly
@@ -1284,7 +1287,7 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
         else:
             cols.append(fits.Column(name='ERR_FLUX'+'_'+names[iin], unit=line_unit_str, format='D',
                                    array=nan_array))
-            cols.append(fits.Column(name='ERR_AMPL'+'_'+names[iin], format='D',
+            cols.append(fits.Column(name='ERR_AMPL'+'_'+names[iin], unit=flux_unit_str, format='D',
                                    array=nan_array))
             cols.append(fits.Column(name='ERR_Z'+'_'+names[iin], format='D',
                                    array=nan_array))
@@ -1377,6 +1380,7 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
     dataHDU.header['TEMPL'] = (configs['SSP_LIB'], 'The library of spectral templates')
     dataHDU.header['EMI_V'] = ('pPXF_conversion', 'EMIPPXF version (converted from pPXF)')
     dataHDU.header['APSVERS'] = (APSVERS, 'APS version')
+    aps_line_flux.write_switches(dataHDU.header, configs)
     dataHDU.header['APSEMIV'] = ('pPXF_v1.0', 'PyAPS (MOS) EMIPPXF wrapper version')
     dataHDU.header['CSB_EMI'] = (configs['stitched'], 'Combines Spectral Bands Status for EMIPPXF')
 
@@ -1461,6 +1465,7 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
     dataHDU.header['TEMPL'] = (configs['SSP_LIB'], 'The library of spectral templates')
     dataHDU.header['EMI_V'] = ('pPXF_conversion', 'EMIPPXF version (converted from pPXF)')
     dataHDU.header['APSVERS'] = (APSVERS, 'APS version')
+    aps_line_flux.write_switches(dataHDU.header, configs)
     dataHDU.header['APSEMIV'] = ('pPXF_v1.0', 'PyAPS (MOS) EMIPPXF wrapper version')
     dataHDU.header['CSB_EMI'] = (configs['stitched'], 'Combines Spectral Bands Status for EMIPPXF')
 
@@ -1498,6 +1503,22 @@ def save_ppxf_as_emippxf(LEVEL, rootname, configs, outdir, metalist, spectra, er
 
 
 
+
+
+def collect_emi_results(results, npix):
+    """
+    Results of the parallel workers as lists and arrays in the order of the targets.
+
+    The workers return in the order in which they finish. Everything of one target is moved together, the names of its
+    lines too: until 2026-12-30 the names stayed in the order of finishing, and values stood under the names of other lines.
+    """
+    results = sorted(results, key=lambda r: r[0])
+    emi_goodpixels = np.full((len(results), npix), -1.0)
+    for row, r in zip(emi_goodpixels, results):
+        if isinstance(r[7], np.ndarray) and len(r[7]) > 0:
+            row[:len(r[7])] = r[7]
+    return ([r[1] for r in results], np.array([r[3] for r in results]), [r[4] for r in results], [r[5] for r in results],
+            [r[6] for r in results], emi_goodpixels, [r[8] for r in results], [r[9] for r in results])
 
 
 def workerPPXF_emi_mos(inQueue, outQueue):
@@ -1560,7 +1581,8 @@ def workerPPXF_emi_mos(inQueue, outQueue):
                      "amplitude_errors": np.full(nlines, np.nan), "aon": np.full(nlines, np.nan)},  # mc_results
                     {"stellar": np.full(nmoments_stellar, np.nan), "emi": np.full(nmoments_emi, np.nan)},  # formal_error
                     np.array([]),  # goodpixels
-                    emi_meta_failed  # emi_meta
+                    emi_meta_failed,  # emi_meta
+                    []  # no lines fitted
                 )
 
                 outQueue.put(failed_result)
@@ -1568,8 +1590,8 @@ def workerPPXF_emi_mos(inQueue, outQueue):
             except Exception as e2:
                 # If even creating dummy results fails, put minimal result
                 print(f"Critical error creating dummy results: {str(e2)}")
-                minimal_result = (i, {}, np.array([]), np.array([]), np.array([]), {}, {}, np.array([]),
-                                {'APS_ID': -1, 'BIN_ID': -1, 'TARGID': 'FAILED', 'CNAME': 'FAILED', 'Z': 0.0, 'ZERR': 0.0})
+                minimal_result = (i, {}, np.array([]), np.full(len(logLam), np.nan), np.array([]), {}, {}, np.array([]),
+                                {'APS_ID': -1, 'BIN_ID': -1, 'TARGID': 'FAILED', 'CNAME': 'FAILED', 'Z': 0.0, 'ZERR': 0.0}, [])
                 outQueue.put(minimal_result)
 
 
@@ -2858,6 +2880,11 @@ def run_ppxf_emi_mos(templates, emi_template, emi_template_unbroadened, log_bin_
             "amplitudes": formal_error_amplitudes    # NEW
         }
 
+        if emission_setup.get('unobserved_nan', False):
+            seen = aps_line_flux.observed_lines(fitted_lines, lam_emi_template, line_velocities, line_sigmas, lam_emi, goodpixels,
+                                                [(line_wavelengths or {}).get(name, np.nan) for name in line_names])
+            emission_fluxes = aps_line_flux.blank_lines(seen, emission_fluxes, mc_results, formal_error)
+
         return ({"stellar": stellar_sol, "emi": emi_sol},
                 combined_bestfit,
                 emi_template_weighted,
@@ -3166,33 +3193,8 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Templates, outdir, config
         for p in ps:
             p.join()
 
-        # Get output - same pattern as PPXF stellar
-        index = np.zeros(ntargets)
-        for i in range(ntargets):
-            index[i] = emi_tmp[i][0]                    # i (target index)
-            emi_result.append(emi_tmp[i][1])           # sol
-            bestfit_combined = emi_tmp[i][2]           # bestfit (combined)
-            emi_bestfit[i,:] = emi_tmp[i][3]           # emi_bestfit
-            emission_lines.append(emi_tmp[i][4])       # emission_lines
-            mc_results.append(emi_tmp[i][5])           # mc_results
-            formal_error.append(emi_tmp[i][6])         # formal_error
-            goodpixels_array = emi_tmp[i][7]           # goodpixels_ppxf
-            emi_metalist[i] = emi_tmp[i][8]            # emi_meta
-            line_names_filterred.append(emi_tmp[i][9]) # list of filtered line_names for this specific target
-            # Handle goodpixels properly
-            if isinstance(goodpixels_array, np.ndarray) and len(goodpixels_array) > 0:
-                goodpix_len = len(goodpixels_array)
-                emi_goodpixels[i, 0:goodpix_len] = goodpixels_array
-
-        # Sort output - same as PPXF stellar
-        argidx = np.argsort(index)
-        emi_bestfit = emi_bestfit[argidx,:]
-        emi_goodpixels = emi_goodpixels[argidx,:]
-        emi_result = [emi_result[_lms] for _lms in argidx]
-        emission_lines = [emission_lines[_lms] for _lms in argidx]
-        mc_results = [mc_results[_lms] for _lms in argidx]
-        formal_error = [formal_error[_lms] for _lms in argidx]
-        emi_metalist = [emi_metalist[_lms] for _lms in argidx]
+        emi_result, emi_bestfit, emission_lines, mc_results, formal_error, emi_goodpixels, emi_metalist, line_names_filterred = \
+            collect_emi_results(emi_tmp, npix)
 
         ExGalutil.prettyOutput_Done("Running emi kinematics in parallel mode (MOS)", progressbar=True)
 

@@ -28,9 +28,9 @@ def test_scales_do_not_depend_on_the_template_scaling(scale):
 def test_unit_and_switches():
     assert aps_line_flux.line_unit("1.0e-18 erg/(s cm**2 Angstrom)") == "1.0e-18 erg/(s cm**2)"
     assert aps_line_flux.line_unit("count") == "count Angstrom"
-    assert aps_line_flux.switches({}) == {"flux_absolute": True, "mc_lines": True, "sigma_min": 1.0}
-    assert aps_line_flux.switches({"EMI_LSF_FULL": 0, "EMI_FLUX_ABSOLUTE": 0, "EMI_MC_LINES": 0}) == {
-        "flux_absolute": False, "mc_lines": False}
+    assert aps_line_flux.switches({}) == {"flux_absolute": True, "mc_lines": True, "unobserved_nan": True, "sigma_min": 1.0}
+    assert aps_line_flux.switches({"EMI_LSF_FULL": 0, "EMI_FLUX_ABSOLUTE": 0, "EMI_MC_LINES": 0, "EMI_UNOBSERVED_NAN": 0}) == {
+        "flux_absolute": False, "mc_lines": False, "unobserved_nan": False}
 
 
 def test_noise_outside_the_spectrum_is_nan():

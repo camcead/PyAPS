@@ -1116,6 +1116,11 @@ def run_ppxf_emi(rootname, template, emi_template, emi_template_unbroadened, log
             "amplitudes": formal_error_amplitudes    # NEW
         }
 
+        if emission_setup.get('unobserved_nan', False):
+            seen = aps_line_flux.observed_lines(fitted_lines, lam_emi_template, line_velocities, line_sigmas, lam_emi, goodpixels,
+                                                [(line_wavelengths or {}).get(name, np.nan) for name in line_names])
+            emission_fluxes = aps_line_flux.blank_lines(seen, emission_fluxes, mc_results, formal_error)
+
         return ({"stellar": stellar_sol, "emi": emi_sol},
                 combined_bestfit,
                 emi_template_weighted,
@@ -2735,6 +2740,7 @@ def save_emi_kinematics(rootname, configs, outdir, results, mc_errors, formal_er
     primaryHDU.header['TEMPL'] = (configs['SSP_LIB'], 'The library of spectral template')
     primaryHDU.header['PPXF_V'] = (PPXF_VERSION, 'PPXF version')
     primaryHDU.header['APSVERS'] = (APSVERS, 'APS version')
+    aps_line_flux.write_switches(primaryHDU.header, configs)
     primaryHDU.header['APSPPXFV'] = (aps_constants.__aps_ifuppxf_version__, 'PyAPS (IFU) PPXF wrapper version')
     primaryHDU.header['CSB_PPXF'] = (configs['stitched'], 'Combines Spectral Bands Status for PPXF')
 
@@ -2838,6 +2844,7 @@ def save_emi_kinematics(rootname, configs, outdir, results, mc_errors, formal_er
     specHDU.header['CNF_EMI'] = (configs['CONFIG_FILE'], 'Configs. Filename used by emi analysis')
     specHDU.header['PPXF_V'] = (PPXF_VERSION, 'PPXF version')
     specHDU.header['APSVERS'] = (APSVERS, 'APS version')
+    aps_line_flux.write_switches(specHDU.header, configs)
     specHDU.header['SAMPLING'] = (1, 'Sampling mode (0: linear, 1: logarithmic)')
 
     # Add line categorization statistics to spectra file too
@@ -2986,6 +2993,7 @@ def save_emi_kinematics(rootname, configs, outdir, results, mc_errors, formal_er
     mappingHDU.name = 'LINE_MAPPING'
 
     # Add comprehensive statistics to mapping header
+    aps_line_flux.write_switches(mappingHDU.header, configs)
     mappingHDU.header['N_LINES_ALL'] = (len(all_line_names), 'Total lines in emission config')
     mappingHDU.header['N_FITTED'] = (len(line_categories['fitted']), 'Lines successfully fitted')
     mappingHDU.header['N_MASKED'] = (len(line_categories['masked']), 'Lines masked (sky lines, etc.)')
@@ -4265,7 +4273,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
         # Main measurements
         cols.append(fits.Column(name='FLUX_' + line_name, unit=line_unit_str,
                                format='D', array=emission_fluxes_all[:, all_idx]))
-        cols.append(fits.Column(name='AMPL_' + line_name,
+        cols.append(fits.Column(name='AMPL_' + line_name, unit=flux_unit_str,
                                format='D', array=emission_amplitudes_all[:, all_idx]))
         cols.append(fits.Column(name='V_' + line_name,
                                format='D', array=line_velocities_all[:, all_idx]))
@@ -4277,7 +4285,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
         # Error columns
         cols.append(fits.Column(name='ERR_FLUX_' + line_name, unit=line_unit_str,
                                format='D', array=emission_flux_errors_all[:, all_idx]))
-        cols.append(fits.Column(name='ERR_AMPL_' + line_name,
+        cols.append(fits.Column(name='ERR_AMPL_' + line_name, unit=flux_unit_str,
                                format='D', array=emission_amplitude_errors_all[:, all_idx]))
 
         # Equivalent width -- positive for emission, see
@@ -4431,6 +4439,7 @@ def save_emi_kinematics_emippxf_format(rootname, configs, outdir, results, mc_er
     specHDU.header['TEMPL'] = (configs['SSP_LIB'], 'Spectral template library')
     specHDU.header['PPXF_V'] = (PPXF_VERSION, 'PPXF version')
     specHDU.header['APSVERS'] = (APSVERS, 'APS version')
+    aps_line_flux.write_switches(specHDU.header, configs)
     specHDU.header['CSB_EMI'] = (configs['stitched'], 'Spectral Bands Status')
 
     # Statistics
@@ -5185,7 +5194,7 @@ def runModule_EMIPPXF(nthreads, configs, velscale, LSF_Data, LSF_Template, outdi
     # EMI_SCALE_ALL_GROUPS = 0 restores the former behaviour)
     scale_line_templates(scaling_factor, emi_template, emi_template_unbroadened,
                          emi_template_by_bucket, emi_template_unbroadened_by_bucket,
-                         all_groups=bool(int(configs.get('EMI_SCALE_ALL_GROUPS', 1))))
+                         all_groups=aps_line_flux.switch_on(configs, 'EMI_SCALE_ALL_GROUPS'))
 
     # STORE the scaling factor for flux correction
     configs['EMI_TEMPLATE_SCALING'] = scaling_factor  # Add this line
