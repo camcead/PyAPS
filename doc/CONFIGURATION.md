@@ -75,6 +75,7 @@ Values: LIFU / mIFU. All are in the settings files of the modes (except `seg2d` 
 | `BIAS_PPXF` | `None` | `None` | penalisation of the stellar kinematics fit (`None`: chosen by pPXF); also in the MOS files. Settings file only |
 | `EBmV_MAX` | `4.0` | `4.0` | largest E(B-V) of the SFD map (mag) that is used to correct a spectrum for Galactic dust in ExGal; above it the spectrum is not corrected and the header says so ([aps_rr.md](aps_rr.md)); also in the MOS files. Settings file only |
 | `IFU_patch_workers` | `auto` | `auto` | patches that ExGal and Gal process side by side in the CPUs of the job |
+| `use_linemasks_FR`, `linemask_FR` | `True`, `fr_lm_v001.csv` | same | line mask of FERRE, high resolution only; the keys of the MOS fits ([aps_ferre.md](aps_ferre.md), 6.3 and 13). `script_params.yaml` only. Off if a key is left out |
 | `pca_grids_FR`, `regrid_FR` | `True` | `True` | FERRE with PCA grids (the full grid where there is no PCA version), and spectra on the pixels of the grid ([aps_ferre.md](aps_ferre.md), 4.4 and 4.5); MOS and IFU. Off if the key is left out |
 
 `aon_threshold` (4.0) is in the emission line list, `configs/ExGal_configs/ppxf-emission-lines.yaml`, used by all modes: the amplitude/noise from which an emission line

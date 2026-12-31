@@ -130,7 +130,7 @@ History:
 06 Aug 2024: memory_limit_IFU added to the script for LIFU mode only (for mifu we do not care)
 07 Nov 2024: update_arms_ratio function added to all modalities to ensure the updated arms ratios apply (due to issues in first year of WEAVE data and offset in arms)
 16 Sept 2025: cat_dir keyword removed as catdir and caldir are already populated through
-20 Apr 2026: script creation for FERRE now reads mask_balmer_FR (boolean), use_linemasks_FR (boolean) and linemask_FR (path to linemask) from the config file
+20 Apr 2026: script creation for FERRE now reads mask_balmer_FR (boolean), use_linemasks_FR (boolean) and linemask_FR (path to linemask) from the config file (31 Dec 2026: IFU_Gal too)
 """
 
 ############################################################################################
@@ -295,6 +295,13 @@ def pca_grids_arg(conf):
     regrid = ' --regrid True' if str(conf.get('regrid_FR', 'False')).strip().lower() == 'true' else ''
     pca = str(conf.get('pca_grids_FR') or 'False').strip()
     return regrid + ('' if pca.lower() in ('false', 'none') else ' --pca_grids ' + pca)
+
+
+def ifu_linemask_arg(conf):
+    """Options --uselinemasks and --linemask of the IFU_Gal job, from the keys of the MOS FR job; '' (whole spectra) when they are off or left out."""
+    if str(conf.get('use_linemasks_FR', 'False')).strip().lower() != 'true' or not conf.get('linemask_FR'):
+        return ''
+    return ' --uselinemasks True --linemask ' + str(conf['linemask_FR'])
 
 
 def plot_export_lines(conf):
@@ -1630,6 +1637,7 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
         + ' --ferre_exe '        + str(Path(conf['FERRE_EXE']))
         + ' --ferre_templates '  + f"{Path(conf['templates_FR'])}{os.sep}"
         + ' --rvs_config '       + str(Path(conf['config_RVS']))
+        + ifu_linemask_arg(conf)
         + pca_grids_arg(conf)
     )
 

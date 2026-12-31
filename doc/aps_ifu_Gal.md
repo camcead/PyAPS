@@ -600,6 +600,7 @@ These are identical to the ExGal module. See `aps_ifu_exgal_README.md` Section 9
 | `ferre_templates` | str or None | `None` | Path to FERRE model grid directory. |
 | `ferre_grid_ids` | list or None | `None` | List of FERRE grid IDs to use (e.g. `["1", "2", "3"]`). |
 | `ferre_grid_prefix` | str or None | `None` | FERRE grid filename prefix. Default `"n"` if not set. |
+| `linemask`, `uselinemasks` | str or None, bool | `None`, `False` | Line mask of FERRE for high-resolution cubes (`--linemask`, `--uselinemasks`; `aps_runner` sets them from `linemask_FR` and `use_linemasks_FR`). See [aps_ferre.md](aps_ferre.md), 6.3. |
 
 ### Re-classification parameters
 

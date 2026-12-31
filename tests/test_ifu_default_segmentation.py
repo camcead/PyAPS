@@ -49,7 +49,7 @@ def test_script_parameters_example():
 
 def test_every_setting_is_explained():
     text = (ROOT / "doc/CONFIGURATION.md").read_text()
-    for name in [*LIFU, *CUBE, "seg2d_extract", "BIAS_PPXF", "EBmV_MAX", "pca_grids_FR", "regrid_FR", "IFU_patch_workers"]:
+    for name in [*LIFU, *CUBE, "seg2d_extract", "BIAS_PPXF", "EBmV_MAX", "pca_grids_FR", "regrid_FR", "use_linemasks_FR", "linemask_FR", "IFU_patch_workers"]:
         assert "`%s`" % name in text, name
 
 

@@ -13,6 +13,7 @@ Version History:
        through aps_L2merge.ifuGalL2merge, the IFU Gal L2 STAR_TABLE). The FERRE grid dimension METALS is the overall
        metallicity [M/H], not [Fe/H]. Values, units (dex), the white-dwarf marker (-10) and the column position are unchanged.
        The card APS_FR_V (= aps_constants.__aps_ferre_version__, 2.1) tells which naming a file uses; a file without it has FEH_FERRE.
+- 1.3: High-resolution cubes are fitted with the line mask of the MOS fits (31 Dec 2026, linemask and uselinemasks).
 """
 
 import os
@@ -255,7 +256,32 @@ def split_spectrum_by_setup(wave, flux, error, configs_gal):
     return arm_spectra
 
 
-def write_ferre_input(bin_id, arm_spectra, work_dir, configs_gal=None):
+def line_windows(linemask, uselinemasks, setups):
+    """
+    Wavelength windows (rest frame, Angstrom) that are left out of the fit, as an (n, 2) array: the line mask of aps_ferre, with the
+    same rules. None, so the whole spectrum is fitted, when it is off, when the setups are not high resolution or without the file.
+    """
+    if not uselinemasks:
+        return None
+    if not any(str(setup).startswith(('GREENH', 'BLUEH', 'REDH')) for setup in setups):
+        print(f"INFO: FERRE: the line mask is for high resolution only, not used for {', '.join(map(str, setups))}")
+        return None
+    if linemask is None or not Path(linemask).exists():
+        print(f"WARNING: FERRE: line mask {linemask} not found, the whole spectrum is fitted")
+        return None
+    table = np.atleast_1d(np.genfromtxt(linemask, delimiter=',', names=True, dtype=None, encoding=None))
+    return np.column_stack((table['start'], table['end'])).astype(float)
+
+
+def in_windows(wave, windows):
+    """True for the pixels of `wave` inside one of the windows, their ends included"""
+    inside = np.zeros(len(wave), dtype=bool)
+    for start, end in windows if windows is not None else ():
+        inside |= (wave >= start) & (wave <= end)
+    return inside
+
+
+def write_ferre_input(bin_id, arm_spectra, work_dir, configs_gal=None, windows=None):
     """
     Write FERRE input files for a single bin.
     Creates .frd, .err, .wav, and .vrd files needed by FERRE.
@@ -270,6 +296,8 @@ def write_ferre_input(bin_id, arm_spectra, work_dir, configs_gal=None):
         Working directory for FERRE files
     configs_gal : dict
         Configuration dictionary
+    windows : (n, 2) array or None
+        wavelength windows left out of the fit (line_windows): their pixels get the error of a bad pixel, the flux stays
         
     Returns:
     --------
@@ -310,6 +338,8 @@ def write_ferre_input(bin_id, arm_spectra, work_dir, configs_gal=None):
                 flux_clean[badmask] = good_median
                 if aps_ferre_regrid.enabled():          # a local line, so that the continuum next to a gap is right for every grid
                     flux_clean = aps_ferre_regrid.fill_gaps(np.where(badmask, np.nan, flux), ~badmask)
+            
+            error_clean[in_windows(wave, windows)] = large_error
             
             wave_arrays.append(wave)
             flux_arrays.append(flux_clean)
@@ -583,7 +613,7 @@ def shift_to_rest(arm_spectra, velocity):
 
 
 def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates, 
-                     grid_ids, grid_prefix, configs_gal, nthreads=1, lsf=None):
+                     grid_ids, grid_prefix, configs_gal, nthreads=1, lsf=None, fit_stats=None):
     """
     Run FERRE on a single bin using the proper workflow from aps_ferre.py
     
@@ -611,6 +641,8 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
         Number of threads for FERRE
     lsf : (array, array) or None
         wavelengths and FWHM (Angstrom) of the bin's line-spread function
+    fit_stats : dict or None
+        S/N and pixel counts over the fitted pixels, see parse_ferre_output_ifu
         
     Returns:
     --------
@@ -791,14 +823,14 @@ def run_ferre_on_bin(bin_id, pixel, work_dir, ferre_exe, ferre_templates,
     
     # Parse FERRE output
     try:
-        result = parse_ferre_output_ifu(work_dir, pixel, bin_id, grid_prefix)
+        result = parse_ferre_output_ifu(work_dir, pixel, bin_id, grid_prefix, fit_stats)
         return result
     except Exception as e:
         print(f"    Bin {bin_id}: Error parsing results: {e}")
         return None
 
 
-def parse_ferre_output_ifu(work_dir, pixel, bin_id, grid_prefix):
+def parse_ferre_output_ifu(work_dir, pixel, bin_id, grid_prefix, fit_stats=None):
     """
     Parse FERRE output files for IFU bins.
     Adapted from ferre_outdict() in aps_ferre.py
@@ -813,6 +845,9 @@ def parse_ferre_output_ifu(work_dir, pixel, bin_id, grid_prefix):
         Bin identifier
     grid_prefix : str
         Grid prefix ('n', 'm', or 'p')
+    fit_stats : dict or None
+        aps_ferre._ferre_fit_stats of a spectrum with a line mask. ferre.x counts the masked pixels in its median S/N and in the
+        reduced chi^2; with this SNR_FERRE and CHISQ_FERRE are those of the fitted pixels, as SNR_FR and CHISQ_TOT of MOS
         
     Returns:
     --------
@@ -917,6 +952,11 @@ def parse_ferre_output_ifu(work_dir, pixel, bin_id, grid_prefix):
                 cov[3:, 3:] = np.reshape(np.array(cells[8:], dtype=float), (2, 2))
                 result['COVAR_FERRE'] = cov
         
+        if fit_stats is not None:
+            from PyAPS.aps_ferre import _corrected_chisq
+            result['SNR_FERRE'] = float(fit_stats['snr'][0])
+            result['CHISQ_FERRE'] = float(_corrected_chisq(result['CHISQ_FERRE'], ndim, *(fit_stats[k][0] for k in ('n_all', 'n_pos', 'n_fitpos'))))
+        
         # Set quality flag (from original code)
         if result['CHISQ_FERRE'] < 1.0 and result['SNR_FERRE'] > 5.0:
             result['FLAG_FERRE'] = 1
@@ -944,7 +984,8 @@ def run_bins(func, n_bins, nthreads=1):
 
 def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids,
                    ferre_grid_prefix='n', configs_gal=None, nthreads=1, overwrite=False,
-                   outspec=True, lsf=None, bin_to_bucket=None, lsf_by_bucket=None, rvs_file=None, z_patch=None):
+                   outspec=True, lsf=None, bin_to_bucket=None, lsf_by_bucket=None, rvs_file=None, z_patch=None,
+                   linemask=None, uselinemasks=False):
     """
     Main function to process IFU binned spectra through FERRE.
 
@@ -958,6 +999,9 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
 
     `rvs_file`, `z_patch`: where the velocity of each bin comes from (rest_velocities). FERRE_RESTVEL (default 1) shifts
     every spectrum to rest before the fit, as aps_ferre does for MOS; 0: fitted as observed, as before.
+
+    `linemask`, `uselinemasks`: the line mask of aps_ferre (CSV file and switch), for high resolution only (line_windows). Its windows
+    are rest wavelengths, so they fit the spectra only with FERRE_RESTVEL on.
     
     Parameters:
     -----------
@@ -1046,6 +1090,10 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
         print(f"FERRE: spectra shifted to rest: {sources.count('RVS')} bins with their RVS velocity, "
               f"{sources.count('patch redshift')} with the redshift of the patch, {sources.count('none')} not shifted")
     
+    windows = line_windows(linemask, uselinemasks, (configs_gal or {}).get('orig_setups', []))
+    if windows is not None:
+        print(f"FERRE: line mask {os.path.basename(linemask)}, {len(windows)} windows")
+
     # Track merge metadata for all bins
     all_merge_metadata = []
     
@@ -1075,7 +1123,7 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
                                         configs_gal.get('targs_mode', 'IFU'))
             
             # Write FERRE input files
-            success, pixel = write_ferre_input(bin_id, arm_spectra, ferre_workpath, configs_gal)
+            success, pixel = write_ferre_input(bin_id, arm_spectra, ferre_workpath, configs_gal, windows=windows)
             
             if not success:
                 print(f"    Failed to write FERRE input files for bin {bin_id}")
@@ -1092,9 +1140,13 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
                 lsf_this_bin = ((np.asarray(wave, dtype=float) / factor, np.asarray(lsf_this_bin, dtype=float) / factor)
                                 if aps_line_flux.switch_on(configs_gal, 'FERRE_LSF') else None)
             source = velocities.get(int(bin_id), (0.0, 'off'))[1]
+            stats = {}
+            if windows is not None:
+                from PyAPS.aps_ferre import _ferre_fit_stats
+                stats['fit_stats'] = _ferre_fit_stats(*(np.loadtxt(os.path.join(ferre_workpath, f'{pixel}.{ext}')) for ext in ('frd', 'err')))
             ferre_result = run_ferre_on_bin(
                 bin_id, pixel, ferre_workpath, ferre_exe, ferre_templates,
-                ferre_grid_ids, ferre_grid_prefix, configs_gal, nthreads, lsf_this_bin
+                ferre_grid_ids, ferre_grid_prefix, configs_gal, nthreads, lsf_this_bin, **stats
             )
             
             if ferre_result is not None:
@@ -1132,6 +1184,11 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
                             if err.ndim == 1:
                                 err = err[np.newaxis, ...]
                             ferre_result['ERROR_NORM_FERRE'] = err[0]
+                            if windows is not None:      # the product keeps the measured error of the pixels left out, as in MOS
+                                measured = np.concatenate([np.asarray(arm['error'], dtype=float) for arm in arm_spectra])
+                                left_out = in_windows(np.concatenate([np.asarray(arm['wave']) for arm in arm_spectra]), windows)
+                                left_out &= np.isfinite(measured) & (measured > 0)
+                                ferre_result['ERROR_NORM_FERRE'] = np.where(left_out, measured, err[0])
                         
                         # Read wavelength
                         wav_file = f'{root}.wav'
@@ -1203,6 +1260,8 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
     aps_line_flux.write_switches(outtab.meta, configs_gal, stars=True)
     outtab.meta['BINSPEC'] = (os.path.basename(binspec_file), 'Input binned spectra file')
     outtab.meta['FR_REST'] = (to_rest, 'spectra shifted to rest velocity before the fit')
+    outtab.meta['LMASKUSE'] = (int(windows is not None), '1 if linemask was used 0 otherwise')
+    outtab.meta['LMASK'] = (os.path.basename(linemask) if windows is not None else 'None', 'FERRE linemask file')
     outtab.meta['NBINS'] = (n_bins, 'Total number of bins in input')
     outtab.meta['NPROC'] = (len(results), 'Number of successfully processed bins')
     outtab.meta['FERRE_EXE'] = (ferre_exe, 'FERRE executable path')
@@ -1299,7 +1358,8 @@ def proc_ferre_ifu(headname, outpath, ferre_exe, ferre_templates, ferre_grid_ids
 def run_ferre_for_ifu_gal(headname, outpath, ferre_exe, ferre_templates,
                           ferre_grid_ids, ferre_grid_prefix='n',
                           configs_gal=None, nthreads=1, overwrite=True, outspec=True, lsf=None,
-                          bin_to_bucket=None, lsf_by_bucket=None, rvs_file=None, z_patch=None):
+                          bin_to_bucket=None, lsf_by_bucket=None, rvs_file=None, z_patch=None,
+                          linemask=None, uselinemasks=False):
     """
     Wrapper function to run FERRE for IFU Galactic sources.
 
@@ -1313,6 +1373,8 @@ def run_ferre_for_ifu_gal(headname, outpath, ferre_exe, ferre_templates,
         Opt-in per-bin resolution, see `proc_ferre_ifu`'s own docstring.
     rvs_file, z_patch : optional
         RVS table of this patch and redshift of the patch: the shift to rest velocity, see `rest_velocities`.
+    linemask, uselinemasks : optional
+        Line mask for high resolution, see `line_windows`.
     """
 
     success = proc_ferre_ifu(
@@ -1331,6 +1393,8 @@ def run_ferre_for_ifu_gal(headname, outpath, ferre_exe, ferre_templates,
         lsf_by_bucket=lsf_by_bucket,
         rvs_file=rvs_file,
         z_patch=z_patch,
+        linemask=linemask,
+        uselinemasks=uselinemasks,
     )
     
     if success:

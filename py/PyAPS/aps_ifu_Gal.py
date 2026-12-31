@@ -570,6 +570,8 @@ def ifu_Gal(
     ferre_templates=None,
     ferre_grid_ids=None,
     ferre_grid_prefix=None,
+    linemask=None,
+    uselinemasks=False,
     # --- binning overrides ---
     spbin_size_gal=None,
     min_snr_gal=None,
@@ -627,6 +629,9 @@ def ifu_Gal(
       1. patch_array — single injected row, ctarg_excluded ignored.
       2. patch_file  — loaded from disk, split applied.
       3. Neither     → AssertionError.
+
+    linemask, uselinemasks : str or None, bool
+        Line mask of FERRE (CSV file and switch), as in aps_ferre: high resolution only, see `aps_ifu_ferre.line_windows`.
 
     gal_aperture_factor : float or None, optional
         Multiplies both full axis lengths of each extraction aperture.
@@ -795,7 +800,8 @@ def ifu_Gal(
     patch_ctx = dict(
         infiles=infiles, headname=headname, outpath=outpath, IFU_config_dir=IFU_config_dir, IFU_params=IFU_params,
         rvs_config=rvs_config, ferre_exe=ferre_exe, ferre_templates=ferre_templates, ferre_grid_ids=ferre_grid_ids,
-        ferre_grid_prefix=ferre_grid_prefix, spbin_size_gal=spbin_size_gal, min_snr_gal=min_snr_gal,
+        ferre_grid_prefix=ferre_grid_prefix, linemask=linemask, uselinemasks=uselinemasks,
+        spbin_size_gal=spbin_size_gal, min_snr_gal=min_snr_gal,
         voronoi_gal=voronoi_gal, target_snr_gal=target_snr_gal, wlranges=wlranges, aps_ids=aps_ids,
         targsrvy=targsrvy, targclass=targclass, mask_aps_ids=mask_aps_ids, sens_corr=sens_corr,
         mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps, vacuum=vacuum, tellurics=tellurics,
@@ -949,7 +955,8 @@ def _run_gal_patch(task, inner, ctx):
                     overwrite=ctx["overwrite"], outspec=True, lsf=lsf_values,
                     bin_to_bucket=bin_to_bucket, lsf_by_bucket=lsf_by_bucket,
                     # a table left by an earlier run is not used when RVS failed now
-                    rvs_file=os.path.join(outpath, f"rvs_{patch_headname}.fits") if rvs_ok else None, z_patch=z)
+                    rvs_file=os.path.join(outpath, f"rvs_{patch_headname}.fits") if rvs_ok else None, z_patch=z,
+                    linemask=ctx["linemask"], uselinemasks=ctx["uselinemasks"])
             except FerreTimeout as _exc:
                 print("** GAL: FERRE did not finish for id=%d: %s" % (patch_id, _exc))
                 fe_ok, answer["ferre_timeout"] = False, True
@@ -1030,6 +1037,9 @@ def gal_runner(options=None):
                 help="True: spectra on the pixels of the FERRE grid, no interpolation of every model (aps_ferre_regrid); default: off")),
             (("--ferre_grid_ids",), dict(type=none_or_str, default=None)),
             (("--ferre_grid_prefix",), dict(type=none_or_str, default=None)),
+            (("--linemask",), dict(type=none_or_str, default=None, help="Path to FERRE linemask file, as in aps_ferre")),
+            (("--uselinemasks",), dict(type=str2bool, default=False,
+                help="Use the linemask when determining stellar parameters (high resolution only); default: off")),
             (("--rvs_config",), dict(type=none_or_str, default=None)),
             (("--spbin_size_gal",), dict(type=float, default=None)),
             (("--min_snr_gal",), dict(type=float, default=None)),
@@ -1141,6 +1151,8 @@ def gal_runner(options=None):
         ferre_templates=args.ferre_templates,
         ferre_grid_ids=ferre_grid_ids,
         ferre_grid_prefix=args.ferre_grid_prefix,
+        linemask=args.linemask,
+        uselinemasks=args.uselinemasks,
         spbin_size_gal=args.spbin_size_gal,
         min_snr_gal=args.min_snr_gal,
         voronoi_gal=args.voronoi_gal,

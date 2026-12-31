@@ -30,6 +30,7 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
 - **FERRE speed (MOS and IFU):** `pca_grids_FR` and `regrid_FR` are `True` in `configs/script_params.yaml.example`. PCA-compressed grids are used
   where they exist, otherwise the full grids; every spectrum is put once on the pixels of the grid, so parameters and chi^2 are not identical to those
   of the former method. A script parameters file without the two keys keeps both off. `doc/aps_ferre.md`, 4.4 and 4.5
+- **FERRE line mask, high resolution:** also used for LIFU and mIFU patches (`use_linemasks_FR`), as for MOS. `doc/aps_ferre.md`, 6.3
 - **Stages without any result** are marked: `APSQFLAG` is then not 0 and `APSEMPTY` names them. The job still ends well.
 - **High-resolution red arm:** the mask at its end starts at 6765 A.
 
@@ -47,6 +48,19 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
 
 **To do when updating:** products of LIFU fields, and all products with emission lines, made before must not be mixed with new ones. Bring the new keys into
 `configs/script_params.yaml` (`doc/CONFIGURATION.md`); an old file works too.
+
+### Added (IFU: the line mask of FERRE in high resolution, 2026-12-31; doc/aps_ferre.md, 6.3)
+
+- The FERRE fit of LIFU and mIFU patches uses the line mask of the MOS fit, in high resolution only. It reads the same two script parameters,
+  `use_linemasks_FR` (`True` as shipped) and `linemask_FR`; there is no new one. `aps_ifu_Gal.py` has the options `--uselinemasks` and `--linemask`.
+  Before, high-resolution cubes were fitted without a mask. Low resolution is unchanged.
+- Pixels in a masked window keep their flux and get a very large error in the fit only. `SNR_FERRE` and `CHISQ_FERRE` are taken over the fitted pixels, as for MOS.
+  The header of the FERRE product says what was used (`LMASKUSE`, `LMASK`).
+- Tested on high-resolution LIFU fields with stars. For giants of M 13 ([Fe/H] about -1.5) the median [M/H] of the bins goes from -0.95 to -1.32 in green and from -0.71 to -1.26 in blue
+  for the brightest place; a fainter one goes from -1.13 to -1.93. Chi^2 is lower by a factor of 1.4 to 2.4 for these places. The mask does not have to be wider for the resolution of the LIFU:
+  windows wider by 0.1 or 0.2 A on each side change the results by less than the scatter of the bins.
+- White dwarfs: the MOS fit leaves them out of the mask (`wd_nomask_FR`). The IFU fit has no class of white dwarfs and uses the mask for every star.
+- Tests: `tests/test_ifu_ferre_linemask.py`.
 
 ### Record: Redrock (2026-12-28 to 2026-12-30)
 

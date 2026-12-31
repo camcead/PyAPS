@@ -68,7 +68,7 @@ def test_every_bin_and_grid_has_its_own_control_file(tmp_path, monkeypatch):
     monkeypatch.setattr(aps_ferre, 'ferre_exe_worker', fake_worker)
     monkeypatch.setattr(aps_ferre, 'head_synth', lambda f: {'N_OF_DIM': '3'})
     monkeypatch.setattr(aps_ferre, 'opfmerge', lambda **kw: {'success': True})
-    monkeypatch.setattr(F, 'parse_ferre_output_ifu', lambda work_dir, pixel, bin_id, prefix: {'BIN_ID': bin_id, 'pixel': pixel})
+    monkeypatch.setattr(F, 'parse_ferre_output_ifu', lambda work_dir, pixel, bin_id, prefix, fit_stats=None: {'BIN_ID': bin_id, 'pixel': pixel})
     cfg = {'orig_setups': [''], 'targs_mode': 'IFU'}
     res = F.run_bins(lambda i: F.run_ferre_on_bin(i, 'bin%04d' % i, str(work), '/bin/true', str(tmpl), grids, 'n', cfg), 6, 3)
     assert [r['BIN_ID'] for r in res] == list(range(6))

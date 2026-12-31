@@ -296,7 +296,20 @@ the rest frame of the bin, as in MOS (header keyword `FR_REST`). `VREST_FERRE` (
 give velocity and source of each bin; the log warns if RVS and patch redshift are more than 100 km/s apart (the RVS one is used). `FERRE_RESTVEL: 0` in the IFU configuration restores the old
 behaviour.
 
-### 6.3 IFU processing flow
+### 6.3 Line mask in high resolution (`use_linemasks_FR`, `linemask_FR`)
+
+High-resolution cubes (setups `BLUEH`, `GREENH`, `REDH`) are fitted with the line mask of the MOS fits, chosen with the same two keys.
+`aps_runner` gives them to the IFU_Gal job as `--uselinemasks` and `--linemask`. The pixels of a bin inside a window of the file, at rest
+(6.2), get the error of a bad pixel. Their flux stays, because the running mean of the continuum is taken over them. Low resolution is
+fitted as before, and so is every cube if a key is missing, the switch is `False` or the file does not exist (the log says so).
+
+- `SNR_FERRE` and `CHISQ_FERRE` are those of the fitted pixels when a mask is used, as `SNR_FR` and `CHISQ_TOT` of MOS.
+- The spectra table keeps the measured flux and error of the masked pixels and the model there.
+- `LMASKUSE` (1 or 0) and `LMASK` (file name) in both tables say what was done.
+- The windows are rest wavelengths, so `FERRE_RESTVEL` must be on.
+- The Balmer mask (`mask_balmer_FR`) and the exception for white dwarfs (`wd_nomask_FR`) are for MOS only: a patch has no catalogue class.
+
+### 6.4 IFU processing flow
 
 ```
 proc_ferre_ifu()
@@ -318,7 +331,7 @@ proc_ferre_ifu()
       └── Assemble all bins → write FITS output
 ```
 
-### 6.4 Overlap handling
+### 6.5 Overlap handling
 
 When the blue and red arms overlap in wavelength (common for WEAVE LR mode where the
 overlap region is ~5900–5950 Å), `split_spectrum_by_setup()` finds the centre of the
@@ -633,6 +646,11 @@ FERRE parameters are set in the module config JSON file (for IFU) or in
 
 For single-exposure (stacking level 0) data, the pipeline automatically switches to
 the lighter 3D grid set and halves `NTHREADS_FR` to avoid memory pressure.
+
+### Line mask (`use_linemasks_FR`, `linemask_FR`)
+
+`use_linemasks_FR: 'True'` leaves the wavelength windows of the CSV file `linemask_FR` (columns `band`, `start`, `end`, `width`; Angstrom, air, at rest) out
+of the fit, in high resolution only, for MOS and for IFU (6.3). Shipped file: `configs/ferre_linemasks/fr_lm_v001.csv`.
 
 ### White dwarfs without Balmer mask and linemask (`wd_nomask_FR`, `--wd_nomask`)
 
