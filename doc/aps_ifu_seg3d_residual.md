@@ -135,7 +135,7 @@ fields. Both lines above 2.5 happened in at most one of them. No fibre or detect
 One pair (6563 and 4959 A) asks for a stronger 5007 A line at a wavelength that the search leaves out as sky. It is there in both visits, S/N 23 and 21, three
 times as strong as the 4959 A line, as it must be.
 
-**Completeness** (made-up sources, version 3): of those with each line at S/N 7 to 12, about three in ten are found (88 of 287); at S/N 5 to 6 one in eleven. An empty
+**Completeness** (made-up sources, the shipped settings): of those with each line at S/N 7 to 12, about half are found (93 of 195); at S/N 5 to 6 about one in seventeen (7 of 116). An empty
 field therefore says little. Most losses are places where one exposure or one fibre carries the light.
 
 **Pipeline.** The preparation stage run with the setting on gives the same three sources, with the same numbers, as the test scripts for the field tried.
