@@ -1,6 +1,7 @@
 # IFU cube corrections (`aps_cube_corrections.py`)
 
-What APS does to WEAVE L1 IFU stackcubes when it reads them. The L1 files are never changed.
+What APS does to WEAVE L1 IFU stackcubes when it reads them. The L1 files are never changed. How CPS builds the cubes is in
+[aps_cps_cubes.md](aps_cps_cubes.md).
 
 ## 1. Flux per spaxel
 

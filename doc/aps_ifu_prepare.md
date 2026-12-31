@@ -107,16 +107,19 @@ You need the two L1 stacked cube files produced by the WEAVE CPS pipeline,
 one per spectrograph arm:
 
 ```
-stackcube_<OBSID_blue>.fit    ←  blue arm  (3800–5950 Å observed)
-stackcube_<OBSID_red>.fit     ←  red arm   (5900–9280 Å observed)
+stackcube_<run_blue>.fit    ←  blue arm  (3800–5950 Å observed; CAMERA = BLUE, or GREEN in the green set-up)
+stackcube_<run_red>.fit     ←  red arm   (5900–9280 Å observed; CAMERA = RED)
 ```
 
 Both files must be present for standard processing. Single-arm processing is
 not supported in IFU mode.
 
-The file names follow the convention `stackcube_<OBSID>.fit` where `OBSID`
-is the WEAVE observation block ID. The blue arm always has the lower OBSID
-of the pair (for LIFULR11 mode).
+The number in `stackcube_<run>.fit` is a run number, not the observation block
+(OB) ID. Take the arm from the header keyword `CAMERA` and the OB from the header
+keyword `OBID` (both arms of a pair have the same `OBID`); do not work them out
+from the file name. In the pairs checked (nights 2023 to 2025) the red arm had
+the lower run number and the blue or green arm the higher one.
+Give the blue (or green) file first in `--infiles`, as the examples below do.
 
 ### Calibration and catalogue files
 
@@ -164,7 +167,7 @@ L2/YYYYMMDD/OBSNUM/
 ```
 
 The `headname` is built from the two input file names:
-`stackcube_<ID_blue>__stackcube_<ID_red>`.
+`stackcube_<run_blue>__stackcube_<run_red>`.
 
 ---
 
