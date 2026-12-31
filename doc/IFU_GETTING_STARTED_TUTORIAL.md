@@ -236,8 +236,10 @@ mkdir -p PyAPS_templates/{templates_RR,templates_ARC_RR,templates_ExGal,template
 Contains your WEAVE L1 stacked cube files, organized by observation date (YYYYMMDD format). Each nightobs subdirectory can contain one or more pairs of stackcube files.
 
 **Important File Naming Convention:**
-- **Higher OBSID = Blue arm** (e.g., stackcube_3071431.fit covers ~3800-5950 Å)
-- **Lower OBSID = Red arm** (e.g., stackcube_3071430.fit covers ~5900-9280 Å)
+- The number in the file name is a **run number**, not the observation block (OB) ID.
+- **Higher run number = Blue (or green) arm** (e.g., stackcube_3071431.fit covers ~3800-5950 Å)
+- **Lower run number = Red arm** (e.g., stackcube_3071430.fit covers ~5900-9280 Å)
+- The header is what counts: `CAMERA` gives the arm, `OBID` the observation block.
 
 **Examples:**
 ```
@@ -526,14 +528,14 @@ L1 stacked cubes are the output from the WEAVE CPS (Common Pipeline System). The
 stackcube_<OBSID>.fit
 ```
 
-Where `<OBSID>` is the WEAVE observation block ID.
+Where `<OBSID>` is the run number of the stacked exposure set, not the observation block ID (that is the header keyword `OBID`, the same for both arms).
 
 For LIFU LR (Low Resolution) observations, you'll typically have **two files** per pointing:
 
-- **Red arm**: **Lower OBSID** (e.g., `stackcube_3071430.fit`) - covers ~5900-9280 Å
-- **Blue arm**: **Higher OBSID** (e.g., `stackcube_3071431.fit`) - covers ~3800-5950 Å
+- **Red arm**: **lower run number** (e.g., `stackcube_3071430.fit`) - covers ~5900-9280 Å
+- **Blue (or green) arm**: **higher run number** (e.g., `stackcube_3071431.fit`) - covers ~3800-5950 Å
 
-> **Important:** The OBSID numbering is critical for the pipeline to correctly identify which arm is which!
+> **Important:** check the arm in the header keyword `CAMERA`; give the blue (or green) file first in `--infiles`.
 
 ### Standard Two-Arm Processing
 
@@ -555,8 +557,8 @@ Your L1 directory should now look like:
 ```
 L1/
 └── 20240808/
-    ├── stackcube_3071430.fit  # Red arm (lower OBSID)
-    └── stackcube_3071431.fit  # Blue arm (higher OBSID)
+    ├── stackcube_3071430.fit  # Red arm (lower run number)
+    └── stackcube_3071431.fit  # Blue arm (higher run number)
 ```
 
 ### Single-Arm Processing (Advanced)
