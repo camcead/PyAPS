@@ -3,7 +3,6 @@
     "SIGMA": 200.0,
     "VELSCALE": "None",
     "TARGET_SNR": "None",
-    "TARGET_SNR_SCALE": 0.375,
     "VORONOI_GAL": 0,
     "TARGET_SNR_GAL": "None",
     "MIN_SNR": "None",

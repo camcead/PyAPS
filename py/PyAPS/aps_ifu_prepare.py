@@ -3410,6 +3410,7 @@ def ifu_worker_prepare(
                 if aps_ifu_patchmap.same(area['aperture'], aperture):
                     area['parent_z'] = found
         if preparation_mode:
+            aps_ifu_patchmap.add_classes(area_regions, patch_table, class_at)
             _patch_map(patch_map, infiles, outpath, headname, patch_file, mod, area_regions, map_extra)
 
     n_usable = aps_ifu_patch_status.count_usable(wp_table)

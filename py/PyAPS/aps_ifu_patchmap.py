@@ -24,6 +24,8 @@ PARENTZ (only when parts were classified): 'same' the redshift is the parent's, 
 parent's redshift that is as good as the best, 'differs' the best fit is elsewhere and was kept, 'none' nothing to
 compare; DCHI2PZ: how much worse the fit at the parent's redshift is than the best (chi2 per its value per pixel).
 BLEND: the patch holds a component that was not secure enough to be a patch of its own.
+LIGHTRA, LIGHTDEC: where the spectrum for the class was taken; BESTCLS: its best class. A large galaxy often has STAR as
+a further class; the Gal stage then takes a smaller ellipse round that place (star_core), not the whole galaxy.
 """
 import json
 import os
@@ -35,6 +37,7 @@ from astropy.table import Table
 
 CARD = "PATCHMAP"
 SUFFIX = "_patchmap.fits"
+STAR_CORE_FACTOR, STAR_CORE_MIN = 0.5, 10.0     # star_core: share of both axes, and what no axis is cut below (arcsec)
 _SAME = 1e-7     # two apertures are one when all five numbers agree to this (deg, arcsec, deg)
 
 
@@ -80,6 +83,21 @@ def name_parents(areas, table):
     for area in areas:
         parent = int(area.get("parent_id", 0) or 0)
         area["parent_aperture"] = next((aperture_of(row) for row in table if parent and int(row["id"]) == parent), None)
+
+
+def add_classes(areas, table, class_at=()):
+    """Give every area the place of its class spectrum (``class_at``: aperture, ra, dec) and the best class of its row in
+    the classified `table`, where a row still holds all its classes"""
+    from PyAPS.aps_ifu_utils import first_valid_class
+    for area in areas:
+        for aperture, ra, dec in class_at:
+            if same(aperture, area["aperture"]):
+                area["light"] = (float(ra), float(dec))
+                break
+        for row in table:
+            if str(row["type"]).strip().upper() != "M" and same(aperture_of(row), area["aperture"]):
+                area["best_class"] = first_valid_class(row)
+                break
 
 
 def renumber(outpath, headname, table, areas, header):
@@ -135,7 +153,8 @@ def build_regions(infile, rows, areas=()):
             area = areas[found]
             region.update(spaxels=np.asarray(area["spaxels"], dtype=np.int32), area=True, rule=area["rule"],
                           truncated=bool(area["truncated"]), parent=_parent(area, rows),
-                          blend=bool(area.get("blend", False)), parent_z=area.get("parent_z"), analysis=bool(area.get("analysis", False)))
+                          blend=bool(area.get("blend", False)), parent_z=area.get("parent_z"), analysis=bool(area.get("analysis", False)),
+                          light=area.get("light"), best_class=area.get("best_class", ""))
         regions.append(region)
 
     owner = np.zeros(shape if shape is not None else (0, 0), dtype=np.int32)
@@ -182,6 +201,11 @@ def write_map(path, regions, owner, wcs2d=None, header=None, leftout=None):
                fits.Column(name="BLEND", format="L", array=np.array([r.get("blend", False) for r in regions], bool)),
                fits.Column(name="ANALYSIS", format="L",
                            array=np.array([r.get("analysis", False) for r in regions], bool)),
+               fits.Column(name="LIGHTRA", format="D", unit="deg",
+                           array=np.array([(r.get("light") or (np.nan, np.nan))[0] for r in regions], dtype=float)),
+               fits.Column(name="LIGHTDEC", format="D", unit="deg",
+                           array=np.array([(r.get("light") or (np.nan, np.nan))[1] for r in regions], dtype=float)),
+               fits.Column(name="BESTCLS", format="8A", array=np.array([r.get("best_class", "") for r in regions], "U8")),
                fits.Column(name="SPAXELS", format="PJ()", array=spaxels)]
     checks = [r.get("parent_z") or {} for r in regions]
     if any(checks):             # the redshift of a part against its parent (aps_ifu_parentz)
@@ -262,6 +286,7 @@ class PatchRegions:
 
     def __init__(self, patch_file=None):
         self.apertures, self.spaxels, self.area, self.path = [], [], [], None
+        self.light, self.best_class = [], []
         self.analysis, self.keep_stars = [], False       # analysis: the row's spaxels are its analysis area
         path = Path(str(patch_file)) if patch_file is not None else None
         if path is None or path.suffix not in (".fit", ".fits") or not path.is_file():
@@ -281,6 +306,9 @@ class PatchRegions:
             self.spaxels.append(np.asarray(row["SPAXELS"], dtype=np.int64))
             self.area.append(bool(row["AREA"]) if "AREA" in table.colnames else False)
             self.analysis.append(bool(row["ANALYSIS"]) if "ANALYSIS" in table.colnames else False)
+            known = "BESTCLS" in table.colnames
+            self.light.append((float(row["LIGHTRA"]), float(row["LIGHTDEC"])) if known else (np.nan, np.nan))
+            self.best_class.append(str(row["BESTCLS"]).strip().upper() if known else "")
 
     def aps_ids(self, aperture):
         """APS_IDs of the spaxels of `aperture`, or None when the map does not hold this aperture"""
@@ -298,6 +326,24 @@ class PatchRegions:
         if index is not None and self.area[index]:
             return None, own, True
         return self.aps_ids(aperture), aperture, False
+
+    def star_core(self, row):
+        """The ellipse the Gal stage takes for a row of a detected area whose best class is GALAXY or QSO, or None where
+        it takes the whole area: also when the map does not say the best class, and when both axes are short.
+
+        STAR is then a further class of the spectrum at the light of the patch. Half of both axes, as for every row
+        before the areas, but not below 10 arcsec, holds a star there; the rest of the galaxy would only be cut into
+        bins (1400 for one of 90 arcsec, hours of work)."""
+        index = _find(self.apertures, aperture_of(row))
+        if index is None or not self.area[index] or self.best_class[index] not in ("GALAXY", "QSO"):
+            return None
+        ra, dec, a, b, angle = aperture_of(row)
+        core = [max(STAR_CORE_FACTOR * axis, min(axis, STAR_CORE_MIN)) for axis in (a, b)]
+        if core == [a, b]:
+            return None
+        if np.all(np.isfinite(self.light[index])):
+            ra, dec = self.light[index]
+        return [ra, dec, *core, angle]
 
     def area_mask(self, shape):
         """the pixels of all detected areas (not of their ellipses) on the cube grid `shape`; None without areas"""

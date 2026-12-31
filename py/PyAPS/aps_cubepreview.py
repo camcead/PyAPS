@@ -197,7 +197,7 @@ class CubePreview:
             self.configs['VORONOI'] = 0
         
         if 'TARGET_SNR' not in self.configs or str(self.configs['TARGET_SNR']).lower() in ['none', 'null', '']:
-            self.configs['TARGET_SNR'] = 20.0
+            self.configs['TARGET_SNR'] = "None"       # from the S/N of the field, as in the pipeline (apply_voronoi_binning)
         
         if 'COVAR_VOR' not in self.configs:
             self.configs['COVAR_VOR'] = 0.0
@@ -500,6 +500,10 @@ class CubePreview:
             print("Voronoi binning disabled (VORONOI != 1)")
             return None
         
+        elements = self.spatial_bins if self.spatial_bins is not None else self.cube
+        ExGalPrepare.set_target_snr(self.configs, elements['snr'])
+        shared = ExGalPrepare.bin_snr_setup(self.configs, self.infiles,
+                                            elements['aps_ids' if self.spatial_bins is not None else 'aps_id'])
         print(f"Target SNR: {self.configs['TARGET_SNR']}")
         
         # Generate headname for this patch
@@ -533,7 +537,8 @@ class CubePreview:
                 idx_outside,
                 self.headname,
                 str(self.outpath),
-                self.configs
+                self.configs,
+                **shared
             )
         else:
             # Use original cube
@@ -562,7 +567,8 @@ class CubePreview:
                 idx_outside,
                 self.headname,
                 str(self.outpath),
-                self.configs
+                self.configs,
+                **shared
             )
         
         # Read Voronoi data from table file
@@ -914,7 +920,7 @@ class CubePreview:
         
         if self.voronoi_data is not None:
             n_vor_bins = len(np.unique(self.voronoi_data['binNum'][self.voronoi_data['binNum'] >= 0]))
-            stage_names.append(f"Stage 3: Voronoi SNR={self.configs['TARGET_SNR']:.0f}<br>(N={n_vor_bins} bins)")
+            stage_names.append(f"Stage 3: Voronoi SNR={self.configs['TARGET_SNR']}<br>(N={n_vor_bins} bins)")
         
         # FIXED: Add annotations with correct xref format
         annotations = []

@@ -37,17 +37,43 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
 **Settings.** Every one is explained in `doc/CONFIGURATION.md`. The settings files of all modes have the same keys.
 
 - *Added:* `seg2d_star_mask`, `seg2d_single_line_patches`, `cube_pm_fix`, `fibre_placement`, `BIAS_PPXF`,
-  `EMI_TIE_MODE`, `TARGET_SNR_SCALE`, `EBmV_MAX` (settings files of the modes); `IFU_patch_workers`, `pca_grids_FR`, `regrid_FR`, `wd_nomask_FR` (script parameters).
+  `EMI_TIE_MODE`, `EBmV_MAX` (settings files of the modes); `IFU_patch_workers`, `pca_grids_FR`, `regrid_FR`, `wd_nomask_FR` (script parameters).
 - *New meaning:* `seg3d` now switches the new search. In 2.0 it switched the search on the cube.
 - *Changed value:* LIFU `seg2d_white_src` `weave` -> `APS`, `seg3d` `True` (new meaning); mIFU `seg2d_extract` and `seg2d_exclude_ctarg` `False`;
   high resolution `LMAX_EMI` 6400 -> 8600.
+- `TARGET_SNR` and `TARGET_SNR_GAL` are the real S/N of a bin. Automatic values: 7.5, 15, 20 or 30 (2.0: 20, 30 or 40, on a S/N that took neighbouring spaxels as independent).
 - *Removed:* every other `seg3d_*` key. What they set is switched in the code only (`aps_ifu_prepare.CUBE_SEG3D`, off).
 - *Named in the record below but in no release, and not settings any more:* `seg2d_region`, `seg2d_mode`, `seg2d_aps_thresh`, `seg2d_deblend_mode`,
-  `seg2d_deblend_params`, `seg2d_gaia_mode`, `seg2d_line_children`, `seg2d_own_line_knots` and the other `seg2d_*` options, `patch_map`, `--exclusive_spaxels`, `seg3d_residual` (now `seg3d`), `rr_profile` and `APS_RR_PROFILE`.
+  `seg2d_deblend_params`, `seg2d_gaia_mode`, `seg2d_line_children`, `seg2d_own_line_knots` and the other `seg2d_*` options, `patch_map`, `--exclusive_spaxels`, `seg3d_residual` (now `seg3d`), `rr_profile`, `APS_RR_PROFILE` and `TARGET_SNR_SCALE`.
 - A removed key in an existing settings file, script parameters file or command is named in the log and ignored.
 
 **To do when updating:** products of LIFU fields, and all products with emission lines, made before must not be mixed with new ones. Bring the new keys into
 `configs/script_params.yaml` (`doc/CONFIGURATION.md`); an old file works too.
+
+### Changed (IFU: the target S/N of the Voronoi bins is the real one, 2026-12-31; doc/aps_ifu_ExGal.md)
+
+- **Why:** the target was a number for independent spaxels, multiplied by `TARGET_SNR_SCALE` before use. Nobody could read from the settings what S/N a bin gets.
+- **Now:** nothing is multiplied. With `TARGET_SNR = None` the target is the value of 7.5, 15, 20, 30 nearest to the 90th percentile of the S/N of the spaxels:
+  below 11.25 it is 7.5, to 17.5 it is 15, to 25 it is 20, above it is 30. The S/N of a bin includes the shared fibres. A number in `TARGET_SNR` or `TARGET_SNR_GAL` is used as it is.
+  LIFU and mIFU, ExGal and Gal, and the cube preview use the same rule.
+- `TARGET_SNR_SCALE` is removed from the code and all settings files. In an older file it is named in the log and ignored. **A number written for the old scale must be changed by hand:** times 0.375 gives the same bins.
+- Faint patches (target 7.5) keep their bins. Bright ones get fewer bins with a higher S/N, because their target was 7.5 to 15 and is now 15 to 30: in bright LIFU fields large patches
+  went from 598, 463, 1031 and 997 bins to 212, 169, 545 and 384, with a median S/N of 23, 24, 27 and 14 before and 35, 34, 55 and 22 now. Small bright patches (about 50 arcsec^2) can end with one or two bins
+  (10 to 1, 11 to 2, 12 to 1, 23 to 2 bins). No patch failed that did not fail before. To keep more bins in such a field, set `TARGET_SNR`.
+- With `APS_BIN_COVARIANCE=0` the target is the same number, but it is compared with a S/N that takes the spaxels as independent: bins are smaller, and their real S/N is below the target.
+
+### Fixed (IFU: memory of IFU_ExGal, very slow Gal patches, redrock at the end of its range, 2026-12-31)
+
+- **Memory:** every patch lane read both cubes again for every patch, and with a fixed E(B-V) the dust curve was computed once per spaxel. A high-resolution lane held 24 GB for a moment, and
+  12 lanes together 286 GB in a job of 160 GB. Now the cubes are read once, before the lanes start, the lanes share them, and one dust curve serves all spaxels. The field that reached 286 GB now stays at 11 GB with 3 lanes and takes
+  6 minutes on 20 CPUs (before: 9 minutes on 40). The requests (96 GB, high resolution 160 GB) are unchanged. IFU_Gal reads the cubes once too.
+  Products are identical. `doc/SLURM_RESOURCES.md`, 13.8
+- **Gal patches of galaxies:** when a detected galaxy also has STAR among its likely classes, the Gal analysis took its whole area in 2 arcsec bins, up to 1460 of them, each with a fit of 9 FERRE grids. In 2.0 the ellipse was
+  half as large on both axes; this was lost when patches got their detected area. Such a row now uses the ellipse of half the axes (at least 10 arcsec), round the place of the class spectrum, so a star in front of the nucleus is still analysed.
+  A field whose Gal stage took 3 h 42 min now takes 37 min (438 bins instead of 1460); its two star patches are identical. Patches whose best class is STAR keep their whole area, and so do patch maps made before (they do not have the three new columns `LIGHTRA`, `LIGHTDEC`, `BESTCLS`). `doc/aps_ifu_Gal.md`
+- **Redrock, "edges must be within input x range":** the QSO archetypes do not reach the blue end of a low-resolution spectrum for z > 6.954, but redshifts are searched to 6.993. One such candidate stopped the classification of the patch, or of the whole MOS run,
+  with the `tied` solver. The archetype now keeps its end value over the missing part (at most 2 % of its range). All other results are the same. `doc/aps_rr.md`, Known Limitations
+- Tests: `tests/test_ifu_binning.py`, `tests/test_ifu_segment.py`, `tests/test_ifu_patch_pool.py`, `tests/test_rr_archetype_reach.py`.
 
 ### Added (IFU: the line mask of FERRE in high resolution, 2026-12-31; doc/aps_ferre.md, 6.3)
 
@@ -687,7 +713,7 @@ results of the IFU. Products made before must not be mixed with new ones.
 
 ### Changed (IFU: Voronoi bins are built on the S/N with shared fibres, 2026-12-28)
 - **Why:** the binning counted neighbouring spaxels as independent, so bins reached a much lower real S/N than `TARGET_SNR` says.
-- **Now:** the binning divides by the shared-fibre factor and aims at `TARGET_SNR x TARGET_SNR_SCALE` (new setting, 0.375). Bin numbers over ten fields stay close to before; bins are smaller where the signal is high and larger where it is low. Gal binning (`VORONOI_GAL`) likewise.
+- **Now:** the binning divides by the shared-fibre factor and aims at `TARGET_SNR x TARGET_SNR_SCALE` (new setting, 0.375; removed again on 2026-12-31, see above). Bin numbers over ten fields stay close to before; bins are smaller where the signal is high and larger where it is low. Gal binning (`VORONOI_GAL`) likewise.
 - **Fixed with it:** when the binning library's regularisation fails, its accretion bins are used instead of halving the target until the field was left unbinned.
 - Tests: `tests/test_ifu_binning.py`.
 

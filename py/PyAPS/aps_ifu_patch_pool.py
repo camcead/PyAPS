@@ -21,6 +21,8 @@ The budget
         serial path for one worker; a budget of 1 stays the plain serial loop.
 
 Memory
+    The cubes are read and corrected once, before the lanes are forked (aps_utils.shared_reads, read_once): the lanes share them. Until 2026-12-31 every
+    lane read both cubes for every patch, 5 GB, and in ExGal 24 GB for a moment in high resolution, so 12 lanes together reached 286 GB.
     A lane holds the aperture of its patch and (ExGal) the template library: PSS about 2 GB for a Gal lane and 12 GB for an ExGal lane (OB 14699 / OB 26140,
     2026-11-13), the inner workers of a lane share its pages. So the number of lanes is also capped by the memory of the job (`lane_cap`: SLURM --mem,
     the cgroup limit or the free RAM, 90 % of it, divided by the GB per lane); the CPUs that no lane can use go to the inner workers.
@@ -132,13 +134,41 @@ def available_memory_gb(env=None, meminfo="/proc/meminfo"):
     return min(found) if found else None
 
 
-def lane_cap(lane_gb, avail_gb="detect", fraction=0.9):
-    """Lanes that fit in memory: ``floor(fraction x available / lane_gb)``, at least 1; None when the memory is unknown."""
+def read_once(tasks, read, done):
+    """Read what all patches share in this process, before the lanes are forked from it (inside aps_utils.shared_reads).
+
+    ``read(task)`` starts a patch up to the point where its spectra are read; the smallest patch is tried first, the next one only while
+    ``done()`` says that nothing is kept yet. A failure is not one here: the patch meets it again, and is reported, in its own turn."""
+    for pos in reversed(lpt_order([t["cost"] for t in tasks])):
+        try:
+            read(tasks[pos])
+        except (Exception, SystemExit) as err:
+            print("INFO: the cubes were not read with patch id=%s: %s: %s" % (tasks[pos].get("id"), type(err).__name__, err))
+        if done():
+            return True
+    return False
+
+
+def held_memory_gb(status="/proc/self/status"):
+    """GB this process holds now (RSS); 0 when it cannot be read."""
+    try:
+        with open(status) as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return float(line.split()[1]) / 1048576.0
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0.0
+
+
+def lane_cap(lane_gb, avail_gb="detect", fraction=0.9, held_gb=0.0):
+    """Lanes that fit in memory: ``floor((fraction x available - held_gb) / lane_gb)``, at least 1; None when the memory is unknown.
+    ``held_gb``: what the parent holds already and the lanes share (the cubes)."""
     if avail_gb == "detect":
         avail_gb = available_memory_gb()
     if not avail_gb or not lane_gb:
         return None
-    return max(1, int(fraction * float(avail_gb) / float(lane_gb)))
+    return max(1, int((fraction * float(avail_gb) - float(held_gb)) / float(lane_gb)))
 
 
 class PatchPlan(object):

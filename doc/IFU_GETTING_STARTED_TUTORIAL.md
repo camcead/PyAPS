@@ -1663,7 +1663,7 @@ Check `*_prep_raw.png` - if the SNR map is empty, the target genuinely has no si
 ```json
 // Edit LIFULR11.json:
 {
-  "TARGET_SNR": 15   // Lower target (was auto or 30+)
+  "TARGET_SNR": 5    // Lower target (automatic: 7.5, 15, 20 or 30)
 }
 ```
 

@@ -943,7 +943,7 @@ ifu_scriptGEN(
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `VORONOI` | int | `1` | `1` = Voronoi tessellation, `0` = treat each spatial bin as its own Voronoi bin. |
-| `TARGET_SNR` | float/str | `"None"` | Target SNR per bin. `"None"` = auto-derive from the 90th percentile of the spatial-bin SNR distribution, rounded to the nearest value in [20, 30, 40]. |
+| `TARGET_SNR` | float/str | `"None"` | Target SNR per bin. `"None"` = auto-derive from the 90th percentile of the spatial-bin SNR distribution, rounded to the nearest value in [7.5, 15, 20, 30]. The S/N allows for shared fibres. |
 | `COVAR_VOR` | float | `0.0` | Spatial noise covariance correction (Garcia-Benito et al. 2015). `0.0` disables. |
 
 ### Adaptive MIN_SNR
@@ -1090,6 +1090,8 @@ A patch of the local contrast has an area of any shape. The row of the patch tab
 Gal extract that ellipse as it is, with no size factor. The patch map holds the area itself: `AREA`, `RULE` (what found it), `TRUNCATED` (cut by
 the edge of the field), `PARENT` (id of the object it lies in, 0 for none), `BLEND`, `PARENTZ` and `DCHI2PZ` (its redshift against that
 of the parent). An object and a part of it share spaxels, so their fluxes must not be added.
+`LIGHTRA`, `LIGHTDEC` and `BESTCLS`: where the class spectrum was taken and its best class. Gal uses them when STAR is only a further class of
+a galaxy: it then takes a smaller ellipse there (`doc/aps_ifu_Gal.md`).
 
 Other ways to find and outline sources that were tried on the way (`segment`, `parents`, `coldhot`, `layered`, margins, a field-wide
 row, touching detections) stay in the code for comparisons (`aps_ifu_prepare.ifu_worker_prepare`, Python only) and have no setting.

@@ -111,6 +111,8 @@ This is the most important section for anyone migrating from working with the Ex
 
 The reduced aperture (×0.5) for Gal targets deserves explanation: stellar targets are point sources. Their IFU apertures from `aps_ifu_prepare` may be set for the extended emission region of a galaxy (if in a mixed field) or to a default minimum size. For stellar analysis you want to concentrate on the central bright spaxels, not include sky-dominated outer regions.
 
+A patch with a detected area (every LIFU patch of seg2d and seg3d since 2.1) is taken whole, without the factor, when STAR is its best class: a star, a cluster. When the best class is GALAXY or QSO, STAR is a further class of the spectrum taken at the light of the patch. The stage then takes an ellipse round that place with half of both axes, but no axis below 10 arcsec (`aps_ifu_patchmap.PatchRegions.star_core`); short axes stay as they are. The patch map holds the place and the best class (`LIGHTRA`, `LIGHTDEC`, `BESTCLS`); with a map made before 2026-12-31 the whole area is taken. Without this a galaxy of 90 arcsec was cut into 1400 bins of 2 arcsec and fitted as stars for hours.
+
 ---
 
 ## 4. Public API — Functions and Their Roles

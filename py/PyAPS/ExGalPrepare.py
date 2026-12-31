@@ -103,9 +103,21 @@ PURPOSE:
 """
 
 
-#: TARGET_SNR_SCALE when a configuration does not give one: the target that binning on the real S/N aims at,
-#: as a fraction of the configured target (which counts neighbouring spaxels as independent). See bin_snr_setup.
-TARGET_SNR_SCALE = 0.375
+#: automatic targets of the Voronoi binning: the real S/N of a bin, which allows for shared fibres
+REFERENCE_SNR = (7.5, 15.0, 20.0, 30.0)
+
+
+def find_nearest_snr(reference_values, value):
+    return min(reference_values, key=lambda x: abs(x - value))
+
+
+def set_target_snr(configs, snr, key="TARGET_SNR"):
+    """``configs[key]``: a number stays as it is; "None" becomes the value of REFERENCE_SNR nearest to the 90th percentile
+    of `snr`, the S/N of the elements to be binned: below 11.25 -> 7.5, to 17.5 -> 15, to 25 -> 20, above -> 30."""
+    if str(configs[key]).replace(" ", "").lower() in ["none", "null", ""]:
+        bright = float(np.nanquantile(snr, 0.9))
+        configs[key] = find_nearest_snr(REFERENCE_SNR, bright)
+        print(f"{key} auto-set to {configs[key]} (90th percentile of the S/N: {bright:.1f})")
 
 
 def sn_func(index, signal=None, noise=None, covar_vor=0.00, eta_of_n=None, n_raw=None):
@@ -1789,9 +1801,9 @@ def bin_snr_setup(configs, infiles, aps_ids, target_key="TARGET_SNR"):
     """Prepare the Voronoi binning of cube spaxels on the real S/N, which allows for shared fibres.
 
     aps_ids : the elements to be binned, one APS_ID each or a list of APS_IDs each (spatial pre-binning).
-    Scales ``configs[target_key]``, set for a S/N that counts spaxels as independent, by TARGET_SNR_SCALE so
-    that bins keep about their size, and returns the keyword arguments for define_voronoi_bins. With
-    ``APS_BIN_COVARIANCE=0``, or without a positive number as target, nothing changes.
+    Returns the keyword arguments for define_voronoi_bins; ``configs[target_key]`` is the target on that S/N and is not
+    changed. Nothing is returned without a positive number as target, and with ``APS_BIN_COVARIANCE=0``: the same target
+    is then met by a S/N that counts spaxels as independent, so bins are smaller and their real S/N is lower.
     """
     if os.environ.get("APS_BIN_COVARIANCE", "").strip().lower() in ("0", "false", "off", "no"):
         return {}
@@ -1803,10 +1815,7 @@ def bin_snr_setup(configs, infiles, aps_ids, target_key="TARGET_SNR"):
         return {}
     groups = [np.atleast_1d(a) for a in aps_ids]
     eta_of_n = aps_cube_corrections.eta_by_size(infiles[0], np.concatenate(groups))
-    scale = float(configs.get("TARGET_SNR_SCALE", TARGET_SNR_SCALE))
-    configs[target_key] = configured * scale
-    print(f"Voronoi binning on the S/N with shared fibres: target {configs[target_key]:.1f} "
-          f"({configured:g} x TARGET_SNR_SCALE {scale:g})")
+    print(f"Voronoi binning on the S/N with shared fibres: target {configured:g}")
     return dict(eta_of_n=eta_of_n, n_raw=np.array([len(g) for g in groups]))
 
 

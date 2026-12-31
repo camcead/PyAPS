@@ -226,6 +226,24 @@ def test_available_memory_takes_the_smallest_limit(tmp_path):
     pool.available_memory_gb({"SLURM_MEM_PER_NODE": "junk"}, str(tmp_path / "none"))                      # junk is ignored, never raises
 
 
+def test_the_cubes_are_read_with_the_smallest_patch_and_a_failure_goes_on():
+    tasks, seen = [{"id": i, "cost": c} for i, c in enumerate((50.0, 3.0, 9.0))], []
+
+    def read(task):
+        seen.append(task["id"])
+        if task["id"] == 1:
+            raise SystemExit("nothing in this patch")
+    assert pool.read_once(tasks, read, lambda: 2 in seen) and seen == [1, 2]
+    seen.clear()
+    assert not pool.read_once(tasks, read, lambda: False) and seen == [1, 2, 0]
+
+
+def test_lane_cap_leaves_room_for_what_the_lanes_share():
+    assert pool.lane_cap(12.0, 96.0, held_gb=6.0) == 6
+    assert pool.lane_cap(12.0, 96.0, held_gb=500.0) == 1
+    assert pool.held_memory_gb() > 0 and pool.held_memory_gb("/no/such/file") == 0.0
+
+
 def test_lane_cap():
     assert pool.lane_cap(12.0, 96.0) == 7                   # 90 % of 96 GB / 12 GB per ExGal lane
     assert pool.lane_cap(2.5, 48.0) == 17

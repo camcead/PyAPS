@@ -1190,6 +1190,13 @@ with rising red continua. For these targets the fallback corrects the class
 but the archetype z precision is reduced (the best available archetype z
 may differ from the true z by hundreds of km/s).
 
+**5. Highest QSO redshifts (z > 6.95)**
+
+The QSO redshifts are searched to z = 6.993, but the QSO archetypes start at 450.2 A, so above z = 6.954 they do not reach the blue end of
+a low-resolution spectrum (3581 A). Redrock stops there with "edges must be within input x range", and the target (an IFU patch, or with the
+`tied` solver the whole run) had no result. Since 2026-12-31 the archetype keeps its end value over the missing part, at most 2 % of its range
+(`aps_rr._reaching_trapz_rebin`). A larger gap is still an error. Such a redshift is nearly always wrong: use `ZWARN`.
+
 ---
 
 ## Recommended Downstream Usage

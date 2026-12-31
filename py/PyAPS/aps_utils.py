@@ -2806,6 +2806,11 @@ def shared_reads():
         _SHARED = before
 
 
+def reads_are_shared():
+    """Inside `shared_reads`, once something is kept"""
+    return bool(_SHARED)
+
+
 def shared(key, make):
     """make(), or inside `shared_reads` what it gave for this key before. Nobody may change it."""
     if _SHARED is None:
@@ -5500,8 +5505,10 @@ class APSOB:
                     # Caller-supplied single E(B-V) for every spaxel in
                     # this run (e.g. ExGal's EBmV config key, when set to
                     # a number rather than "None") -- skip the per-target
-                    # sky-position SFD lookup entirely.
-                    ebv_arr = np.full(targra.shape[0], float(ebv_fixed))
+                    # sky-position SFD lookup entirely. One curve then serves
+                    # all spaxels: one per spaxel took most of the memory of a
+                    # high-resolution cube (24 GB for each patch read).
+                    ebv_arr = np.full(1, float(ebv_fixed))
                 else:
                     ebv_arr = get_sfd_ebv(targra, targdec, mapdir=self._extinction_mapdir)
                     ebv_arr = np.atleast_1d(ebv_arr)
@@ -5511,10 +5518,9 @@ class APSOB:
                     dust_transmission_curve(la, e, ebv_scale=self._extinction_ebv_scale)
                     for e in ebv_arr
                 ])
-                good_trans = np.isfinite(trans) & (trans > 0)
-                trans_safe = np.where(good_trans, trans, 1.0)
-                fl = np.where(good_trans, fl / trans_safe, fl)
-                iv = np.where(good_trans, iv * trans_safe**2, iv)
+                trans[~(np.isfinite(trans) & (trans > 0))] = 1.0        # no correction there
+                fl = fl / trans
+                iv = iv * trans**2
                 extinction_applied = True
                 ebv_source = "fixed (config-supplied)" if ebv_fixed is not None \
                     else "per-target SFD lookup"

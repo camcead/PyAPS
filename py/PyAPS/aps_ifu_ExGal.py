@@ -56,13 +56,14 @@ from PyAPS.aps_ifu_utils import (
     test_patch_table,
 )
 from PyAPS.aps_L2merge import ifuExGalL2merge
-from PyAPS.aps_utils import APSOB, apply_redshift_to_fwhm_corrected, gen_targlist
+from PyAPS.aps_utils import APSOB, apply_redshift_to_fwhm_corrected, gen_targlist, reads_are_shared, shared_reads
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
 from PyAPS.aps_ifu_size import STAR_MASK_FLAG, aperture_factor, count_target_sources, isophotal_apertures, mask_rows_of
 from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap
 from PyAPS import IFUExGalEMIPPXF, IFUExGalLS, IFUExGalPPXF
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
 from PyAPS import ExGalPrepare as ExGalPrepare
+from PyAPS.ExGalPrepare import find_nearest_snr
 from PyAPS import ExGalutil
 from PyAPS import aps_line_flux
 from PyAPS.apsPlot.exgal_prepare import plot_all
@@ -77,7 +78,6 @@ __all__ = [
 # --------------------------------------------------------------------------- #
 Clight      = 299792.458
 large_error = aps_constants.large_error
-reference_SNR = [20.0, 30.0, 40.0]
 # --------------------------------------------------------------------------- #
 
 def ppxf_limits(
@@ -371,11 +371,6 @@ def emi_limits(z, wave, configs):
 
 # ------------------------------------------------------------------
 
-def find_nearest_snr(reference_values, value):
-    return min(reference_values, key=lambda x: abs(x - value))
-
-# ------------------------------------------------------------------
-
 
 # =========================================================================== #
 #  Convenience constructor                                                     #
@@ -457,6 +452,7 @@ def ifu_ExGal_prepare(
     catdir=None, caldir=None,
     spaxel_weighted_lsf=None,
     extinction_corr=None, extinction_ebv_fixed=None,
+    read_only=False,
 ) -> dict:
     """
     Data preparation stage for the ExGal IFU pipeline.
@@ -530,6 +526,10 @@ def ifu_ExGal_prepare(
         PPXF/EMIPPXF/LineStrength template preparation stays cheap. Off:
         every bin keeps using the single global `LSF_Data` curve, exactly
         as before this parameter existed.
+    read_only : bool
+        Stop when the spectra are read and return None. Inside
+        `aps_utils.shared_reads` the cubes are then kept for the patches
+        that follow.
 
     Returns
     -------
@@ -643,6 +643,8 @@ def ifu_ExGal_prepare(
         normalize_ivar=False,
         **extinction_kwargs,
     )
+    if read_only:
+        return None
 
     targs             = APSOBJ_inst.data()
     configs["CUBE_CARDS"] = ExGalPrepare.cube_cards(infiles, APSOBJ_inst.cube_flux_factor())
@@ -926,11 +928,7 @@ def ifu_ExGal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
-        if str(configs["TARGET_SNR"]).replace(" ", "").lower() in ["none", "null", ""]:
-            configs["TARGET_SNR"] = find_nearest_snr(
-                reference_SNR,
-                np.nanquantile(spatial_bins["snr"], 0.9))
-            print(f"TARGET_SNR auto-set to {configs['TARGET_SNR']}")
+        ExGalPrepare.set_target_snr(configs, spatial_bins["snr"])
 
         shared = ExGalPrepare.bin_snr_setup(configs, infiles, spatial_bins["aps_ids"]) \
             if configs["VORONOI"] == 1 else {}
@@ -991,11 +989,7 @@ def ifu_ExGal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
-        if str(configs["TARGET_SNR"]).replace(" ", "").lower() in ["none", "null", ""]:
-            configs["TARGET_SNR"] = find_nearest_snr(
-                reference_SNR,
-                np.nanquantile(cube["snr"], 0.9))
-            print(f"TARGET_SNR auto-set to {configs['TARGET_SNR']}")
+        ExGalPrepare.set_target_snr(configs, cube["snr"])
 
         shared = ExGalPrepare.bin_snr_setup(configs, infiles, cube["aps_id"]) if configs["VORONOI"] == 1 else {}
 
@@ -1357,10 +1351,6 @@ def ifu_ExGal(
     # The number of bins of an ExGal patch (Voronoi, set by the S/N) does not follow the area of its aperture (night 20261112: 3974 arcsec^2 -> 2 bins, 6908 ->
     # 606, 12154 -> 3326), so the widths are not planned from the area: lanes as the memory allows, the width of each patch is set when its bins are known.
     # PYAPS_PATCH_WIDTH=static goes back to the lanes planned from the area.
-    plan = pool.plan_workers([t["cost"] for t in tasks], nthreads, patch_workers,
-                             max_lanes=pool.lane_cap(pool.LANE_GB["ExGal"]), min_inner=2,
-                             dynamic=os.environ.get("PYAPS_PATCH_WIDTH", "dynamic").strip().lower() != "static")
-    print("INFO: " + plan.describe("IFU_ExGal"))
     patch_ctx = dict(
         infiles=infiles, headname=headname, outpath=outpath, IFU_config_dir=IFU_config_dir, ExGal_templates=ExGal_templates,
         IFU_params=IFU_params, PPXF=PPXF, EMIPPXF=EMIPPXF, LS=LS, wlranges=wlranges, aps_ids=aps_ids,
@@ -1371,8 +1361,15 @@ def ifu_ExGal(
     )
     for _ in tasks:
         tally.attempt()
-    results = pool.run_patches(
-        tasks, lambda task, inner: _run_exgal_patch(task, inner, patch_ctx), plan, label="ExGAL")
+    with shared_reads():                # the cubes are read once, here; the lanes share them
+        if tasks:
+            pool.read_once(tasks, lambda task: _prepare_patch(task, patch_ctx, read_only=True), reads_are_shared)
+        plan = pool.plan_workers([t["cost"] for t in tasks], nthreads, patch_workers,
+                                 max_lanes=pool.lane_cap(pool.LANE_GB["ExGal"], held_gb=pool.held_memory_gb()), min_inner=2,
+                                 dynamic=os.environ.get("PYAPS_PATCH_WIDTH", "dynamic").strip().lower() != "static")
+        print("INFO: " + plan.describe("IFU_ExGal"))
+        results = pool.run_patches(
+            tasks, lambda task, inner: _run_exgal_patch(task, inner, patch_ctx), plan, label="ExGAL")
     proper_targets, fault_counter = pool.apply_results(results, tally, proper_targets)
     for r in results:
         if len(results) > 1 and r.get("seconds") is not None:
@@ -1385,6 +1382,28 @@ def ifu_ExGal(
         sys.exit("No ExGal product was written for any of the %d attempted patches" % tally.n['attempted'])
     if not tally.n['attempted'] and not aps_ifu_patch_status.count_usable(wp_table):
         sys.exit("No ExGal product: no patch of the table has a class and a redshift")
+
+
+def _prepare_patch(task, ctx, read_only=False):
+    """:func:`ifu_ExGal_prepare` for one task; ``read_only``: only as far as the spectra"""
+    return ifu_ExGal_prepare(
+        ctx["infiles"], ctx["headname"] + "_" + ("P%04d" % int(task["id"])), ctx["IFU_params"], ctx["outpath"],
+        ctx["IFU_config_dir"],
+        wlranges=ctx["wlranges"], aps_ids=ctx["aps_ids"],
+        targsrvy=ctx["targsrvy"], targclass=ctx["targclass"],
+        mask_aps_ids=ctx["mask_aps_ids"],
+        area=task["patch_area"], mask_areas=task["mask_patch_area"],
+        exclusive=task.get("exclusive"),
+        region=task.get("region"),
+        sens_corr=ctx["sens_corr"], mask_gaps=ctx["mask_gaps"],
+        safe_mask_gaps=ctx["safe_mask_gaps"], vacuum=ctx["vacuum"],
+        tellurics=ctx["tellurics"], fill_gap=ctx["fill_gap"],
+        arms_ratio=ctx["arms_ratio"], join_arms=ctx["join_arms"],
+        z_input=[task["z"], task["zerr"]],
+        catdir=ctx["catdir"], caldir=ctx["caldir"],
+        spaxel_weighted_lsf=ctx["spaxel_weighted_lsf"],
+        read_only=read_only,
+    )
 
 
 def _run_exgal_patch(task, inner, ctx):
@@ -1402,7 +1421,7 @@ def _run_exgal_patch(task, inner, ctx):
     broker = pool.current_broker()             # None for a serial run or a plan with fixed widths
     patch_pos = task.get("pos")
     patch_headname = ctx["headname"] + "_" + ("P%04d" % patch_id)
-    patch_area, mask_patch_area = task["patch_area"], task["mask_patch_area"]
+    patch_area = task["patch_area"]
     z, zerr = task["z"], task["zerr"]
     outpath, infiles, IFU_config_dir = ctx["outpath"], ctx["infiles"], ctx["IFU_config_dir"]
     ExGal_templates = ctx["ExGal_templates"]
@@ -1417,23 +1436,7 @@ def _run_exgal_patch(task, inner, ctx):
     print("=" * 70)
 
     try:
-        prep = ifu_ExGal_prepare(
-            infiles, patch_headname, ctx["IFU_params"], outpath,
-            IFU_config_dir,
-            wlranges=ctx["wlranges"], aps_ids=ctx["aps_ids"],
-            targsrvy=ctx["targsrvy"], targclass=ctx["targclass"],
-            mask_aps_ids=ctx["mask_aps_ids"],
-            area=patch_area, mask_areas=mask_patch_area,
-            exclusive=task.get("exclusive"),
-            region=task.get("region"),
-            sens_corr=ctx["sens_corr"], mask_gaps=ctx["mask_gaps"],
-            safe_mask_gaps=ctx["safe_mask_gaps"], vacuum=ctx["vacuum"],
-            tellurics=ctx["tellurics"], fill_gap=ctx["fill_gap"],
-            arms_ratio=ctx["arms_ratio"], join_arms=ctx["join_arms"],
-            z_input=[z, zerr],
-            catdir=ctx["catdir"], caldir=ctx["caldir"],
-            spaxel_weighted_lsf=ctx["spaxel_weighted_lsf"],
-        )
+        prep = _prepare_patch(task, ctx)
 
         if prep is None:
             print(f"  Skipped (no valid spaxels in aperture)")

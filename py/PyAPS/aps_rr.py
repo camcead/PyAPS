@@ -1048,6 +1048,35 @@ import redrock.zfind as _rr_zfind
 _original_calc_zchi2, _original_fitz = _rr_zscan.calc_zchi2, _rr_fitz.fitz
 
 
+import redrock.archetypes as _rr_archetypes
+from redrock.rebin import centers2edges as _centers2edges
+_original_trapz_rebin = _rr_archetypes.trapz_rebin
+#: how far (fraction of the wavelength) an archetype may be continued beyond its ends
+_ARCHETYPE_REACH = 0.02
+
+
+def _reaching_trapz_rebin(x, y, xnew=None, *args, **kwargs):
+    """redrock.rebin.trapz_rebin for archetypes, which goes on with the value at the end of the archetype where the spectrum
+    reaches a little beyond it. The QSO archetypes start at 450.2 A and the QSO redshifts end at 6.993, so a LR spectrum from
+    3581 A is not covered above z = 6.954: Redrock then stopped ("edges must be within input x range") and with it every
+    target of the run. The light at those wavelengths is absorbed by the IGM, so the value there is of no weight."""
+    try:
+        return _original_trapz_rebin(x, y, xnew, *args, **kwargs)
+    except ValueError:
+        if xnew is None or kwargs.get("use_gpu"):
+            raise
+        edges = _centers2edges(xnew)
+        blue, red = min(x[0], edges[0]), max(x[-1], edges[-1])
+        if not (blue >= x[0] * (1.0 - _ARCHETYPE_REACH) and red <= x[-1] * (1.0 + _ARCHETYPE_REACH)):
+            raise
+        before, after = [blue] if blue < x[0] else [], [red] if red > x[-1] else []
+        y = np.concatenate([y[..., :1]] * len(before) + [y] + [y[..., -1:]] * len(after), axis=-1)
+        return _original_trapz_rebin(np.concatenate([before, x, after]), y, xnew, *args, **kwargs)
+
+
+_rr_archetypes.trapz_rebin = _reaching_trapz_rebin
+
+
 def _with_class(func, get_class):
     """func, with the class of the template it fits in _FIT_CLASS while it runs."""
     @functools.wraps(func)

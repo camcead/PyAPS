@@ -314,6 +314,27 @@ def test_an_area_row_takes_its_spaxels_without_a_size_factor(tmp_path):
     assert np.array_equal(aps_ids, ids(cube, area=aperture))
 
 
+def test_a_star_as_a_further_class_of_a_large_galaxy_takes_the_light_not_the_galaxy(tmp_path):
+    cube = write_cube(tmp_path / "stackcube_1.fit")
+    path = tmp_path / "x_targets_mod.fits"
+    sizes = {"large": (40, 16), "small": (8, 6), "cluster": (40, 40), "old": (40, 30)}
+    table = patch_table([("T", 0.5 * i, 0, a, b, 20, "STAR") for i, (a, b) in enumerate(sizes.values())])
+    table.write(path)
+    apertures = [pm.aperture_of(row) for row in table]
+    areas = [dict(aperture=a, spaxels=np.arange(100, 140), rule="large", truncated=False) for a in apertures]
+    first = table["CLASS"].copy()
+    table["CLASS"] = ["GALAXY", "GALAXY", "STAR", ""]                    # the best class, before the rows are split
+    place = (apertures[0][0] + 1e-4, apertures[0][1])
+    pm.add_classes(areas, table, [(apertures[0], *place)])
+    table["CLASS"] = first
+    pm.write_for_tables(cube, tmp_path, "x", path, areas=areas)
+    large, small, cluster, old = (pm.PatchRegions(path).star_core(row) for row in table)
+    assert large == [*place, 20.0, 10.0, 20.0]                          # half of the long axis, the short one not below 10
+    assert small is None                                                # compact: the whole area
+    assert cluster is None                                              # STAR is the best class: the whole area
+    assert old is None                                                  # best class not known
+
+
 def test_a_patch_and_the_patch_inside_it_both_keep_the_shared_spaxels(tmp_path):
     cube = write_cube(tmp_path / "stackcube_1.fit")
     path = tmp_path / "x_targets_mod.fits"

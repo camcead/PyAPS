@@ -131,7 +131,7 @@ rehearsal on a development site (2026-11-05: the same pairs run with `default` a
 | LS | 2 / 2 | 6 GB | 30 min | 0.5-1.0 core, 1-3 min; PSS 1-2.4 GB (3.5 GB at most in the audit) |
 | L2merge | 1 / 1 | 8 / 12 GB | 15 min | 0.3-0.5 core, under 1 min; **a 41 s peak that the 10 s samples missed**: killed at 4 GB and 6 GB (HR, cgroup enforcement on a private SLURM), passed at 8 GB with 5.6 GB MaxRSS |
 | IFU_PR | 3 / 3 | 24 / 36 GB | 6 h | 1.3-1.8 busy cores (6 CPUs gave the same times, section 14); PSS peak 13-17 GB, 27 GB for a heavy HR cube |
-| IFU_ExGal | 40 / 40 (24 for a day, 2026-11-13) | 96 / 160 GB (48 / 80 GB until 2026-11-13) | 10 h | `mp` is shared by patches that run side by side and the pool inside each patch, the width of each patch set from its real bin count (section 13.7); one patch lane peaks at 12-13 GB PSS, so 96 GB = 7 lanes; before 2026-11-13 up to 40 busy cores for a patch with very many bins, 2-4 on most OBs |
+| IFU_ExGal | 40 / 40 (24 for a day, 2026-11-13) | 96 / 160 GB (48 / 80 GB until 2026-11-13) | 10 h | `mp` is shared by patches that run side by side and the pool inside each patch, the width of each patch set from its real bin count (section 13.7); one patch lane is counted with 12 GB, so 96 GB = 7 lanes and 160 GB = 12; what a lane really holds, and the high-resolution field that needed 286 GB, in section 13.8; before 2026-11-13 up to 40 busy cores for a patch with very many bins, 2-4 on most OBs |
 | IFU_Gal | 10 / 10 (`v2_openmp`: the same) | 48 / 48 GB (32 / 64 GB from 2026-11-06 to 2026-11-13) | 16 h / 24 h | **one `ferre.x` process per grid: 9 grids + 1 = 10 CPUs**; `mp` is shared by patches that run side by side and the bins inside each patch (section 13). Measured on OB 14699 (HR, -O2 `ferre.x`): 65 s per bin and worker, 30-40 s per patch; PSS 13 GB with 4 patches side by side, 20 GB with 10. The reduction to 2 CPUs of 2026-11-06 was a misreading of the serial code |
 | mini IFU, CS | as `default` | LIFU memory; FESWI 128 GB | | no mini IFU job exists on either site and no CS job has run on SLURM: unmeasured |
 
@@ -452,7 +452,7 @@ Both stages used to work on one patch after another (IFU_Gal: and inside a patch
 * **Memory caps the lanes**: a lane holds the aperture of its patch (IFU_Gal about 2.5 GB, IFU_ExGal 12 GB at its peak while it reads and bins), so the number of lanes is at most 90 % of the memory of the job (`SLURM_MEM_PER_NODE`, the cgroup limit or the free RAM, the smallest) divided by that; the CPUs no lane can use go to the workers inside the lanes. An explicit `--patch_workers N` above the room is kept and warned about.
 * The plan is printed (`INFO: IFU_Gal patch plan: 44 patches on 7 lane(s) with 2+2+2+1+1+1+1 inner worker(s) ...`); lines a lane prints start with `[P0014] `; every patch ends with `INFO: GAL patch id=14: written in 412 s`.
 * A patch that fails (an exception, `sys.exit`, a worker killed for memory) is reported failed and the others go on. The parent adds the answers up in table order: `<headname>_<stage>_patches.json`, the `IFU_PATCH_SUMMARY` line and the exit rule (fail when at least 10 patches were attempted and none was written, or when every patch failed) are as before and do not depend on the order of completion.
-* Nothing is shared between patches: every file name carries the patch id (checked on 10 patches in one directory: the only files without it are the stage summary JSON, written by the parent, and the `figs_Gal` directory); the cube is read per patch as before but only the spaxels of the aperture are kept (8 GB of file pages are shared by all lanes); the `fr_wd_*` FERRE work directories are per patch.
+* Nothing is shared between patches: every file name carries the patch id (checked on 10 patches in one directory: the only files without it are the stage summary JSON, written by the parent, and the `figs_Gal` directory); the cube is read once for all patches (section 13.8; per patch until 2026-12-31) and only the spaxels of the aperture are kept; the `fr_wd_*` FERRE work directories are per patch.
 * The Monte-Carlo errors of PPXF and the line-strength MCMC are random; every lane starts from a fresh random state (workers forked from one parent used to share one). `PYAPS_PATCH_SEED=<n>` seeds numpy with n + patch id at the start of each IFU_ExGal patch, for comparing runs (reproducible only with `mp` 1: the workers of a pool all inherit the same state and take bins in the order of their timing).
 * Two latent faults of the serial path of the EMIPPXF stellar re-fit were found by the equivalence run and fixed (they could not show in production because a pool of 40 never takes that path): `ExGalutil.prettyOutput_Error` did not exist (the error handler itself raised `AttributeError` and failed the patch) and the pPXF bounds were not validated as in the pool path.
 
@@ -521,6 +521,22 @@ Export `OMP_NUM_THREADS=1` (the generated scripts do). `ferre.x` must be the ups
 **Gain of the patch lanes alone** (OB 14699 IFU_Gal, 10 CPUs, scratch run job 5634 against the production run): `--patch_workers 1` 2:02:08, lanes 1:15:15: **1.62 x** (-38 % wall time; the planner had predicted 2.4 x). The 110 table columns compared on five patches are identical. The rest of the gain over the 24 h time-out (15 of 44 patches) comes from the -O2 FERRE build (2.9 x), bins at a time and the crowd-adaptive deblending (49 patches, 17 % fewer bins).
 
 **Memory and speed of the final code, OB 16940 ExGal** (scratch job 5638, 40 CPUs, node1, 41 patches, 7 lanes with dynamic widths): wall time **14:42** against 19:17 (the first re-queue, 24 CPUs, 6 lanes of 4) and 1:33:30 (old code, 40 CPUs, one patch at a time). PSS peak 86 GB in the first minute (7 lanes of 12.3 GB reading their apertures), 58-67 GB in steady state (the sampler is a loop in the job script, `logs/pss.csv`).
+
+### 13.8 The cubes are read once (2026-12-31)
+
+**What was wrong.** Every lane read both cubes for every patch (about 5 GB in high resolution) and, with a fixed E(B-V), computed the same dust curve for every spaxel of the field. A lane held about 24 GB for a
+moment, twice what the plan counts, and all lanes start together: a high-resolution field with 44 patches reached 286 GB with 12 lanes under a request of 160 GB (four others 153 to 239 GB). SLURM did not stop these jobs
+only because memory is not enforced here; the nodes have 360 GB.
+
+**Now.** The stage reads and corrects the cubes in the parent process, before the lanes are forked, and the lanes share these pages (`aps_ifu_patch_pool.read_once`, `aps_utils.shared_reads`). The dust curve is computed once.
+IFU_ExGal and IFU_Gal both do this. The lane cap takes off what the parent holds: `(0.9 x memory - held) / 12 GB`, about 10 lanes for 160 GB.
+
+| the field of 286 GB | lanes | CPUs | PSS peak | wall time |
+|---|---|---|---|---|
+| before | 12 | 40 | 286 GB | 521 s |
+| now | 3 | 20 | 11 GB | 350 s |
+
+The binned spectra of its 23 patches are identical. The requests stay (96 GB, high resolution 160 GB): 12 GB per lane is now more than was seen, and a field with larger patches or many bins needs more than this one.
 
 ## 14. IFU_PR in version 2.1 (2026-12-30)
 

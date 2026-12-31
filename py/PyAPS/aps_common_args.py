@@ -301,7 +301,7 @@ REMOVED_SETTINGS = frozenset("""
     seg3d_ivar_calibration seg3d_fig seg3d_merge seg3d_merge_min_snr seg3d_merge_min_purity
     seg3d_merge_aperture_arcsec seg3d_merge_group_min_lines seg3d_merge_group_min_snr
     seg3d_merge_group_min_n_trust seg3d_group_radius_px seg3d_merge_extreme_safety_margin seg3d_merge_outline
-    patch_map rr_profile exclusive_spaxels seg2d_line_children seg2d_own_line_knots
+    patch_map rr_profile exclusive_spaxels seg2d_line_children seg2d_own_line_knots TARGET_SNR_SCALE
 """.split())
 
 

@@ -34,16 +34,37 @@ def test_a_field_smaller_than_the_sizes(tmp_path):
     assert factor(1) == pytest.approx(1.0) and factor(100) == factor(4)
 
 
-def test_setup_scales_the_target_and_counts_raw_spaxels(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bright, target", [(2, 7.5), (11.2, 7.5), (11.3, 15), (17.4, 15), (17.6, 20), (24.9, 20), (25.1, 30), (400, 30)])
+def test_the_automatic_target_is_the_nearest_of_the_list(bright, target):
+    configs = {"TARGET_SNR": "None", "TARGET_SNR_GAL": None}
+    for key in configs:
+        ExGalPrepare.set_target_snr(configs, np.full(50, float(bright)), key)
+        assert configs[key] == target
+
+
+def test_a_configured_target_is_used_as_it_is():
+    configs = {"TARGET_SNR": 12.0, "TARGET_SNR_SCALE": 0.375}          # the scale of an older settings file has no effect
+    ExGalPrepare.set_target_snr(configs, np.full(50, 100.0))
+    assert configs["TARGET_SNR"] == 12.0
+
+
+def test_no_settings_file_scales_the_target():
+    import json
+    import pathlib
+    for path in (pathlib.Path(__file__).parents[1] / "configs" / "ExGal_configs").glob("[LM]IFU*.json"):
+        settings = json.loads(path.read_text())
+        assert "TARGET_SNR_SCALE" not in settings and settings["TARGET_SNR"] == "None", path.name
+
+
+def test_setup_keeps_the_target_and_counts_raw_spaxels(tmp_path, monkeypatch):
     monkeypatch.delenv("APS_BIN_COVARIANCE", raising=False)
     cube = cube_file(tmp_path / "c.fit")
     configs = {"TARGET_SNR": 30.0, "TARGET_SNR_SCALE": 0.5}
     shared = ExGalPrepare.bin_snr_setup(configs, [cube], [[1, 2], [3, 4, 5], [], [41]])
-    assert configs["TARGET_SNR"] == 15.0
+    assert configs["TARGET_SNR"] == 30.0
     assert list(shared["n_raw"]) == [2, 3, 0, 1] and callable(shared["eta_of_n"])
     configs = {"TARGET_SNR": "20"}
-    ExGalPrepare.bin_snr_setup(configs, [cube], [1, 2, 3])
-    assert configs["TARGET_SNR"] == pytest.approx(20 * ExGalPrepare.TARGET_SNR_SCALE)
+    assert ExGalPrepare.bin_snr_setup(configs, [cube], [1, 2, 3]) and configs["TARGET_SNR"] == "20"
 
 
 @pytest.mark.parametrize("target", ["None", None, 0.0])

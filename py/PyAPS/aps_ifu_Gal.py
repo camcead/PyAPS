@@ -40,7 +40,7 @@ from PyAPS.aps_ifu_utils import (
 from PyAPS.aps_L2merge import ifuGalL2merge
 from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap
 from PyAPS.aps_ifu_size import STAR_MASK_FLAG, mask_rows_of
-from PyAPS.aps_utils import APSOB, fix_non_unicode_string, gen_targlist
+from PyAPS.aps_utils import APSOB, fix_non_unicode_string, gen_targlist, reads_are_shared, shared_reads
 from PyAPS import ExGalPrepare as ExGalPrepare
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
 
@@ -52,11 +52,6 @@ __all__ = [
 Clight      = 299792.458
 large_error = aps_constants.large_error
 
-
-reference_SNR = [20.0, 30.0, 40.0]
-
-def find_nearest_snr(reference_values, value):
-    return min(reference_values, key=lambda x: abs(x - value))
 
 
 
@@ -125,7 +120,7 @@ def ifu_Gal_prepare(
     spbin_size_gal=None, min_snr_gal=None,
     voronoi_gal=None, target_snr_gal=None,
     catdir=None, caldir=None, IFU_config_dir=None,
-    spaxel_weighted_lsf=None,
+    spaxel_weighted_lsf=None, read_only=False,
 ) -> dict:
     """
     Data preparation stage for the Galactic IFU pipeline.
@@ -142,6 +137,8 @@ def ifu_Gal_prepare(
         prepare`'s own docstring for the full mechanism (identical here,
         just producing evaluated arrays for RVS/FERRE instead of
         callables for PPXF/EMIPPXF/LineStrength).
+    read_only : bool
+        Stop when the spectra are read and return None (as in ExGal).
     """
     assert z_input is not None
     join_arms = True  # always forced for Gal
@@ -218,6 +215,8 @@ def ifu_Gal_prepare(
         # equal-chi2 rescaling of the arms that APSOB applies by default for classification
         normalize_ivar=False,
     )
+    if read_only:
+        return None
 
     targs             = APSOBJ_inst.data()
     configs_gal["CUBE_CARDS"] = ExGalPrepare.cube_cards(infiles, APSOBJ_inst.cube_flux_factor())
@@ -394,6 +393,9 @@ def ifu_Gal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
+        if configs_gal["VORONOI_GAL"] == 1:
+            configs_gal.setdefault("TARGET_SNR_GAL", None)
+            ExGalPrepare.set_target_snr(configs_gal, spatial_bins["snr"], "TARGET_SNR_GAL")
         shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, spatial_bins["aps_ids"], "TARGET_SNR_GAL") \
             if configs_gal["VORONOI_GAL"] == 1 else {}
 
@@ -444,6 +446,9 @@ def ifu_Gal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
+        if configs_gal["VORONOI_GAL"] == 1:
+            configs_gal.setdefault("TARGET_SNR_GAL", None)
+            ExGalPrepare.set_target_snr(configs_gal, gal_targ["snr"], "TARGET_SNR_GAL")
         shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, gal_targ["aps_id"], "TARGET_SNR_GAL") \
             if configs_gal["VORONOI_GAL"] == 1 else {}
 
@@ -775,10 +780,15 @@ def ifu_Gal(
         exclusive = exclusive_apertures(wp_table, trgs) if exclusive_spaxels and not patch_array_mode else None
 
         region, patch_area, is_area = patch_map.for_row(trgs, patch_area)
+        core = patch_map.star_core(trgs) if is_area else None
+        if core is not None:
+            print("** GAL: id=%d  star as a further class of a galaxy: %.1f x %.1f arcsec round its light, not the whole %.1f x %.1f"
+                  % (trgs["id"], core[2], core[3], patch_area[2], patch_area[3]))
+            region, patch_area = None, core
         if is_area:
             exclusive = None     # the ellipse of a detected area is taken whole, also where it shares spaxels
         if patch_map.path is not None:
-            source = "analysis area of the patch map" if is_area and region is not None else "ellipse around the detected area" if is_area else "patch map" if region is not None else "ellipse (not in the map)"
+            source = "ellipse round the light" if core is not None else "analysis area of the patch map" if is_area and region is not None else "ellipse around the detected area" if is_area else "patch map" if region is not None else "ellipse (not in the map)"
             print("** GAL: id=%d  spaxels from the %s" % (trgs["id"], source))
 
         # excluded stars (mask rows of flag 4) are not in any spectrum, as in ExGal
@@ -794,9 +804,6 @@ def ifu_Gal(
         })
 
     # Pass 2: the patches, side by side as the budget allows (largest first); one lane = the old serial loop
-    plan = pool.plan_workers([t["cost"] for t in tasks], nthreads, patch_workers,
-                             max_lanes=pool.lane_cap(pool.LANE_GB["Gal"]))
-    print("INFO: " + plan.describe("IFU_Gal"))
     patch_ctx = dict(
         infiles=infiles, headname=headname, outpath=outpath, IFU_config_dir=IFU_config_dir, IFU_params=IFU_params,
         rvs_config=rvs_config, ferre_exe=ferre_exe, ferre_templates=ferre_templates, ferre_grid_ids=ferre_grid_ids,
@@ -810,8 +817,14 @@ def ifu_Gal(
     )
     for _ in tasks:
         tally.attempt()
-    results = pool.run_patches(
-        tasks, lambda task, inner: _run_gal_patch(task, inner, patch_ctx), plan, label="GAL")
+    with shared_reads():                # the cubes are read once, here; the lanes share them
+        if tasks:
+            pool.read_once(tasks, lambda task: _prepare_patch(task, patch_ctx, read_only=True), reads_are_shared)
+        plan = pool.plan_workers([t["cost"] for t in tasks], nthreads, patch_workers,
+                                 max_lanes=pool.lane_cap(pool.LANE_GB["Gal"], held_gb=pool.held_memory_gb()))
+        print("INFO: " + plan.describe("IFU_Gal"))
+        results = pool.run_patches(
+            tasks, lambda task, inner: _run_gal_patch(task, inner, patch_ctx), plan, label="GAL")
     proper_targets, fault_counter = pool.apply_results(results, tally, proper_targets)
     for r in results:
         if len(results) > 1 and r.get("seconds") is not None:
@@ -824,6 +837,32 @@ def ifu_Gal(
         sys.exit("No Gal product was written for any of the %d attempted patches" % tally.n['attempted'])
     if not tally.n['attempted'] and not aps_ifu_patch_status.count_usable(wp_table):
         sys.exit("No Gal product: no patch of the table has a class and a redshift")
+
+
+def _prepare_patch(task, ctx, read_only=False):
+    """:func:`ifu_Gal_prepare` for one task; ``read_only``: only as far as the spectra"""
+    return ifu_Gal_prepare(
+        ctx["infiles"], ctx["headname"] + "_" + ("P%04d" % int(task["id"])), ctx["IFU_params"], ctx["outpath"],
+        wlranges=ctx["wlranges"], aps_ids=ctx["aps_ids"],
+        targsrvy=ctx["targsrvy"], targclass=ctx["targclass"],
+        mask_aps_ids=ctx["mask_aps_ids"],
+        area=task["patch_area"], mask_areas=task.get("mask_patch_area"),
+        exclusive=task.get("exclusive"),
+        region=task.get("region"),
+        sens_corr=ctx["sens_corr"], mask_gaps=ctx["mask_gaps"],
+        safe_mask_gaps=ctx["safe_mask_gaps"], vacuum=ctx["vacuum"],
+        tellurics=ctx["tellurics"], fill_gap=ctx["fill_gap"],
+        arms_ratio=ctx["arms_ratio"], join_arms=True,
+        z_input=[task["z"], task["zerr"]],
+        spbin_size_gal=ctx["spbin_size_gal"],
+        min_snr_gal=ctx["min_snr_gal"],
+        voronoi_gal=ctx["voronoi_gal"],
+        target_snr_gal=ctx["target_snr_gal"],
+        catdir=ctx["catdir"], caldir=ctx["caldir"],
+        IFU_config_dir=ctx["IFU_config_dir"],
+        spaxel_weighted_lsf=ctx["spaxel_weighted_lsf"],
+        read_only=read_only,
+    )
 
 
 def _run_gal_patch(task, inner, ctx):
@@ -849,27 +888,7 @@ def _run_gal_patch(task, inner, ctx):
     print("=" * 70)
 
     try:
-        prep = ifu_Gal_prepare(
-            infiles, patch_headname, ctx["IFU_params"], outpath,
-            wlranges=ctx["wlranges"], aps_ids=ctx["aps_ids"],
-            targsrvy=ctx["targsrvy"], targclass=ctx["targclass"],
-            mask_aps_ids=ctx["mask_aps_ids"],
-            area=patch_area, mask_areas=task.get("mask_patch_area"),
-            exclusive=task.get("exclusive"),
-            region=task.get("region"),
-            sens_corr=ctx["sens_corr"], mask_gaps=ctx["mask_gaps"],
-            safe_mask_gaps=ctx["safe_mask_gaps"], vacuum=ctx["vacuum"],
-            tellurics=ctx["tellurics"], fill_gap=ctx["fill_gap"],
-            arms_ratio=ctx["arms_ratio"], join_arms=True,
-            z_input=[z, zerr],
-            spbin_size_gal=ctx["spbin_size_gal"],
-            min_snr_gal=ctx["min_snr_gal"],
-            voronoi_gal=ctx["voronoi_gal"],
-            target_snr_gal=ctx["target_snr_gal"],
-            catdir=ctx["catdir"], caldir=ctx["caldir"],
-            IFU_config_dir=ctx["IFU_config_dir"],
-            spaxel_weighted_lsf=ctx["spaxel_weighted_lsf"],
-        )
+        prep = _prepare_patch(task, ctx)
 
         if prep is None:
             print(f"  Skipped (no valid spaxels in aperture)")
