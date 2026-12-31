@@ -151,7 +151,8 @@ concatenated spectrum.
 
 ### 4.4 PCA-compressed grids (`pca_grids_FR`, `--pca_grids`)
 
-Off by default. With `pca_grids_FR: 'True'` the MOS FR and the IFU_Gal stages give FERRE the compressed version of a grid if
+On in the shipped `script_params.yaml.example`; off if the key is left out, and for the command option unless it is given.
+With `pca_grids_FR: 'True'` the MOS FR and the IFU_Gal stages give FERRE the compressed version of a grid if
 there is one, otherwise the full grid. The compressed grid lies beside the full one and has its name with another first letter:
 
 | Full grid | PCA version | Content |
@@ -178,7 +179,8 @@ an earlier attempt and are not these.)
 
 ### 4.5 Spectra on the grid pixels (`regrid_FR`, `--regrid`)
 
-Off by default; works with full and PCA grids. `ferre.x` interpolates every trial model to the observed wavelengths
+On in the shipped `script_params.yaml.example`; off if the key is left out, and for the command option unless it is given.
+Works with full and PCA grids. `ferre.x` interpolates every trial model to the observed wavelengths
 (`WINTER=2`) and searches the grid pixels from the first one each time: about 90% of its CPU time. With this option each
 spectrum is put once on the pixels of the grid (`aps_ferre_regrid`), `ferre.x` compares pixel by pixel (`WINTER=0`), and
 the model is put back on the observed pixels, so the later steps find the usual files. `ferre.x` itself is unchanged.

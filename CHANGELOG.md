@@ -27,6 +27,9 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
   before the indices are measured, and with a detected H-beta the other Balmer lines too. Before, every fitted line was subtracted, detected or not. All indices near a line change.
 - **IFU cubes:** arm cubes of different size, places of fibres, noise of summed spaxels, bins.
 - **FERRE:** incomplete runs are never merged; calibrated errors; new meaning of `FLAG_FR`; metallicity columns `MH`.
+- **FERRE speed (MOS and IFU):** `pca_grids_FR` and `regrid_FR` are `True` in `configs/script_params.yaml.example`. PCA-compressed grids are used
+  where they exist, otherwise the full grids; every spectrum is put once on the pixels of the grid, so parameters and chi^2 are not identical to those
+  of the former method. A script parameters file without the two keys keeps both off. `doc/aps_ferre.md`, 4.4 and 4.5
 - **Stages without any result** are marked: `APSQFLAG` is then not 0 and `APSEMPTY` names them. The job still ends well.
 - **High-resolution red arm:** the mask at its end starts at 6765 A.
 
@@ -165,10 +168,10 @@ All changes since 2.0. The summary says what differs with the shipped settings; 
 
 ### Added (FERRE: PCA-compressed grids, 2026-12-29)
 
-- `pca_grids_FR` (`--pca_grids` of `aps_ferre` and `aps_ifu_Gal`), off by default: FERRE reads PCA-compressed versions of the
+- `pca_grids_FR` (`--pca_grids` of `aps_ferre` and `aps_ifu_Gal`), on in the shipped script parameters: FERRE reads PCA-compressed versions of the
   grids, `p_` for `m_` and `q_` for `n_`; the grid prefixes `p` and `q` switch it on too. Built with `tools/ferre_pca`
   (doc/aps_ferre.md, 4.4).
-- `regrid_FR` (`--regrid`), off by default: the spectra are put on the pixels of the FERRE grid once, instead of every model on
+- `regrid_FR` (`--regrid`), on in the shipped script parameters: the spectra are put on the pixels of the FERRE grid once, instead of every model on
   the observed pixels; much less CPU time with the same `ferre.x` (doc/aps_ferre.md, 4.5).
 - IFU: every bin is shifted to rest velocity before FERRE, as MOS spectra always were (doc/aps_ferre.md, 6.2). Before, a star
   with a radial velocity was fitted with its lines in the wrong place. The velocity is that of RVSpecFit for the bin, else the
