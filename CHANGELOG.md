@@ -50,6 +50,11 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
 **To do when updating:** products of LIFU fields, and all products with emission lines, made before must not be mixed with new ones. Bring the new keys into
 `configs/script_params.yaml` (`doc/CONFIGURATION.md`); an old file works too.
 
+### Fixed (line strengths: the age and metallicity fit gave nothing on NumPy 2.5, 2026-12-31)
+
+- `ssppop_fitting.compute_indices` put an array of length 1 into one element, which NumPy 2.5 refuses. The fit of the indices to single stellar populations (IFU and MOS, not part of the
+  survey settings, `LS_MODE` 1) failed for every spectrum; the pipeline logged a warning and wrote NaN for ages and metallicities. Line-strength indices were not affected.
+
 ### Changed (IFU: the target S/N of the Voronoi bins is the real one, 2026-12-31; doc/aps_ifu_ExGal.md)
 
 - **Why:** the target was a number for independent spaxels, multiplied by `TARGET_SNR_SCALE` before use. Nobody could read from the settings what S/N a bin gets.
