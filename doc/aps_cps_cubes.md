@@ -42,7 +42,7 @@ from the CPS source (`weave_cube.c`, version of September 2025). What APS change
 ## Cosmic rays
 
 Because exposures are averaged without rejection, a cosmic ray left in **one** single exposure stays in the stack
-cube, divided by the number of contributing fibres, and can look like an emission line. Before believing a weak
+cube, only diluted by the other fibres of the spaxel, and can look like an emission line. Before believing a weak
 or unrepeated line in a stack cube:
 
 * check that it is still there without the strongest exposure (the `single_*.fit` files of the observation, named
