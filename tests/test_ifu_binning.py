@@ -67,6 +67,21 @@ def test_setup_keeps_the_target_and_counts_raw_spaxels(tmp_path, monkeypatch):
     assert ExGalPrepare.bin_snr_setup(configs, [cube], [1, 2, 3]) and configs["TARGET_SNR"] == "20"
 
 
+def test_the_automatic_target_is_chosen_from_the_real_sn(tmp_path, monkeypatch):
+    """bins and elements are judged by the same S/N: elements of 4 spaxels that share fibres have less than the quadrature sum"""
+    monkeypatch.delenv("APS_BIN_COVARIANCE", raising=False)
+    cube = cube_file(tmp_path / "c.fit")
+    groups = [[i, i + 1, i + 40, i + 41] for i in range(1, 39, 2)]
+    configs, snr = {"TARGET_SNR": "None"}, np.full(len(groups), 12.0)
+    shared = ExGalPrepare.bin_snr_setup(configs, [cube], groups, snr=snr)
+    assert shared["eta_of_n"](4) > 1.1 and configs["TARGET_SNR"] == 7.5
+    configs = {"TARGET_SNR": 12.0}
+    assert ExGalPrepare.bin_snr_setup(configs, [cube], groups, snr=snr) and configs["TARGET_SNR"] == 12.0
+    monkeypatch.setenv("APS_BIN_COVARIANCE", "0")
+    configs = {"TARGET_SNR": "None"}
+    assert ExGalPrepare.bin_snr_setup(configs, [cube], groups, snr=snr) == {} and configs["TARGET_SNR"] == 15
+
+
 @pytest.mark.parametrize("target", ["None", None, 0.0])
 def test_setup_leaves_a_configuration_without_target_alone(tmp_path, target):
     configs = {"TARGET_SNR_GAL": target}

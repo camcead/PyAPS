@@ -56,10 +56,11 @@ def _continuum(flux, step):
     return (medians[:, low] * (1 - weight) + medians[:, low + 1] * weight).astype("f4")
 
 
-def _channels(wave, good, sky=None):
+def _channels(wave, good, sky=None, ends=None):
     """True for the channels that may be searched; `sky` = the sky spectrum that was subtracted (1-D), which says
     where its residuals are"""
-    use = (wave > wave[0] + END_A) & (wave < wave[-1] - END_A)
+    first, last = ends or (wave[0], wave[-1])           # of the arm, not of the range that was read
+    use = (wave > first + END_A) & (wave < last - END_A)
     for lo, hi in SKY_BANDS:
         use &= ~((wave >= lo) & (wave <= hi))
     use &= good.mean(axis=0) >= 0.5
@@ -90,7 +91,7 @@ def _features(excess, use, floor):
     return [(s[0].start, s[0].stop - 1) for s in ndimage.find_objects(label)]
 
 
-def find_lines(arms, ids, shape, sign=1, sky=None):
+def find_lines(arms, ids, shape, sign=1, sky=None, ends=None):
     """(lines, flux sum, variance sum) of the features of `arms` = [(wave, flux, ivar)], flux and ivar per spaxel.
 
     ``sign=-1`` searches the mirror image (the control)."""
@@ -109,7 +110,7 @@ def find_lines(arms, ids, shape, sign=1, sky=None):
         sample = z[:, ::7][good[:, ::7]]
         scale = 1.4826 * float(np.median(np.abs(sample))) if sample.size else 1.0
         z /= scale or 1.0
-        use = _channels(wave, good, None if sky is None else sky[arm])
+        use = _channels(wave, good, None if sky is None else sky[arm], ends[arm] if ends else None)
         if use.sum() < 50:
             continue
         excess = sign * ((z > CLIP).sum(axis=0) - (z < -CLIP).sum(axis=0)) / np.maximum(good.sum(axis=0), 1)
@@ -149,7 +150,7 @@ def find_lines(arms, ids, shape, sign=1, sky=None):
     return lines, flux_sum, var_sum
 
 
-def image_of(arms, ids, shape, mask=None, sky=None):
+def image_of(arms, ids, shape, mask=None, sky=None, ends=None):
     """the result of :func:`line_image` from spectra already loaded"""
     if mask is not None:
         mask = np.asarray(mask, bool)
@@ -157,8 +158,8 @@ def image_of(arms, ids, shape, mask=None, sky=None):
             raise ValueError("mask is %s, the white-image grid is %s" % (mask.shape, tuple(shape)))
         gone = mask.ravel()[ids - 1]
         arms = [(wave, flux, np.where(gone[:, None], 0, ivar)) for wave, flux, ivar in arms]
-    lines, flux, variance = find_lines(arms, ids, shape, sky=sky)
-    flipped = find_lines(arms, ids, shape, sign=-1, sky=sky)[0]
+    lines, flux, variance = find_lines(arms, ids, shape, sky=sky, ends=ends)
+    flipped = find_lines(arms, ids, shape, sign=-1, sky=sky, ends=ends)[0]
     if len(lines) <= len(flipped):                  # no better than chance: nothing
         lines = []
     out = dict(snr=None, flux=None, lines=lines, n_flipped=len(flipped))
@@ -217,4 +218,4 @@ def line_image(infiles, mask=None, **apsob_flags):
     if aps_ifu_expscale is not None:
         factors = aps_ifu_expscale.exposure_scale(infiles, **apsob_flags)["factor"]
         arms = scaled(arms, ids, factors)
-    return image_of(arms, ids, shape, mask=mask, sky=sky)
+    return image_of(arms, ids, shape, mask=mask, sky=sky, ends=aps_ifu_collapse.arm_ends(infiles))

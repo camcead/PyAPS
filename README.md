@@ -671,7 +671,7 @@ python aps_runner.py \
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `--wlranges` | list | `None` | Explicit wavelength limits in `wmin,wmax` format, one entry per input file. Example: `--wlranges 3800.0,5925.0 5925.0,9380.0`. Takes precedence over `--mod_wlranges`. |
-| `--mod_wlranges` | bool | `False` | If `True` and `--wlranges` is `None`, read wavelength limits from the config file using the key `MODE_RES_CAMERA` (e.g. `MOS_LR_BLUE`). Recommended for production runs. |
+| `--mod_wlranges` | bool | `False` | If `True` and `--wlranges` is `None`, read wavelength limits from the config file using the key `MODE_RES_CAMERA` (e.g. `MOS_LR_BLUE`). IFU modes use these ranges also when it is `False` and `--wlranges` is not given. Recommended for production runs. |
 
 **Target selection (all optional)**
 

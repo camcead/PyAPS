@@ -81,7 +81,7 @@ from __future__ import absolute_import, division, print_function
 
 import numpy as np
 
-from PyAPS.aps_utils import none_or_str, str2bool, l1_fileinfo
+from PyAPS.aps_utils import ifu_wlranges, none_or_str, str2bool, l1_fileinfo
 
 
 # --------------------------------------------------------------------------- #
@@ -250,6 +250,9 @@ def resolve_common_args(args):
     wlranges = None
     if getattr(args, "wlranges", None) and args.wlranges[0] is not None:
         wlranges = [[float(x) for x in w.split(",")] for w in args.wlranges]
+
+    # IFU: without --wlranges the ranges of the script parameters, not the whole cube with its unreliable ends
+    wlranges = ifu_wlranges(args.infiles, wlranges)
 
     arms_ratio = None
     if getattr(args, "arms_ratio", None) is not None:

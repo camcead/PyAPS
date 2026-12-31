@@ -39,8 +39,8 @@ single exposure.
 
 Not covered: the noise of the common sky model, which also correlates spaxels; per-fibre differences in noise.
 
-The bins themselves are unchanged by this: the Voronoi target and `MIN_SNR` still refer to the quadrature-sum
-noise, so the true S/N of a bin is its target divided by eta. `SNRBIN` shows the true value.
+The Voronoi target and its automatic choice refer to the S/N with eta, as `SNRBIN` does (`aps_ifu_ExGal.md`). `MIN_SNR` is a
+cut on single spaxels.
 
 `voronoi_binning` adds errors in quadrature (before version of 2026-12-27 it returned sqrt(sum of sigma)). The Gal
 and ExGal loads pass `normalize_ivar=False` to `APSOB`, so that the errors written to L2 are not rescaled to give

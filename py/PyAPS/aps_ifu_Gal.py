@@ -38,9 +38,9 @@ from PyAPS.aps_ifu_utils import (
     test_patch_table,
 )
 from PyAPS.aps_L2merge import ifuGalL2merge
-from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap
+from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_snr
 from PyAPS.aps_ifu_size import STAR_MASK_FLAG, mask_rows_of
-from PyAPS.aps_utils import APSOB, fix_non_unicode_string, gen_targlist, reads_are_shared, shared_reads
+from PyAPS.aps_utils import APSOB, fix_non_unicode_string, gen_targlist, ifu_wlranges, reads_are_shared, shared_reads
 from PyAPS import ExGalPrepare as ExGalPrepare
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
 
@@ -285,19 +285,9 @@ def ifu_Gal_prepare(
 
         ivar_tgs           = targs[tgs_indx].spectra[0].ivar
         mask_tgs           = ivar_tgs <= 10 * ivar_mask_value
-        nomask_tgs         = ~mask_tgs
         ivar_tgs[mask_tgs] = ivar_mask_value
         espec_tgs          = 1.0 / (ivar_tgs ** 0.5)
         gal_targ["error"][:, ntgs] = espec_tgs
-
-        gal_targ["signal"][ntgs] = np.nanmean(
-            targs[tgs_indx].spectra[0].flux[nomask_tgs])
-        gal_targ["noise"][ntgs]  = np.sqrt(
-            np.nanmean(espec_tgs[nomask_tgs] ** 2))
-        gal_targ["snr"][ntgs]    = (
-            gal_targ["signal"][ntgs] / gal_targ["noise"][ntgs]
-            if gal_targ["noise"][ntgs] > 0 else 0.0
-        )
 
         dx_deg = targs[tgs_indx].targra  - ref_ra
         dy_deg = targs[tgs_indx].targdec - ref_dec
@@ -310,6 +300,9 @@ def ifu_Gal_prepare(
         gal_targ["healpix"][ntgs] = hp.skycoord_to_healpix(
             SkyCoord("%fd %fd" % (targs[tgs_indx].targra,
                                    targs[tgs_indx].targdec)))
+
+    gal_targ["signal"], gal_targ["noise"], gal_targ["snr"] = aps_ifu_snr.spaxel_signal_noise(
+        gal_targ["spec"], gal_targ["error"], targs[0].spectra[0].wave)
 
     gal_targ["wave"]      = targs[0].spectra[0].wave
     gal_targ["velscale"]  = 0
@@ -395,8 +388,8 @@ def ifu_Gal_prepare(
 
         if configs_gal["VORONOI_GAL"] == 1:
             configs_gal.setdefault("TARGET_SNR_GAL", None)
-            ExGalPrepare.set_target_snr(configs_gal, spatial_bins["snr"], "TARGET_SNR_GAL")
-        shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, spatial_bins["aps_ids"], "TARGET_SNR_GAL") \
+        shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, spatial_bins["aps_ids"], "TARGET_SNR_GAL",
+                                            snr=spatial_bins["snr"]) \
             if configs_gal["VORONOI_GAL"] == 1 else {}
 
         binNum = ExGalPrepare.define_voronoi_bins(
@@ -448,8 +441,8 @@ def ifu_Gal_prepare(
 
         if configs_gal["VORONOI_GAL"] == 1:
             configs_gal.setdefault("TARGET_SNR_GAL", None)
-            ExGalPrepare.set_target_snr(configs_gal, gal_targ["snr"], "TARGET_SNR_GAL")
-        shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, gal_targ["aps_id"], "TARGET_SNR_GAL") \
+        shared = ExGalPrepare.bin_snr_setup(configs_gal, infiles, gal_targ["aps_id"], "TARGET_SNR_GAL",
+                                            snr=gal_targ["snr"]) \
             if configs_gal["VORONOI_GAL"] == 1 else {}
 
         binNum = ExGalPrepare.define_voronoi_bins(
@@ -655,6 +648,7 @@ def ifu_Gal(
         "Either patch_file or patch_array must be provided"
     assert Path(IFU_config_dir).is_dir(), \
         f"IFU_config_dir not found: {IFU_config_dir}"
+    wlranges = ifu_wlranges(infiles, wlranges)
 
     # ------------------------------------------------------------------ #
     # 1. Resolve patch table                                              #

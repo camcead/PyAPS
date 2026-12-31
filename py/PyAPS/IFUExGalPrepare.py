@@ -43,12 +43,12 @@ def timer(start,end, message):
 def rejectDefunctSpaxels_applySNRThreshold(cube, configs):
     """
     Select defunct spaxels, in particular those containing np.nan's or have a
-    negative median. Further apply the minimum SNR threshold. Then mark those
-    spaxels as outside of the analysis region.
+    signal (aps_ifu_snr) that is not positive. Further apply the minimum SNR
+    threshold. Then mark those spaxels as outside of the analysis region.
     """
     # Select defunct spaxels
-    idx_good = np.where( np.logical_and( np.all(np.isnan(cube['spec']) == False, axis=0), np.nanmean(cube['spec'], axis=0) >  0.0 ))[0]
-    idx_bad  = np.where( np.logical_or(  np.any(np.isnan(cube['spec']) == True,  axis=0), np.nanmean(cube['spec'], axis=0) <= 0.0 ))[0]
+    good = np.all(np.isfinite(cube['spec']), axis=0) & (np.asarray(cube['signal']) > 0.0)
+    idx_good, idx_bad = np.where(good)[0], np.where(~good)[0]
 
     # Select spaxels with SNR above threshold
     idx_inside, idx_outside = applySNRThreshold(cube['snr'][idx_good], cube['signal'][idx_good], configs['MIN_SNR'])
@@ -62,16 +62,16 @@ def rejectDefunctSpaxels_applySNRThreshold(cube, configs):
 
 def applySNRThreshold(snr, signal, min_snr):
     """
-    Select those spaxels that are above the isophote level with a mean
+    Select those spaxels that are above the isophote level with a median
     signal-to-noise ratio of MIN_SNR.
     """
     loggingBlanks = (len( os.path.splitext(os.path.basename(__file__))[0] ) + 33) * " "
     ExGalutil.prettyOutput_Running("Remove spaxels below the isophote with an average signal-to-noise of "+str(min_snr))
 
     idx_snr = np.where( np.abs(snr - min_snr) < 2. )[0]
-    meanmin_signal = np.mean( signal[idx_snr] )
-    idx_inside  = np.where( signal >= meanmin_signal )[0]
-    idx_outside = np.where( signal < meanmin_signal )[0]
+    min_signal = np.median( signal[idx_snr] ) if idx_snr.size else np.nan
+    idx_inside  = np.where( signal >= min_signal )[0]
+    idx_outside = np.where( signal < min_signal )[0]
 
     if len(idx_inside) == 0 and len(idx_outside) == 0:
         idx_inside = np.arange( len(snr) )

@@ -58,6 +58,7 @@ from PyAPS.aps_utils import (
     APSOB,
     none_or_str,
     str2bool,
+    ifu_wlranges,
     l1_fileinfo,
     read_infiles_list,
     gen_targlist,
@@ -212,6 +213,8 @@ def _load_dataset(args):
         wlranges = None
         if args.wlranges is not None and args.wlranges[0] is not None:
             wlranges = [[float(x) for x in args.wlranges[i].split(",")] for i in range(len(i_infiles))]
+
+        wlranges = ifu_wlranges(i_infiles, wlranges)
 
         arms_ratio = None
         if args.arms_ratio is not None:

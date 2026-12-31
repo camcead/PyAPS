@@ -15,7 +15,8 @@ exposures is several times the formal error, because calibration, sky residuals 
 ## Steps
 
 1. **Fibres.** All fibres of the array of every single exposure (also those with TARGUSE = S inside the array), at their
-   fibre positions, exposures brought to one level (`aps_ifu_expscale`), white light with the weights of the collapse.
+   fibre positions, exposures brought to one level (`aps_ifu_expscale`), white light with the weights of the collapse,
+   in the wavelength ranges of the mode (`script_params.yaml`).
    Cosmic rays are taken out before the sum (`spikes`): channels where a fibre stands far above its continuum and the fibres of
    the other exposures at the same place see nothing, less than half of what any source in that fibre would give them. An emission
    line, also of a point source, is seen by them and stays. The cube and the spectra are not changed.

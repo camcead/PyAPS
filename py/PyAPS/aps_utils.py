@@ -2012,6 +2012,62 @@ def add_extra_columns(input_table, match_table=None):
 ###########################################################################################################
 
 
+def script_params_ranges(config_file=None):
+    """{MODE_RES_CAMERA: "lmin,lmax"} of the script parameters: `config_file`, else script_params.yaml of $PYAPS_CONFIGDIR,
+    $PYAPS_HOME/configs or this installation, else the script_params.yaml.example that is shipped with the code."""
+    import yaml
+
+    here = Path(__file__).resolve().parents[2] / "configs"
+    home = os.environ.get("PYAPS_HOME")
+    places = [os.environ.get("PYAPS_CONFIGDIR"), os.path.join(home, "configs") if home else None, here]
+    files = [config_file] if config_file else \
+        [Path(p) / "script_params.yaml" for p in places if p] + [here / "script_params.yaml.example"]
+    for path in files:
+        if Path(path).is_file():
+            with open(path) as stream:
+                conf = yaml.safe_load(stream) or {}
+            return {str(k): str(v) for k, v in conf.items()
+                    if str(k).split("_")[-1] in ("BLUE", "GREEN", "RED") and str(k).count("_") == 2}
+    return {}
+
+
+def ranges_of_setups(info, ranges):
+    """[lmin, lmax] of every file of `info` (l1_fileinfo without wlranges) from `ranges`, key MODE_RES_CAMERA (LIFU_LR_BLUE).
+    A setup without a key keeps the whole range of its file, with a warning."""
+    out = []
+    for res_mode, camera, whole in zip(info["res_mode"], info["camera"], info["wlranges"]):
+        key = "_".join([info["mode"], res_mode, camera]).upper().replace(" ", "")
+        try:
+            low, high = (float(x) for x in str(ranges[key]).split(","))
+            out.append([low, high])
+        except (KeyError, ValueError):
+            print(f"WARNING: no wavelength range {key} in the script parameters: the whole range of the file is used")
+            out.append(list(whole))
+    return out
+
+
+def configured_wlranges(infiles, config=None):
+    """The configured wavelength range [lmin, lmax] of every file, in the order of `infiles`. `config` : the script parameters
+    as a dict or the path of the file (default: script_params_ranges)."""
+    ranges = config if isinstance(config, dict) else script_params_ranges(config)
+    return [ranges_of_setups(l1_fileinfo([infile]), ranges)[0] for infile in infiles]
+
+
+def ifu_wlranges(infiles, wlranges=None):
+    """`wlranges` as given; without it the configured ranges for IFU files (cubes and single exposures), None for MOS files."""
+    if wlranges is not None:
+        return wlranges
+    try:
+        modes = [str(fits.getheader(f, 0).get("OBSMODE", "")).strip().upper() for f in infiles]
+    except OSError:             # a missing or broken file: the reader of the spectra says so
+        return None
+    if "MOS" in modes:
+        return None
+    wlranges = configured_wlranges(infiles)
+    print(f"INFO: no wavelength ranges given, those of the script parameters are used: {wlranges}")
+    return wlranges
+
+
 def l1_fileinfo(infiles, wlranges=None, arms_ratio=None, catdir=None, caldir=None):
 
     """

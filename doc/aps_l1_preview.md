@@ -208,6 +208,7 @@ python aps_l1_preview.py --help
 # Wavelength ranges (Angstroms) - one per input file
 --wlranges MIN,MAX [MIN,MAX ...]
   --wlranges 3800,5950 5900,9270
+# not given: IFU cubes use the ranges of their mode in script_params.yaml, other files their whole range
 
 # Apply sensitivity correction (default: True)
 --sens_corr True|False

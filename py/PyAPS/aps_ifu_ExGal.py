@@ -56,10 +56,10 @@ from PyAPS.aps_ifu_utils import (
     test_patch_table,
 )
 from PyAPS.aps_L2merge import ifuExGalL2merge
-from PyAPS.aps_utils import APSOB, apply_redshift_to_fwhm_corrected, gen_targlist, reads_are_shared, shared_reads
+from PyAPS.aps_utils import APSOB, apply_redshift_to_fwhm_corrected, gen_targlist, ifu_wlranges, reads_are_shared, shared_reads
 from PyAPS.aps_ifu_spaxel_contrib import bucket_lsf_for_voronoi_bins
 from PyAPS.aps_ifu_size import STAR_MASK_FLAG, aperture_factor, count_target_sources, isophotal_apertures, mask_rows_of
-from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap
+from PyAPS import aps_ifu_patch_status, aps_ifu_patchmap, aps_ifu_snr
 from PyAPS import IFUExGalEMIPPXF, IFUExGalLS, IFUExGalPPXF
 from PyAPS import IFUExGalPrepare as IFUExGalPrepare
 from PyAPS import ExGalPrepare as ExGalPrepare
@@ -721,19 +721,9 @@ def ifu_ExGal_prepare(
 
         ivar_tgs           = targs[tgs_indx].spectra[0].ivar
         mask_tgs           = ivar_tgs <= 10 * ivar_mask_value
-        nomask_tgs         = ~mask_tgs
         ivar_tgs[mask_tgs] = ivar_mask_value
         espec_tgs          = 1.0 / (ivar_tgs ** 0.5)
         cube["error"][:, ntgs] = espec_tgs
-
-        cube["signal"][ntgs] = np.nanmean(
-            targs[tgs_indx].spectra[0].flux[nomask_tgs])
-        cube["noise"][ntgs]  = np.sqrt(
-            np.nanmean(espec_tgs[nomask_tgs] ** 2))
-        cube["snr"][ntgs]    = (
-            cube["signal"][ntgs] / cube["noise"][ntgs]
-            if cube["noise"][ntgs] > 0 else 0.0
-        )
 
         dx_deg = targs[tgs_indx].targra  - ref_ra
         dy_deg = targs[tgs_indx].targdec - ref_dec
@@ -747,6 +737,9 @@ def ifu_ExGal_prepare(
             SkyCoord("%fd %fd" % (targs[tgs_indx].targra,
                                    targs[tgs_indx].targdec))
         )
+
+    cube["signal"], cube["noise"], cube["snr"] = aps_ifu_snr.spaxel_signal_noise(
+        cube["spec"], cube["error"], targs[0].spectra[0].wave)
 
     cube["wave"]       = targs[0].spectra[0].wave / (1 + z_input[0])
     cube["pixelsize"]  = configs["PIXELSIZE"]
@@ -928,10 +921,9 @@ def ifu_ExGal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
-        ExGalPrepare.set_target_snr(configs, spatial_bins["snr"])
-
-        shared = ExGalPrepare.bin_snr_setup(configs, infiles, spatial_bins["aps_ids"]) \
+        shared = ExGalPrepare.bin_snr_setup(configs, infiles, spatial_bins["aps_ids"], snr=spatial_bins["snr"]) \
             if configs["VORONOI"] == 1 else {}
+        ExGalPrepare.set_target_snr(configs, spatial_bins["snr"])       # without Voronoi bins: for the record only
 
         binNum = ExGalPrepare.define_voronoi_bins(
             configs["VORONOI"],
@@ -989,9 +981,8 @@ def ifu_ExGal_prepare(
         if len(idx_inside) == 0:
             raise ValueError("No valid spaxels remaining after filters!")
 
-        ExGalPrepare.set_target_snr(configs, cube["snr"])
-
-        shared = ExGalPrepare.bin_snr_setup(configs, infiles, cube["aps_id"]) if configs["VORONOI"] == 1 else {}
+        shared = ExGalPrepare.bin_snr_setup(configs, infiles, cube["aps_id"], snr=cube["snr"]) if configs["VORONOI"] == 1 else {}
+        ExGalPrepare.set_target_snr(configs, cube["snr"])               # without Voronoi bins: for the record only
 
         binNum = ExGalPrepare.define_voronoi_bins(
             configs["VORONOI"],
@@ -1225,6 +1216,7 @@ def ifu_ExGal(
         f"ExGal_templates not found: {ExGal_templates}"
     assert Path(IFU_config_dir).is_dir(), \
         f"IFU_config_dir not found: {IFU_config_dir}"
+    wlranges = ifu_wlranges(infiles, wlranges)
 
     # ------------------------------------------------------------------ #
     # 1. Resolve patch table                                              #

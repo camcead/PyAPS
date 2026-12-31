@@ -20,7 +20,7 @@ A field that does not qualify is skipped with a line in the log (`INFO: seg3d: n
 1. **Area.** Half a beam and more from every seg2d source and masked star, one beam from the edge and from any spot never observed
    (beam: fibre and seeing). The faint light of a whole object is searched where its continuum is below 1.5 times the noise of one
    fibre and channel. Fibres on a source or on brighter light are not used at all.
-2. **Wavelengths.** Left out: 100 A at both arm ends, sky lines, fixed instrument wavelengths, 12 A (HR 5 A) round detector gaps, at
+2. **Wavelengths.** The ranges of the mode in `script_params.yaml`. Left out in them: 100 A at both ends of the arm as CPS delivers it (mostly outside the ranges already), sky lines, fixed instrument wavelengths, 12 A (HR 5 A) round detector gaps, at
    low resolution all that both arms cover.
 3. **Spectra.** Running median continuum (120 A) and slit residual taken off; line filters of the instrument profile and
    broadened by 100 and 250 km/s.

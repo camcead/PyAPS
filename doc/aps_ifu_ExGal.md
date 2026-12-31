@@ -145,9 +145,9 @@ cube = {
     "z", "zerr":  target redshift and uncertainty (same for all spaxels)
     "healpix":    HEALPix cell index for each spaxel
     "x_0", "y_0": field centre coordinates (RA, Dec) in degrees
-    "signal":     broadband mean flux per spaxel
-    "noise":      RMS noise per spaxel
-    "snr":        broadband SNR per spaxel
+    "signal":     flux level per spaxel (robust, weighted; see 5.2.1)
+    "noise":      noise per spaxel for the same weights
+    "snr":        signal / noise
     "spec":       (n_wave, n_spaxels) — flux array (from IVAR-masked data)
     "error":      (n_wave, n_spaxels) — error array (1/sqrt(IVAR))
     "wave":       rest-frame wavelength array = observed / (1 + z)
@@ -160,6 +160,41 @@ cube = {
 ```
 
 **Important**: the wavelength array stored in the cube is already in the **rest frame**: `cube["wave"] = observed_wave / (1 + z)`. This is what pPXF operates on. The IVAR conversion to error (`espec = 1/sqrt(IVAR)`) uses a floor of `ivar_mask_value = 1 / large_error²` to prevent division by zero in masked pixels — this sets the error to a very large value (effectively infinity) rather than zero for bad pixels.
+
+### 5.2.1 Signal, noise and S/N
+
+`aps_ifu_snr.spaxel_signal_noise` gives every spaxel one signal and one noise. Until 2026-12-31 these were the mean of the flux and the rms of the error over the
+spectrum. A mean gives all pixels the same say: a few pixels with very large errors (blue end, strong sky lines) set the noise, and outliers move the signal.
+Now the spectrum is cut into blocks of 50 pixels, each block gives the median of the flux and of the variance, and the blocks are added with
+weights = channel width / median variance of the patch, the weights of the APS white image.
+
+- **Wavelengths:** the ranges of the run, which are those of `script_params.yaml` for the mode when none are given. Nothing more is cut.
+- **The weights are the same for all spaxels of a patch.** The signal of a bin is then the sum of the signals of its spaxels, its variance the sum of their variances.
+- **Medians in blocks** leave out sky residuals, cosmic rays and narrow emission lines, and a masked gap costs only its own blocks. It is the S/N of the continuum.
+- **Negative and faint spaxels** keep their negative or small value, so they do not raise the S/N of a bin.
+
+The estimators below were compared with the S/N measured in bin spectra: level over the scatter round the pPXF fit, 2517 bins of 14 low-resolution and 1978 bins of 11
+high-resolution fields. The numbers are the median of (S/N of the bin from its spaxels) / (rms over the spectrum of the measured S/N per pixel); 1 is right.
+
+| estimator | LR, S/N 3-10 | LR, > 30 | HR, 3-10 | HR, > 30 |
+|---|---|---|---|---|
+| mean flux / rms error (before) | 0.66 | 0.81 | 0.62 | 0.26 |
+| median flux / median error | 0.94 | 1.01 | 0.71 | 1.00 |
+| inverse-variance weights of each spaxel | 1.02 | 1.05 | 0.81 | 1.12 |
+| common weights, weighted mean | 1.04 | 1.11 | 0.87 | fails |
+| common weights, weighted median | 1.27 | 1.27 | 1.01 | fails |
+| mean after clipping | 0.94 | 1.00 | 0.72 | 0.99 |
+| **common weights, medians in blocks (used)** | **1.06** | **1.12** | **0.87** | **1.12** |
+
+"Fails": in a bright nebula every pixel can lie outside the clipping limit. Weights of each spaxel do as well, but then a faint spaxel gets its weights from its own noise
+and bins are no longer sums. In HR at low S/N all values are low because the pipeline errors there are about 1.2 times the scatter.
+
+**How the spectra of a bin are combined.** They are added, in both stages (`ExGalPrepare.coadd_spectra`), and their errors are added in quadrature and multiplied by the factor for
+shared fibres. This was compared with weighted sums on the same fields. Inverse-variance weights gain 0-5 % in S/N but lose light, because the light of bright spaxels
+has more photon noise: 7 % (LR) and 12 % (HR) in faint bins, and up to 70 % of H-alpha in single bins. Weights for the best S/N gain 1.5-9 %, but change H-alpha by up to 10 % and move
+its velocity by 3-14 km/s in one bin of ten, because they favour the bright side of the bin. Rejecting pixels that differ from the mean of the bin by more than 7 sigma would hit
+4-6 % of the pixels round H-alpha, which is the velocity field, and 0.1 % elsewhere. The plain sum keeps flux, lines and velocities, and in LR its errors agree with the scatter to 5 %.
+Bin positions stay the plain mean of the spaxel positions: the tessellation needs the geometric centre.
 
 ### 5.3 pPXF and EMI wavelength window
 
@@ -209,7 +244,7 @@ spaxel where all have data) and the error gets the same factor, so flux and erro
 
 The binning is done by `ExGalPrepare.spatial_bin_with_provenance()`, which optionally applies a surface brightness flux filter before binning. The flux filter removes low-SB outer spaxels using one of four modes (`safe`, `transition`, `percentile`, `none`) controlled by `SB_FILTER_MODE` in the config.
 
-After binning, `define_voronoi_bins()` runs Voronoi tessellation on the spatial bin centres, targeting `TARGET_SNR` per bin. If `TARGET_SNR` is `"None"` in the config, it is set to 7.5, 15, 20 or 30, whichever is nearest to the 90th percentile of the S/N of the elements to be binned: below 11.25 gives 7.5, 11.25 to 17.5 gives 15, 17.5 to 25 gives 20, above 25 gives 30.
+After binning, `define_voronoi_bins()` runs Voronoi tessellation on the spatial bin centres, targeting `TARGET_SNR` per bin. If `TARGET_SNR` is `"None"` in the config, it is set to 7.5, 15, 20 or 30, whichever is nearest to the 90th percentile of the real S/N (with shared fibres) of the elements to be binned: below 11.25 gives 7.5, 11.25 to 17.5 gives 15, 17.5 to 25 gives 20, above 25 gives 30.
 
 The `log_rebinning()` step converts the spatial-bin spectra from linear to logarithmic wavelength scale. This is required by pPXF, which fits templates in velocity space (constant log-λ step = constant Δv).
 
@@ -471,7 +506,7 @@ These are the same parameters used by APSOB (see `APSOB_README.md`). They are fo
 | `IFU_params` | str | required | Path to the JSON config file (e.g. `LIFULR11.json`). |
 | `outpath` | str | required | Output directory. |
 | `IFU_config_dir` | str | required | Directory containing LSF-Config files and config templates. |
-| `wlranges` | list or None | `None` | Wavelength ranges per arm. |
+| `wlranges` | list or None | `None` | Wavelength ranges per arm. `None` = the ranges of the mode in `script_params.yaml` (`LIFU_LR_BLUE`, ...), as in a pipeline run. |
 | `aps_ids` | list or None | `None` | Restrict to these APS IDs. |
 | `targsrvy` | list or None | `None` | Survey filter (e.g. `['WA']`). |
 | `targclass` | list or None | `None` | Class filter (e.g. `['GALAXY']`). |
@@ -546,7 +581,7 @@ The JSON config file (`LIFULR11.json`, `LIFUHR11.json`, etc.) controls all scien
 
 `VORONOI=1` enables adaptive Voronoi tessellation, using the **PowerBin** engine (Cappellari 2025) as of v1.9 — see [Section 11](#11-spaxel-weighted-lsf-and-resolution-buckets) for the binning-engine note and the resolution-bucketing mechanism below. `VORONOI=0` treats each spatial bin as its own Voronoi bin. `TARGET_SNR: "None"` triggers automatic derivation from the data. `COVAR_VOR` corrects for spatial noise correlations (Garcia-Benito et al. 2015); set to `0.0` to disable.
 
-**Bins are built on the S/N with shared fibres (IFU cubes).** Neighbouring spaxels share fibres, so the noise of a bin is larger than the quadrature sum of its spaxels by a factor that grows with its size (about 1.3 for 2 spaxels, 3.5 for 50; see [aps_cube_corrections.md](aps_cube_corrections.md)). The binning divides by this factor, computed from the fibre geometry of the field, and `COVAR_VOR` is then not applied. `TARGET_SNR` is the target on this real S/N, and so is `TARGET_SNR_GAL` of the Galactic stage: a number in the settings file is used as it is, and `"None"` gives 7.5, 15, 20 or 30, whichever is nearest to the 90th percentile of the S/N of the elements to be binned: below 11.25 gives 7.5, 11.25 to 17.5 gives 15, 17.5 to 25 gives 20, above 25 gives 30 (`ExGalPrepare.set_target_snr`). Until 2026-12-31 the target was multiplied by `TARGET_SNR_SCALE` (0.375); that setting is gone, and a number chosen for the old scale must be multiplied by 0.375 once by hand. `SNRBIN` in the bin table is the S/N with shared fibres, as before this change. `APS_BIN_COVARIANCE=0` switches both corrections off; the target stays the same number but is then compared with a S/N that counts spaxels as independent, so bins are smaller and reach a lower real S/N than the target.
+**Bins are built on the S/N with shared fibres (IFU cubes).** Neighbouring spaxels share fibres, so the noise of a bin is larger than the quadrature sum of its spaxels by a factor that grows with its size (about 1.3 for 2 spaxels, 3.5 for 50; see [aps_cube_corrections.md](aps_cube_corrections.md)). The binning divides by this factor, computed from the fibre geometry of the field, and `COVAR_VOR` is then not applied. `TARGET_SNR` is the target on this real S/N, and so is `TARGET_SNR_GAL` of the Galactic stage: a number in the settings file is used as it is, and `"None"` gives 7.5, 15, 20 or 30, whichever is nearest to the 90th percentile of the real S/N (with shared fibres) of the elements to be binned: below 11.25 gives 7.5, 11.25 to 17.5 gives 15, 17.5 to 25 gives 20, above 25 gives 30 (`ExGalPrepare.set_target_snr`). Until 2026-12-31 the target was multiplied by `TARGET_SNR_SCALE` (0.375); that setting is gone, and a number chosen for the old scale must be multiplied by 0.375 once by hand. `SNRBIN` in the bin table is the S/N with shared fibres, as before this change. `APS_BIN_COVARIANCE=0` switches both corrections off; the target stays the same number but is then compared with a S/N that counts spaxels as independent, so bins are smaller and reach a lower real S/N than the target.
 
 **Small bins.** A bin whose S/N with shared fibres is below half the target (`ExGalPrepare.SMALL_BIN_FRACTION`) is merged into an adjacent bin, the faintest first, so that a merged bin stays connected. The number merged is printed. Fields with no such bin keep the library's bins unchanged. Where this would leave fewer than three bins (a field so faint that hardly anything reaches the target), it is tried once more with a quarter of the target (`SMALL_BIN_RETRY_FRACTION`); if that still leaves too few, the library's bins are kept. The limit used and the number merged are printed. "Adjacent" means touching (elements one grid step apart, diagonals included); among the touching bins the one with the nearest centre is taken. The two limits (a half and a quarter) were chosen on ten LIFU fields, of which only one needed the second.
 
@@ -594,6 +629,17 @@ If the library's regularisation step fails (it can leave a bin empty when the ta
 ```
 
 Which tie settings of `EMI_FILE` the gas fit uses: `optimised` (default), `aggressive` or `legacy` (`tie_settings_<mode>` of the emission line file; `default` and `custom` are also accepted by `IFUExGalEMIPPXF.runModule_EMIPPXF`). Tied lines share one velocity and dispersion, so the choice changes the number of free gas components. An unknown value stops the patch with an error.
+
+### Bins in which the two arms do not meet
+
+The sky subtraction of L1 can leave a smooth residual that is different in the blue and the red arm. It is far below the noise of a spaxel, but the sum of several hundred faint spaxels shows it
+as a step where the arms are joined. No polynomial follows a step, and pPXF answers with a very broad line profile, up to its limit of 1000 km/s. So the stellar fit of low-resolution bins
+(`IFUExGalPPXF.run_ppxf`) has two safeguards; all other bins have one fit, as before:
+
+1. If data minus fit differs across the join by more than 8 sigma and 20 % of the level (the limits of `aps_utils.arm_overlap_state`), the bin is fitted again on the arm with more fitted pixels.
+2. If the dispersion still ends above 990 km/s, it is fitted once more with twice the degree of the multiplicative polynomial (`MDEG`), and that fit is taken if its dispersion is below the limit.
+
+The log says how many bins were fitted on one arm, and names the bins that stay at the limit. Their dispersion is no measurement. L2 has no column for this: use `SIGMA < 990`.
 
 ### pPXF penalisation (`BIAS_PPXF`)
 

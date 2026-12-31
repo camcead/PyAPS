@@ -159,8 +159,8 @@ def to_grid(values: np.ndarray, aps_ids: np.ndarray, shape: tuple[int, int], fil
 
 
 def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, tellurics=False,
-              vacuum=False, arms_ratio=None, crr=False, fibres=False, skysub=True, pair="TARG"):
-    """(arms, aps_ids) through aps_utils.APSOB: full wavelength range of every file, sky
+              vacuum=False, arms_ratio=None, crr=False, fibres=False, skysub=True, pair="TARG", wlranges=None):
+    """(arms, aps_ids) through aps_utils.APSOB: the range `wlranges` of every file (None: all of it), sky
     subtracted, arms kept apart and their inverse variances not rescaled against each other.
 
     The flux is per fibre beam, as CPS cubes store it: APSOB hands cube spaxels over as flux per spaxel
@@ -176,7 +176,7 @@ def load_arms(infiles, *, sens_corr=True, mask_gaps=True, safe_mask_gaps=True, t
     from PyAPS.aps_utils import APSOB
 
     targs = APSOB(list(infiles), sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
-                  tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio, crr=crr, skysub=skysub,
+                  tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio, crr=crr, skysub=skysub, wlranges=wlranges,
                   join_arms=False, normalize_ivar=False, collapse=False)
     targets = targs.data()
     if not targets:
@@ -220,17 +220,32 @@ def _arm_name(path) -> str:
 
 def flags_for(files, infiles, apsob_flags) -> dict:
     """`apsob_flags` of the cubes `infiles`, for reading other `files` of the same arms (the single exposures behind
-    them): what is given per file (arms_ratio, one number per cube) becomes one number per file, that of its arm."""
-    ratio = apsob_flags.get("arms_ratio")
-    if ratio is None:
-        return dict(apsob_flags)
-    if len(ratio) != len(infiles):
-        raise ValueError(f"arms_ratio has {len(ratio)} values for {len(infiles)} files")
-    known = {_arm_name(path): float(value) for path, value in zip(infiles, ratio)}
-    missing = [str(path) for path in files if _arm_name(path) not in known]
-    if missing:
-        raise ValueError(f"no arms_ratio for the arm of {missing}")
-    return dict(apsob_flags, arms_ratio=[known[_arm_name(path)] for path in files])
+    them): what is given per file (arms_ratio and wlranges, one value per cube) becomes one per file, that of its arm."""
+    out = dict(apsob_flags)
+    for name in ("arms_ratio", "wlranges"):
+        values = apsob_flags.get(name)
+        if values is None:
+            continue
+        if len(values) != len(infiles):
+            raise ValueError(f"{name} has {len(values)} values for {len(infiles)} files")
+        known = {_arm_name(path): value for path, value in zip(infiles, values)}
+        missing = [str(path) for path in files if _arm_name(path) not in known]
+        if missing:
+            raise ValueError(f"no {name} for the arm of {missing}")
+        out[name] = [float(v) if name == "arms_ratio" else v for v in (known[_arm_name(path)] for path in files)]
+    return out
+
+
+def arm_ends(infiles) -> list:
+    """(first, last) wavelength of every file, whatever range of it is read. The line searches leave out a margin at the
+    ends of an arm; it is counted from here, so that a configured range which is narrower is not cut a second time."""
+    out = []
+    for path in infiles:
+        header = fits.getheader(path, 1)
+        k = "3" if int(header["NAXIS"]) == 3 else "1"
+        first, step = float(header["CRVAL" + k]), float(header.get(f"CD{k}_{k}", header.get("CDELT" + k)))
+        out.append((first, first + (int(header["NAXIS" + k]) - 1) * step))
+    return out
 
 
 def _flux_scale(targs, infiles, k: int) -> float:

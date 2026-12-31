@@ -78,6 +78,7 @@ def load_field(infiles, holes=(), spectra=True, **apsob_flags):
               for k in ("SEEINGB", "SEEINGE")]
     F = Field()
     F.shape, F.infiles, F.arms, F.sky_arms = shape, infiles, [], []
+    F.ends = aps_ifu_collapse.arm_ends(order)
     F.pixscale = float(np.sqrt(aps_cube_corrections.spaxel_area_arcsec2(grid)))
     F.diameter = aps_constants.WEAVE_FIBRE_DIAMETER_ARCSEC["LIFU"]
     good_seeing = [s for s in seeing if 0 < s < 10]

@@ -37,10 +37,12 @@ from PyAPS.apsPlot import export as plot_export
 from PyAPS.aps_common_args import note_removed_settings
 from PyAPS.aps_utils import (
     APSOB,
+    configured_wlranges,
     l1_fileinfo,
     makeR,
     none_or_str,
     print_args,
+    ranges_of_setups,
     stack_level,
     str2bool,
 )
@@ -1241,6 +1243,8 @@ def ifu_scriptGEN(infiles, config_file, cat_list=None, aps_ids=None, wlranges=No
     l1_info_blind  = l1_fileinfo(infiles, wlranges=None)
 
     l1_info        = l1_fileinfo(infiles, wlranges=wlranges, arms_ratio = arms_ratio)
+    if wlranges is None:    # not the whole cube: the ends of the arms are not reliable
+        l1_info['wlranges'] = ranges_of_setups(l1_info, conf)
 
     infiles        = l1_info['infiles']
     obsmode        = l1_info['obsmode']
@@ -2424,21 +2428,8 @@ def scriptGen_runner(options=None):
             wlranges.append([float(x) for x in args.wlranges[i].split(",")])
 
     elif args.mod_wlranges:
-        wlranges=[]
-        ### READ Config file
-        conf_tmp = read_yaml_config(args.config_file)
-
-        for i in range(len(args.infiles)):
-            l1_info_i = l1_fileinfo([args.infiles[i]])
-            # generate keys searchable in the confile file. e.g. LIFU_LR_BLUE or MOS_HR_RED
-            key_txt = '_'.join([l1_info_i['mode'],l1_info_i['res_mode'][0],l1_info_i['camera'][0]]).upper().replace(" ", "")
-            try:
-                wlranges.append([float(x) for x in conf_tmp[key_txt].split(",")])
-                print(f'DEBUG: Modified wavelength used.')
-            except:
-                print(f'WARNING: No Modified wavelength range found for the setup: {key_txt}. Using the default range instead.')
-                wlranges.append(l1_info_i['wlranges'][0])
-            del l1_info_i
+        # keys of the config file: MODE_RES_CAMERA, e.g. LIFU_LR_BLUE or MOS_HR_RED
+        wlranges = configured_wlranges(args.infiles, read_yaml_config(args.config_file))
         # update the args.wlranges for further reporting/loggimg
         args.wlranges = wlranges
 

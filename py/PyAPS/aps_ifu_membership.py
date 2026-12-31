@@ -33,12 +33,12 @@ MIN_RING_PIXELS = 30
 class Cube:
     """Flux and variance of every arm on the (ny, nx) grid of the cube."""
 
-    def __init__(self, arms, aps_ids, shape):
+    def __init__(self, arms, aps_ids, shape, ends=None):
         self.shape = shape
         self.arms = []
         position = np.asarray(aps_ids, dtype=int) - 1
         size = shape[0] * shape[1]
-        for wave, flux, ivar in arms:
+        for k, (wave, flux, ivar) in enumerate(arms):
             wave = np.asarray(wave, dtype=np.float64)
             ok = np.isfinite(flux) & np.isfinite(ivar) & (ivar > 0)
             f = np.zeros((size, len(wave)), np.float32)
@@ -47,7 +47,8 @@ class Cube:
             f[position] = np.where(ok, flux, 0.0)
             v[position] = np.where(ok, 1.0 / np.where(ok, ivar, 1.0), 0.0)
             m[position] = ok
-            use = (wave > wave.min() + EDGE) & (wave < min(wave.max() - EDGE, RED_LIMIT))
+            first, last = ends[k] if ends else (wave.min(), wave.max())
+            use = (wave > first + EDGE) & (wave < min(last - EDGE, RED_LIMIT))
             for lo, hi in BAD_RANGES:
                 use &= ~((wave > lo) & (wave < hi))
             self.arms.append((wave, f, v, m, use))

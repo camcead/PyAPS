@@ -82,17 +82,18 @@ FIXED_WAVES_A = {
                (7000.5, 7011.5), (7062.0, 7076.0), (7078.0, 7086.0), (8566.6, 8577.9), (8822.5, 8840.5))}
 
 
-def searched_waves(waves, mode):
+def searched_waves(waves, mode, ends=None):
     """per arm the channels that are searched: not the arm ends, sky lines, fixed instrument wavelengths, nor (LR) what
-    two arms share"""
+    two arms share. `ends`: (first, last) wavelength of the arms (default: of `waves`, which may be a part of them)"""
+    ends = ends or [(wave[0], wave[-1]) for wave in waves]
     out = []
     for a, wave in enumerate(waves):
-        ok = (wave > wave[0] + ARM_TRIM_A) & (wave < wave[-1] - ARM_TRIM_A)
+        ok = (wave > ends[a][0] + ARM_TRIM_A) & (wave < ends[a][1] - ARM_TRIM_A)
         for line in SKY_LINES_A:
             ok &= np.abs(wave - line) > 1.5 * PROFILE_A[mode]
         for lo, hi in FIXED_WAVES_A[mode]:
             ok &= (wave < lo) | (wave > hi)
-        for b, other in enumerate(waves):
+        for b, other in enumerate(ends):
             if mode == "LOWRES" and b != a:
                 ok &= (wave < other[0]) | (wave > other[-1])
         out.append(ok)
@@ -125,7 +126,7 @@ class Residual:
         self.xy = np.column_stack([F.x, F.y])
         self.reach, self.sources = 1.8 * F.fwhm, None
         waves = [w for w, _f, _g in F.arms]
-        for a, (ok, (wave, flux, good)) in enumerate(zip(searched_waves(waves, mode), F.arms)):
+        for a, (ok, (wave, flux, good)) in enumerate(zip(searched_waves(waves, mode, getattr(F, "ends", None)), F.arms)):
             step = abs(wave[1] - wave[0])
             level, _b = ls.continuum(np.where(good, flux, 0), good, step)
             rest = np.where(good & F.use[:, None], flux - level, 0).astype("f4")

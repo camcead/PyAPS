@@ -41,6 +41,7 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
 - *New meaning:* `seg3d` now switches the new search. In 2.0 it switched the search on the cube.
 - *Changed value:* LIFU `seg2d_white_src` `weave` -> `APS`, `seg3d` `True` (new meaning); mIFU `seg2d_extract` and `seg2d_exclude_ctarg` `False`;
   high resolution `LMAX_EMI` 6400 -> 8600.
+- IFU runs without `--wlranges` use the ranges of the mode in the script parameters.
 - `TARGET_SNR` and `TARGET_SNR_GAL` are the real S/N of a bin. Automatic values: 7.5, 15, 20 or 30 (2.0: 20, 30 or 40, on a S/N that took neighbouring spaxels as independent).
 - *Removed:* every other `seg3d_*` key. What they set is switched in the code only (`aps_ifu_prepare.CUBE_SEG3D`, off).
 - *Named in the record below but in no release, and not settings any more:* `seg2d_region`, `seg2d_mode`, `seg2d_aps_thresh`, `seg2d_deblend_mode`,
@@ -49,6 +50,37 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
 
 **To do when updating:** products of LIFU fields, and all products with emission lines, made before must not be mixed with new ones. Bring the new keys into
 `configs/script_params.yaml` (`doc/CONFIGURATION.md`); an old file works too.
+
+### Changed (IFU: signal-to-noise of spaxels and bins, 2026-12-31; doc/aps_ifu_ExGal.md, 5.2.1)
+
+- **Why:** the S/N of a spaxel was the mean flux over the rms error of its spectrum. A few pixels with very large errors (blue end, sky lines) set the noise, so the S/N was too low, most in high
+  resolution with its short ranges, and bins became larger than the target asks for.
+- **Now:** the spectrum is cut into blocks of 50 pixels; the medians of flux and variance in the blocks are added with inverse-variance weights that are the same for all spaxels of a patch (`aps_ifu_snr`).
+  The S/N of a bin is still sum(signal) / sqrt(sum(noise^2)) / shared-fibre factor. Used in ExGal, Gal and the cube preview, for LIFU and mIFU. MOS is not changed.
+- **The automatic target** is the value of 7.5, 15, 20, 30 nearest to the 90th percentile of the S/N *with shared fibres*, the quantity the bins are judged by. Before, the percentile was taken without that factor, which
+  is about 1.8 for elements of 4 spaxels.
+- **Effect:** compared with the scatter round the fits, the S/N of a bin is now right in low resolution (0.97-0.99, before 0.68-0.73) and 0.84-0.86 in high resolution (before 0.68-0.70), where the
+  pipeline errors are larger than the scatter. The S/N of a spaxel rises by 1.6 (LR) and 1.3 (HR) in the median. Bins no longer overshoot the target, so there are more of them: 13 development fields, nearly all with target 7.5, have
+  1626 instead of 809 bins, and 8 bright ones 9542 instead of 2933. The target changes in few patches (3 up, 3 down of 18 bright ones). In a nebula the S/N is now that of the continuum, not of the lines, and can be lower than before.
+  `MIN_SNR` keeps slightly more spaxels. **IFU_ExGal takes 1.5 to 2.5 times longer** in fields that get two or three times the bins; a bright field can have over 3000 bins. To have fewer, set `TARGET_SNR`.
+- The spectra of a bin are added as before. Weighted sums and the rejection of outliers were tested: they lose flux or change the velocity field for at most 9 % more S/N. The comparison is in the documentation.
+- Tests: `tests/test_ifu_snr.py`, `tests/test_ifu_binning.py`.
+
+### Fixed (IFU: the wavelength ranges of the mode are used everywhere, 2026-12-31)
+
+- The ranges in `script_params.yaml` (`LIFU_LR_BLUE`, ...) were not used by the white image, the noise maps and the line searches of seg2d and seg3d, which took the whole cube with its unreliable ends, nor by any run
+  without `--wlranges`. Now they are used by all of these. A run without `--wlranges` takes the ranges of its mode (IFU only, also `ifu_ExGal`, `ifu_Gal`, the L1 preview and the cube preview from Python) and says so in the log.
+- No other wavelengths are cut. The margin that the line searches leave at the ends of an arm is counted from the end of the arm in the file, not from the range.
+- Low-resolution fields keep their patches. In high resolution the noise at the ends of the arms was large enough to raise the detection thresholds: a nebula has more sources in white light and fewer weak ones from `seg3d`.
+- Tests: `tests/test_ifu_wlranges.py`.
+
+### Fixed (IFU: stellar dispersion at 1000 km/s in faint outer bins, 2026-12-31; doc/aps_ifu_ExGal.md)
+
+- **Cause:** L1 sky subtraction can leave a smooth residual that is different in the two low-resolution arms. In the sum of hundreds of faint spaxels it is a step where the arms are joined, and pPXF follows it with a very broad line profile.
+- **Now:** a bin with such a step is fitted on one arm, and a bin that still ends at the limit once more with twice the `MDEG`. All other bins keep their fit. In the development field with the fault, 9 of the 10 bins at the limit are cured. In 37 of 209 bins of its galaxy the fit uses one arm; the good ones among them change by 2 km/s in velocity and
+  4 km/s in dispersion (median), and H-alpha does not change.
+  Bins that stay at the limit are named in the log; there is no new column in L2.
+- Tests: `tests/test_ifu_arm_join_fit.py`.
 
 ### Fixed (line strengths: the age and metallicity fit gave nothing on NumPy 2.5, 2026-12-31)
 
@@ -62,6 +94,7 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
   below 11.25 it is 7.5, to 17.5 it is 15, to 25 it is 20, above it is 30. The S/N of a bin includes the shared fibres. A number in `TARGET_SNR` or `TARGET_SNR_GAL` is used as it is.
   LIFU and mIFU, ExGal and Gal, and the cube preview use the same rule.
 - `TARGET_SNR_SCALE` is removed from the code and all settings files. In an older file it is named in the log and ignored. **A number written for the old scale must be changed by hand:** times 0.375 gives the same bins.
+- The numbers here are before the new S/N of the spaxels (the entry above), with which most patches get more bins.
 - Faint patches (target 7.5) keep their bins. Bright ones get fewer bins with a higher S/N, because their target was 7.5 to 15 and is now 15 to 30: in bright LIFU fields large patches
   went from 598, 463, 1031 and 997 bins to 212, 169, 545 and 384, with a median S/N of 23, 24, 27 and 14 before and 35, 34, 55 and 22 now. Small bright patches (about 50 arcsec^2) can end with one or two bins
   (10 to 1, 11 to 2, 12 to 1, 23 to 2 bins). No patch failed that did not fail before. To keep more bins in such a field, set `TARGET_SNR`.

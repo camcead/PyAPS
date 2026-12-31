@@ -223,7 +223,7 @@ in a single run.
 
 ### What it does
 
-1. Collapses the IFU cube to a white-light image (flux summed over all wavelengths)
+1. Collapses the IFU cube to a white-light image (weighted sum over the wavelength ranges of the mode in `script_params.yaml`)
 2. Runs 2D segmentation on the white-light image to detect all extended
    sources in the field
 3. Fits an elliptical aperture to each detected source

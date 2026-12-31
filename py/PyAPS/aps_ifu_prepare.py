@@ -50,6 +50,7 @@ from PyAPS.aps_rvs import proc_rvs
 from PyAPS.aps_utils import (
     NoSpectraError,
     APSOB,
+    ifu_wlranges,
     read_l1_collapse,
     apply_redshift_to_fwhm_corrected,
     aps_ids_class,
@@ -1370,7 +1371,8 @@ class ifu_seg2d ():
         if centres and len(layers) > len(centres):
             try:
                 arms, aps_ids = aps_ifu_collapse.load_arms(self.infiles, **self.white_flags)
-                cube = aps_ifu_membership.Cube(arms, aps_ids, self.segmap.shape)
+                cube = aps_ifu_membership.Cube(arms, aps_ids, self.segmap.shape,
+                                               aps_ifu_collapse.arm_ends(self.infiles))
                 aps_ifu_membership.classify(cube, self.segmap, layers, centres, np.isfinite(result['white']),
                                             result['pixscale'])
                 del arms, cube
@@ -2943,6 +2945,7 @@ def ifu_worker_prepare(
     # ------------------------------------------------------------------
     # 0. Basic guards
     # ------------------------------------------------------------------
+    wlranges = ifu_wlranges(infiles, wlranges)
     # First of all: whatever happens below, ExGal and Gal must not find the patch files of an earlier run.
     if patch_file is None:
         aps_ifu_patch_status.remove_old_patch_files(outpath, headname)
@@ -3051,7 +3054,7 @@ def ifu_worker_prepare(
             mode=seg2d_mode,
             false_rate=seg2d_false_rate,
             white_flags=dict(sens_corr=sens_corr, mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps,
-                             tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio),
+                             tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio, wlranges=wlranges),
             search_gaia=seg2d_search_gaia,
             extract=seg2d_extract,
             mask_stars=seg2d_mask_stars,
@@ -3099,7 +3102,7 @@ def ifu_worker_prepare(
             try:
                 aps_ifu_beam.run(infiles, outpath, headname, beam=seg2d_beam, sens_corr=sens_corr,
                                  mask_gaps=mask_gaps, safe_mask_gaps=safe_mask_gaps, tellurics=tellurics,
-                                 vacuum=vacuum, arms_ratio=arms_ratio)
+                                 vacuum=vacuum, arms_ratio=arms_ratio, wlranges=wlranges)
             except Exception as exc:     # a measurement beside the products: they are made without it
                 print("WARNING: the fibre noise and point-source step failed: %s: %s" % (type(exc).__name__, exc))
 
@@ -3227,7 +3230,7 @@ def ifu_worker_prepare(
                 [r for a in area_regions if a.get("region") is not None for r in (a["region"], *a.get("parts", ()))],
                 getattr(ifu_seg2d_out, "star_discs", ()), holes,
                 objects=[a["region"] for a in area_regions if a.get("smooth") and a.get("region") is not None], sens_corr=sens_corr, mask_gaps=mask_gaps,
-                safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio)
+                safe_mask_gaps=safe_mask_gaps, tellurics=tellurics, vacuum=vacuum, arms_ratio=arms_ratio, wlranges=wlranges)
             if residual_list is not None:
                 moved = aps_ifu_seg3d_residual.join_parts(residual_list, ifu_seg2d_out.patch_table, area_regions)
 

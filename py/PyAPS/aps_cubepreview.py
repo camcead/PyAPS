@@ -28,10 +28,10 @@ from astropy_healpix import HEALPix
 import astropy.units as u
 
 from PyAPS.aps_ifu_prepare import read_ascii_patchfile
-from PyAPS.aps_utils import APSOB, none_or_str, str2bool, l1_fileinfo, print_args
+from PyAPS.aps_utils import APSOB, ifu_wlranges, none_or_str, str2bool, l1_fileinfo, print_args
 from PyAPS.aps_common_args import build_common_parser, resolve_common_args
 from PyAPS import aps_constants
-from PyAPS import ExGalPrepare, ExGalutil, IFUExGalPrepare
+from PyAPS import ExGalPrepare, ExGalutil, IFUExGalPrepare, aps_ifu_snr
 
 # Constants
 Clight = 299792.458  # km/s
@@ -55,7 +55,7 @@ class CubePreview:
         self.patch_id = patch_id
         self.config_file = config_file
         self.outpath = Path(outpath)
-        self.wlranges = wlranges
+        self.wlranges = ifu_wlranges(infiles if isinstance(infiles, (list, tuple)) else [infiles], wlranges)
         self.aps_ids = aps_ids
         self.targsrvy = targsrvy
         self.targclass = targclass
@@ -338,23 +338,9 @@ class CubePreview:
             ivar_tgs = targs[tgs_indx].spectra[0].ivar
             ivar_mask_value = 1.0 / (large_error**2)
             mask_tgs = (ivar_tgs <= 10 * ivar_mask_value)
-            nomask_tgs = (ivar_tgs > 10 * ivar_mask_value)
             ivar_tgs[mask_tgs] = ivar_mask_value
             espec_tgs = 1. / (ivar_tgs**0.5)
             self.cube['error'][:, ntgs] = espec_tgs
-            
-            # Calculate SNR - same as ifu_ExGal
-            self.cube['signal'][ntgs] = np.nanmean(
-                targs[tgs_indx].spectra[0].flux[nomask_tgs], axis=0
-            )
-            self.cube['noise'][ntgs] = np.sqrt(
-                np.nanmean(espec_tgs[nomask_tgs]**2, axis=0)
-            )
-            
-            if self.cube['noise'][ntgs] > 0.0:
-                self.cube['snr'][ntgs] = self.cube['signal'][ntgs] / self.cube['noise'][ntgs]
-            else:
-                self.cube['snr'][ntgs] = 0.0
             
             # ===== POSITIONS WITH SPHERICAL PROJECTION CORRECTION =====
             # Calculate angular offsets in degrees
@@ -381,6 +367,10 @@ class CubePreview:
             )
             self.cube['healpix'][ntgs] = hp.skycoord_to_healpix(coord)
         
+        # S/N of the spaxels, as ifu_ExGal
+        self.cube['signal'], self.cube['noise'], self.cube['snr'] = aps_ifu_snr.spaxel_signal_noise(
+            self.cube['spec'], self.cube['error'], targs[0].spectra[0].wave)
+
         # De-redshift spectra - same as ifu_ExGal
         self.cube['wave'] = targs[0].spectra[0].wave / (1 + self.z)
         
@@ -501,9 +491,9 @@ class CubePreview:
             return None
         
         elements = self.spatial_bins if self.spatial_bins is not None else self.cube
-        ExGalPrepare.set_target_snr(self.configs, elements['snr'])
         shared = ExGalPrepare.bin_snr_setup(self.configs, self.infiles,
-                                            elements['aps_ids' if self.spatial_bins is not None else 'aps_id'])
+                                            elements['aps_ids' if self.spatial_bins is not None else 'aps_id'],
+                                            snr=elements['snr'])
         print(f"Target SNR: {self.configs['TARGET_SNR']}")
         
         # Generate headname for this patch

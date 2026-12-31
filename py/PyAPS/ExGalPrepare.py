@@ -111,10 +111,15 @@ def find_nearest_snr(reference_values, value):
     return min(reference_values, key=lambda x: abs(x - value))
 
 
+def is_automatic(target):
+    """a target of the settings file that is to be chosen from the data"""
+    return str(target).replace(" ", "").lower() in ("none", "null", "")
+
+
 def set_target_snr(configs, snr, key="TARGET_SNR"):
     """``configs[key]``: a number stays as it is; "None" becomes the value of REFERENCE_SNR nearest to the 90th percentile
     of `snr`, the S/N of the elements to be binned: below 11.25 -> 7.5, to 17.5 -> 15, to 25 -> 20, above -> 30."""
-    if str(configs[key]).replace(" ", "").lower() in ["none", "null", ""]:
+    if is_automatic(configs[key]):
         bright = float(np.nanquantile(snr, 0.9))
         configs[key] = find_nearest_snr(REFERENCE_SNR, bright)
         print(f"{key} auto-set to {configs[key]} (90th percentile of the S/N: {bright:.1f})")
@@ -1797,26 +1802,36 @@ def vorbin_colormap(n_colors, seed=42, verbose=False):
     return colormap
 
 
-def bin_snr_setup(configs, infiles, aps_ids, target_key="TARGET_SNR"):
+def bin_snr_setup(configs, infiles, aps_ids, target_key="TARGET_SNR", snr=None):
     """Prepare the Voronoi binning of cube spaxels on the real S/N, which allows for shared fibres.
 
     aps_ids : the elements to be binned, one APS_ID each or a list of APS_IDs each (spatial pre-binning).
-    Returns the keyword arguments for define_voronoi_bins; ``configs[target_key]`` is the target on that S/N and is not
-    changed. Nothing is returned without a positive number as target, and with ``APS_BIN_COVARIANCE=0``: the same target
+    snr : their S/N with spaxels counted as independent. With it, a target of "None" is set here (set_target_snr) from the real
+    S/N of the elements, the quantity the target is compared with; an element of 4 spaxels has about 1.8 times less than `snr`.
+    Returns the keyword arguments for define_voronoi_bins; a number in ``configs[target_key]`` is the target on that S/N and is
+    not changed. Nothing is returned without a positive number as target, and with ``APS_BIN_COVARIANCE=0``: the same target
     is then met by a S/N that counts spaxels as independent, so bins are smaller and their real S/N is lower.
     """
     if os.environ.get("APS_BIN_COVARIANCE", "").strip().lower() in ("0", "false", "off", "no"):
+        if snr is not None:
+            set_target_snr(configs, snr, target_key)
         return {}
+    groups = [np.atleast_1d(a) for a in aps_ids]
+    n_raw = np.array([len(g) for g in groups])
+    eta_of_n = None
+    if snr is not None and is_automatic(configs.get(target_key)):
+        eta_of_n = aps_cube_corrections.eta_by_size(infiles[0], np.concatenate(groups))
+        set_target_snr(configs, np.asarray(snr, float) / np.array([eta_of_n(max(n, 1)) for n in n_raw]), target_key)
     try:
         configured = float(configs[target_key])
     except (KeyError, TypeError, ValueError):
         return {}
     if not configured > 0:
         return {}
-    groups = [np.atleast_1d(a) for a in aps_ids]
-    eta_of_n = aps_cube_corrections.eta_by_size(infiles[0], np.concatenate(groups))
+    if eta_of_n is None:
+        eta_of_n = aps_cube_corrections.eta_by_size(infiles[0], np.concatenate(groups))
     print(f"Voronoi binning on the S/N with shared fibres: target {configured:g}")
-    return dict(eta_of_n=eta_of_n, n_raw=np.array([len(g) for g in groups]))
+    return dict(eta_of_n=eta_of_n, n_raw=n_raw)
 
 
 def _powerbin(powerbin, xy, capacity_spec, target_capacity, pixelsize):

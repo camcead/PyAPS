@@ -51,24 +51,76 @@ def workerPPXF(inQueue, outQueue):
     and multiprocessing.Process.
     """
     for templates, bin_data, noise, velscale, start, goodpixels_ppxf, nmoments,\
-        adeg, mdeg, offset, velscale_ratio, error_limit, nsims, nbins, lam, lam_template, i, bias\
+        adeg, mdeg, offset, velscale_ratio, error_limit, nsims, nbins, lam, lam_template, i, bias, join, redshift\
         in iter(inQueue.get, 'STOP'):
 
         sol, bestfit, optimal_template, mc_results, formal_error, goodpixels_ppxf = \
-          run_ppxf(templates, bin_data, noise, velscale, start, goodpixels_ppxf, error_limit, nmoments, adeg, mdeg, offset, velscale_ratio, nsims, nbins, lam, lam_template, i, bias=bias)
+          run_ppxf(templates, bin_data, noise, velscale, start, goodpixels_ppxf, error_limit, nmoments, adeg, mdeg, offset, velscale_ratio, nsims, nbins, lam, lam_template, i, bias=bias, join=join, redshift=redshift)
 
         outQueue.put(( i, sol, bestfit, optimal_template, mc_results, formal_error, goodpixels_ppxf ))
 
 
+#: the dispersion of pPXF ends at 1000 km/s: a value above this one is no measurement
+SIGMA_LIMIT = 990.0
+#: A (observed) on each side of the join of two arms where the fit and the data are compared
+JOIN_WINDOW = 60.0
+
+
+def arm_join(ranges, redshift):
+    """(end of the blue arm alone, start of the red arm alone) in rest-frame A for two arms that overlap or touch, else None.
+    `ranges` : [lmin, lmax] of the arms of the run, observed."""
+    if ranges is None or len(ranges) != 2:
+        return None
+    blue, red = sorted([float(v) for v in r] for r in ranges)
+    if red[0] > blue[1] or red[1] <= blue[1]:           # a gap (high resolution): the level across it is not known
+        return None
+    return red[0] / (1 + redshift), blue[1] / (1 + redshift)
+
+
+def one_arm_pixels(lam, flux, error, bestfit, goodpixels, join, redshift):
+    """The goodpixels of one arm when the arms do not meet in this bin, else None.
+
+    The sky subtraction can leave a smooth residual that is different in the two arms, positive or negative. It is far below the
+    noise of a spaxel, so the test of APSTARG.join_arms cannot see it, but in the sum of a large faint bin it is a step at the
+    join, which no polynomial follows and which the fit then answers with a very broad line profile.
+
+    Compared is data minus fit in JOIN_WINDOW on both sides, so a break of the galaxy itself at that wavelength is no step.
+    It counts when it is significant (bad_overlap_nsigma) and above bad_overlap_epsilon of the level, the limits of
+    aps_utils.arm_overlap_state. The arm with more of the fitted pixels is kept: the kinematics need no more than one."""
+    width = JOIN_WINDOW / (1 + redshift)
+    good = np.zeros(len(lam), dtype=bool)
+    good[goodpixels] = True
+    left = good & (lam >= join[0] - width) & (lam < join[0])
+    right = good & (lam > join[1]) & (lam <= join[1] + width)
+    if min(left.sum(), right.sum()) < aps_constants.bad_overlap_min_pixels:
+        return None
+    level, offset, variance = [], [], 0.0
+    for side in (left, right):
+        rest = flux[side] - bestfit[side]
+        offset.append(np.median(rest))
+        level.append(abs(np.median(flux[side])))
+        scatter = max(1.4826 * np.median(np.abs(rest - offset[-1])), np.median(error[side]))
+        variance += (1.2533 * scatter) ** 2 / side.sum()
+    step = abs(offset[0] - offset[1])
+    if not (step > aps_constants.bad_overlap_nsigma * np.sqrt(variance)
+            and step > aps_constants.bad_overlap_epsilon * max(level)):
+        return None
+    blue, red = goodpixels[lam[goodpixels] < join[0]], goodpixels[lam[goodpixels] > join[1]]
+    return blue if len(blue) >= len(red) else red
+
+
 def run_ppxf( templates, log_bin_data, log_bin_error, velscale, start, goodpixels, error_limit, nmoments, adeg, mdeg,\
-        offset, velscale_ratio, nsims, nbins, lam, lam_template, i, bias=None):
+        offset, velscale_ratio, nsims, nbins, lam, lam_template, i, bias=None, join=None, redshift=0.0):
     """
     Calls the penalised Pixel-Fitting routine from Cappellari & Emsellem 2004
     (ui.adsabs.harvard.edu/?#abs/2004PASP..116..138C;
     ui.adsabs.harvard.edu/?#abs/2017MNRAS.466..798C), in order to determine the
     stellar kinematics. ``bias`` is the penalisation of the main fit (config key
     BIAS_PPXF, see ExGalutil.ppxf_bias); None = pPXF's own default. The Monte-Carlo
-    simulations keep bias=0.
+    simulations keep bias=0. ``join`` (arm_join): where two arms meet; a bin in which they do not is fitted again on
+    one arm (one_arm_pixels). A bin whose dispersion ends at the limit of pPXF is fitted once more with a multiplicative
+    polynomial of twice the degree, which follows a smooth residual of the sky; that fit is taken when its dispersion is
+    below the limit. All other bins have one fit, as before.
     """
     ExGalutil.printProgress( i, nbins, barLength=50 )
 
@@ -85,9 +137,21 @@ def run_ppxf( templates, log_bin_data, log_bin_error, velscale, start, goodpixel
         goodpixels = goodpixels[goodpix_idx]
 
         # Call PPXF
-        pp = ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels=goodpixels, plot=False, \
-                    quiet=True, moments=nmoments, degree=adeg, mdegree=mdeg, velscale_ratio=velscale_ratio, lam=lam, lam_temp=lam_template,
-                    bias=bias)
+        def fit(pixels, mdegree):
+            return ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels=pixels, plot=False, \
+                        quiet=True, moments=nmoments, degree=adeg, mdegree=mdegree, velscale_ratio=velscale_ratio, lam=lam, lam_temp=lam_template,
+                        bias=bias)
+
+        pp = fit(goodpixels, mdeg)
+        if join is not None:
+            arm = one_arm_pixels(lam, log_bin_data, log_bin_error, pp.bestfit, goodpixels, join, redshift)
+            if arm is not None and len(arm) > 0:
+                goodpixels = arm
+                pp = fit(goodpixels, mdeg)
+        if pp.sol[1] > SIGMA_LIMIT and mdeg > 0:
+            again = fit(goodpixels, 2 * mdeg)
+            if again.sol[1] < SIGMA_LIMIT:
+                pp, mdeg = again, 2 * mdeg
 
         # Make the unconvolved optimal stellar template
         normalized_weights = pp.weights / np.sum( pp.weights )
@@ -454,6 +518,9 @@ def runModule_PPXF(nthreads, configs, velscale, LSF_Data, LSF_Templates, outdir,
     if bias is not None:
         print(">>> pPXF penalisation (bias) of the kinematics fit: BIAS_PPXF = %g" % bias)
 
+    # Where the two arms meet, in the rest frame of the spectra
+    join = arm_join(configs.get('orig_wlranges'), Z_IN) if configs.get('stitched') else None
+
     # Initial guesses
     start = np.zeros((nbins,2))
     if os.path.isfile(outdir+rootname+'_ppxf-guess.fits') == True:
@@ -507,7 +574,7 @@ def runModule_PPXF(nthreads, configs, velscale, LSF_Data, LSF_Templates, outdir,
         for i in range(nbins):
             inQueue.put( ( templates_lookup[i], bin_data[:,i], noise[:,i], velscale, start[i,:], goodpixels_ppxf,\
                             configs['MOM'], configs['ADEG'], configs['MDEG'], offset, velscale_ratio,\
-                            error_limit, nsims, nbins, np.exp(logLam),np.exp(logLam_template), i, bias) )
+                            error_limit, nsims, nbins, np.exp(logLam),np.exp(logLam_template), i, bias, join, Z_IN) )
 
         # now get the results with indices
         ppxf_tmp = [outQueue.get() for _ in range(nbins)]
@@ -553,11 +620,25 @@ def runModule_PPXF(nthreads, configs, velscale, LSF_Data, LSF_Templates, outdir,
               mc_results[i,:configs['MOM']], formal_error[i,:configs['MOM']],goodpixels_bin = run_ppxf\
                 (templates_lookup[i], bin_data[:,i], noise[:,i], velscale, start[i,:], goodpixels_ppxf,\
                 error_limit, configs['MOM'], configs['ADEG'], configs['MDEG'], offset, velscale_ratio,\
-                nsims, nbins,np.exp(logLam), np.exp(logLam_template), i, bias=bias)
+                nsims, nbins,np.exp(logLam), np.exp(logLam_template), i, bias=bias, join=join, redshift=Z_IN)
 
             # given that size of ppxf_goodpixels could be different than other arrays here
             ppxf_goodpixels[i,0:len(goodpixels_bin)] = goodpixels_bin
         ExGalutil.prettyOutput_Done("Running PPXF in serial mode", progressbar=True)
+
+    if join is not None:
+        fitted = np.exp(logLam)[np.where(ppxf_goodpixels >= 0, ppxf_goodpixels, 0).astype(int)]
+        seen = np.exp(logLam)[goodpixels_ppxf]
+        both = (seen < join[0]).any() and (seen > join[1]).any()
+        fitted = np.where(ppxf_goodpixels >= 0, fitted, np.nan)
+        single = np.sum(~((fitted < join[0]).any(axis=1) & (fitted > join[1]).any(axis=1))) if both else 0
+        if single:
+            print("             %d of %d bins fitted on one arm: the arms do not meet there" % (single, nbins))
+            logging.warning("%d of %d bins fitted on one arm: the arms do not meet there", single, nbins)
+    at_limit = np.where(ppxf_result[:, 1] > SIGMA_LIMIT)[0]
+    if len(at_limit):
+        print("             WARNING: the stellar dispersion is at the limit of pPXF, no measurement, in bins " + str(at_limit))
+        logging.warning("stellar dispersion at the limit of pPXF in bins %s", at_limit)
 
     print("             Running PPXF on %s spectra took %.2fs using %i cores" % (nbins, time.time() - start_time, nthreads))
     logging.info("Running PPXF on %s spectra took %.2fs using %i cores" % (nbins, time.time() - start_time, nthreads))

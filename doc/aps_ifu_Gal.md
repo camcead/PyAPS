@@ -194,6 +194,8 @@ Where the data are sharper than the templates the model cannot be matched; the l
 
 `lsf_values` above is the single global curve — as of v1.9 this is only what RVS/FERRE fall back to when `spaxel_weighted_lsf` is off (or for any bin `bucket_lsf_for_voronoi_bins` couldn't assign a real bucket to). When it's on (the default — see [Section 11](#11-configuration-file-reference)'s `SPAXEL_WEIGHTED_LSF` entry, and `aps_ifu_ExGal.md`'s own [Section 11](../aps_ifu_ExGal.md#11-spaxel-weighted-lsf-and-resolution-buckets) for the full mechanism, identical here), `ifu_Gal_prepare` also builds `bin_to_bucket`/`lsf_by_bucket` the same way `ifu_ExGal_prepare` builds `bin_to_bucket`/`LSF_Data_by_bucket` — the one difference is that RVS/FERRE consume plain evaluated arrays (matching `lsf_values`'s own convention), not callables, so each bucket's curve is evaluated on `gal_targ["wave"]` once up front rather than passed as a function.
 
+Signal, noise and S/N of the spaxels are those of ExGal (`aps_ifu_snr`, [aps_ifu_ExGal.md](aps_ifu_ExGal.md), 5.2.1), and so is the choice of `TARGET_SNR_GAL` when it is `"None"`.
+
 ### 6.4 Adaptive MIN_SNR for Gal
 
 `adaptive_min_snr()` is called with **hardcoded** Gal-specific parameters rather than reading them from the config:
@@ -562,7 +564,7 @@ These are identical to the ExGal module. See `aps_ifu_exgal_README.md` Section 9
 | `IFU_params` | str | required | Use the **Gal** config (e.g. `LIFULR11_GAL.json`) |
 | `outpath` | str | required | |
 | `IFU_config_dir` | str or None | `None` | Same ExGal configs dir — contains LSF files |
-| `wlranges` | list or None | `None` | Same as ExGal |
+| `wlranges` | list or None | `None` | Same as ExGal: `None` = the ranges of the mode in `script_params.yaml` |
 | `aps_ids` | list or None | `None` | Same as ExGal |
 | `targsrvy` | list or None | `None` | Same as ExGal |
 | `targclass` | list or None | `None` | Same as ExGal |
