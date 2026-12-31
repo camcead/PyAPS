@@ -6,7 +6,7 @@ All notable changes to PyAPS are documented here. The format follows
 
 ## [2.1.0] - unreleased (2.1.0rc1)
 
-All changes since 2.0. The summary says what differs with the shipped settings; the record below has every change with its date and reason.
+The release candidate runs in the WEAVE production pipeline since 2026-12-31, with the settings files as shipped. All changes since 2.0. The summary says what differs with the shipped settings; the record below has every change with its date and reason.
 
 ### Summary
 
