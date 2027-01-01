@@ -51,6 +51,23 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
 **To do when updating:** products of LIFU fields, and all products with emission lines, made before must not be mixed with new ones. Bring the new keys into
 `configs/script_params.yaml` (`doc/CONFIGURATION.md`); an old file works too.
 
+### Fixed (IFU: stellar kinematics that stopped at a wrong solution, and their errors, 2027-01-01; doc/aps_ifu_ExGal.md)
+
+- **Cause:** with a narrow line profile the search of pPXF, which starts at 200 km/s, could stop with h3 or h4 at its limit of 0.3 although another solution fits far better. In synthetic low-resolution galaxies with
+  a dispersion of 80 km/s most bins gave 53 km/s. The Monte Carlo fits of good bins stopped there too now and then, so the quoted error of `SIGMA` was up to ten times too large (11 instead of 1.2 km/s).
+- **Now:** a fit, also of the simulations, that ends with h3 or h4 above 0.295 is repeated from the velocity and dispersion of a fit without h3 and h4, and the one with the lower chi^2 is taken. Other fits do not change.
+- **He I 5876** in emission is left out of the stellar fit in the bins that show it (5 sigma and 5 % of the continuum). It is next to Na D and was always in the fit. With an H-beta equivalent width of 60 A it moved the velocity of a synthetic high-resolution galaxy by
+  13 km/s and its dispersion from 150 to 105 km/s. Spectra without the line keep all their pixels. `PPXF_MASK_EMISSION: 0` switches this off as well.
+- The stellar fit of MOS has the same two properties and is not changed here.
+- Tests: `tests/test_ifu_arm_join_fit.py`.
+
+### Fixed (LIFU: sources behind a galaxy counted as part of it, 2027-01-01; doc/aps_ifu_seg3d_residual.md)
+
+- **Cause:** a source of emission lines in or beside a galaxy is part of it when the galaxy shows one of its lines. The galaxy's spectrum is a mean of hundreds of fibres with so little noise that the rest of a sky line, or a masked channel, counted as a line: at wavelengths without
+  any line the test said yes in one of four cases. It also took any line of the galaxy within 500 km/s.
+- **Now:** what the dedicated sky fibres show is taken off, its scatter between their bundles is part of the error, masked channels do not count, and the line must lie within 200 km/s. Used by seg2d and seg3d (`aps_ifu_linesearch.shows_line`).
+- Tests: `tests/test_ifu_sources.py`.
+
 ### Changed (IFU: signal-to-noise of spaxels and bins, 2026-12-31; doc/aps_ifu_ExGal.md, 5.2.1)
 
 - **Why:** the S/N of a spaxel was the mean flux over the rms error of its spectrum. A few pixels with very large errors (blue end, sky lines) set the noise, so the S/N was too low, most in high

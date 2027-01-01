@@ -628,9 +628,15 @@ def is_part(R, source, region):
     """whether a source inside an object belongs to it: the object shows one of its two best lines at the same wavelength, away from the
     source. No redshift and no line list. Where too little of the object is left to tell, it does"""
     fibres = ls.fibres_of(R.F, region, source["x"], source["y"])
-    arms = [(R.arms[q["arm"]], q) for q in source["lines"][:2]]
-    return len(fibres) < 10 or any(ls.shows_line(A["rest"], A["ok"], A["wave"], int(np.argmin(np.abs(A["wave"] - q["wave"]))), fibres)
-                                   for A, q in arms)
+    if len(fibres) < 10:
+        return True
+
+    def shown(q):
+        arm = R.arms[q["arm"]]
+        if "sky" not in arm:
+            arm["sky"] = ls.sky_lines(ls.dark_fibres(R.F, q["arm"]), src.sky_bundles(R.F)) if len(R.F.sky_arms) else (0.0, 0.0)
+        return ls.shows_line(arm["rest"], arm["ok"], arm["wave"], int(np.argmin(np.abs(arm["wave"] - q["wave"]))), fibres, arm["sky"])
+    return any(shown(q) for q in source["lines"][:2])
 
 
 def run(infiles, headname, outpath, regions, stars=(), holes=0.0, objects=(), **apsob_flags):

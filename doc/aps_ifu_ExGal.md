@@ -630,6 +630,14 @@ If the library's regularisation step fails (it can leave a bin empty when the ta
 
 Which tie settings of `EMI_FILE` the gas fit uses: `optimised` (default), `aggressive` or `legacy` (`tie_settings_<mode>` of the emission line file; `default` and `custom` are also accepted by `IFUExGalEMIPPXF.runModule_EMIPPXF`). Tied lines share one velocity and dispersion, so the choice changes the number of free gas components. An unknown value stops the patch with an error.
 
+### Fits that stop at a wrong solution, and He I 5876
+
+pPXF keeps h3 and h4 within ±0.3. With a narrow line profile a search that starts at 200 km/s can stop with one of them at that limit and a wrong dispersion, although chi^2 is far lower elsewhere. So a fit that ends with
+h3 or h4 above 0.295 is repeated from the velocity and dispersion of a fit without the two, and the fit with the lower chi^2 is taken (`fit_moments`). This holds for the Monte Carlo fits too, whose scatter is the quoted error.
+
+He I 5876 is not in the mask of the emission lines, because the mask would hide part of stellar Na D in galaxies without gas. Where the spectrum of a bin shows it in emission (5 sigma and 5 % of the continuum above the fit), the pixels within
+400 km/s of it are left out and the bin is fitted again (`without_helium`).
+
 ### Bins in which the two arms do not meet
 
 The sky subtraction of L1 can leave a smooth residual that is different in the blue and the red arm. It is far below the noise of a spaxel, but the sum of several hundred faint spaxels shows it
@@ -699,7 +707,7 @@ The calibration gives the FWHM (Å) against *observed* wavelength; the spectra a
 | `EMI_FLUX_ABSOLUTE` | `1` | `FLUX_<line>`: line flux integrated over observed wavelength, in the unit of the spectrum times Å. Like the spectrum it is corrected for Galactic dust when that correction is on (default). `AMPL_<line>`: height of the line in the spectrum. `AON_<line>`: `AMPL` over the error at the line. `0`: as before (template weight over template scale). |
 | `EMI_MC_LINES` | `1` | Monte Carlo errors of the lines from simulated lines with the noise of the error spectrum. `0`: as before. |
 | `EMI_MASK_STELLAR_FIT` | `1` | The stellar fit that gives the continuum under the lines leaves out 800 km/s on each side of the strong emission lines. `0`: they are fitted as stars, as before; strong lines then lose flux and width. |
-| `PPXF_MASK_EMISSION` | `1` | The same mask in the first stellar fit, which gives `V`, `SIGMA`, `H3`, `H4`, but without He I 5876, which is next to stellar Na D. `0`: as before. |
+| `PPXF_MASK_EMISSION` | `1` | The same mask in the first stellar fit, which gives `V`, `SIGMA`, `H3`, `H4`, but He I 5876, which is next to stellar Na D, is left out only in IFU bins that show it in emission. `0`: as before. |
 
 The same keys, except `EMI_SCALE_ALL_GROUPS`, act on MOS (`aps_mosExGal`). A switch can be given as 1/0, true/false or the same as text.
 

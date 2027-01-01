@@ -153,7 +153,9 @@ classification; the search itself gives none. A failure of the search is a warni
 
 **Inside a galaxy.** The light of a galaxy between its knots is searched; the knots are known sources and are not, although they have no patch of
 their own. A source found inside an extended object, in the ellipse round it or within three beams, is part of that object when the object's own spectrum,
-without the fibres within a beam of the source, shows one of its two lines within 500 km/s (`is_part`; 4.5 times the scatter of the spectrum
-beside it). It then gets no patch, and the object takes in its pixels. When the object shows neither line, the source is something else and
+without the fibres within a beam of the source, shows one of its two lines within 200 km/s (`is_part`; 4.5 times the error). The mean
+spectrum of hundreds of fibres has so little noise that the rest of a sky line stands far above it. What the dedicated sky fibres show at that wavelength is therefore
+taken off, its scatter between their bundles is part of the error, and masked channels do not count. The limit in velocity is that narrow because the spectrum of the
+object holds light at the velocity of each of its parts. Such a source then gets no patch, and the object takes in its pixels. When the object shows neither line, the source is something else and
 is a patch. No redshift and no line list is used. A part can be what links the
 next source to the object. The column `PART` of the list has the number of the object (from 1), 0 for a source of its own.

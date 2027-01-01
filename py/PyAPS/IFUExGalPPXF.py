@@ -51,11 +51,11 @@ def workerPPXF(inQueue, outQueue):
     and multiprocessing.Process.
     """
     for templates, bin_data, noise, velscale, start, goodpixels_ppxf, nmoments,\
-        adeg, mdeg, offset, velscale_ratio, error_limit, nsims, nbins, lam, lam_template, i, bias, join, redshift\
+        adeg, mdeg, offset, velscale_ratio, error_limit, nsims, nbins, lam, lam_template, i, bias, join, redshift, helium\
         in iter(inQueue.get, 'STOP'):
 
         sol, bestfit, optimal_template, mc_results, formal_error, goodpixels_ppxf = \
-          run_ppxf(templates, bin_data, noise, velscale, start, goodpixels_ppxf, error_limit, nmoments, adeg, mdeg, offset, velscale_ratio, nsims, nbins, lam, lam_template, i, bias=bias, join=join, redshift=redshift)
+          run_ppxf(templates, bin_data, noise, velscale, start, goodpixels_ppxf, error_limit, nmoments, adeg, mdeg, offset, velscale_ratio, nsims, nbins, lam, lam_template, i, bias=bias, join=join, redshift=redshift, helium=helium)
 
         outQueue.put(( i, sol, bestfit, optimal_template, mc_results, formal_error, goodpixels_ppxf ))
 
@@ -109,8 +109,48 @@ def one_arm_pixels(lam, flux, error, bestfit, goodpixels, join, redshift):
     return blue if len(blue) >= len(red) else red
 
 
+#: He I in emission (air, A), and the least height of it that counts, in units of its error and of the continuum
+HELIUM, HELIUM_SNR, HELIUM_SHARE = 5875.6, 5.0, 0.05
+
+
+def without_helium(lam, flux, error, bestfit, goodpixels, velocity):
+    """The goodpixels without He I 5876 where the bin shows it in emission, else None.
+
+    The line is 730 km/s from stellar Na D, so it is not in the mask of the emission lines: in a galaxy without gas the mask would only
+    take a part of Na D away. In a galaxy with very strong lines it pulls velocity and dispersion.
+    Compared is data minus fit within 150 km/s of the line with the same at 250 to 400 km/s from it; the mask has 400 km/s on each side."""
+    speed = np.abs(aps_line_flux.C_KMS * np.log(lam[goodpixels] / HELIUM) - (velocity if np.isfinite(velocity) else 0.0))
+    at, beside = goodpixels[speed < 150.0], goodpixels[(speed > 250.0) & (speed < 400.0)]
+    if min(len(at), len(beside)) < 3:
+        return None
+    rest = flux - bestfit
+    height = np.mean(rest[at]) - np.median(rest[beside])
+    noise = np.hypot(np.sqrt(np.sum(error[at] ** 2)) / len(at), 1.2533 * np.sqrt(np.sum(error[beside] ** 2)) / len(beside))
+    if height > HELIUM_SNR * noise and height > HELIUM_SHARE * abs(np.median(flux[beside])):
+        return goodpixels[speed > 400.0]
+    return None
+
+
+#: pPXF keeps h3 and h4 within +-0.3: a fit that ends above this value of either has not found the line profile
+MOMENT_LIMIT = 0.295
+
+
+def fit_moments(fit, start, nmoments):
+    """``fit(start, moments)``, and once more when h3 or h4 ends at its limit.
+
+    With a narrow line profile the search can stop at a wrong dispersion with h3 or h4 at the limit, although another solution fits
+    far better. The second search starts at the velocity and dispersion of a fit without h3 and h4. The fit with the lower
+    chi^2 is taken."""
+    pp = fit(start, nmoments)
+    if nmoments < 3 or np.nanmax(np.abs(pp.sol[2:nmoments])) < MOMENT_LIMIT:
+        return pp
+    two = fit(start, 2)
+    again = fit(list(two.sol[:2]) + [0.0] * (nmoments - 2), nmoments)
+    return again if again.chi2 < pp.chi2 else pp
+
+
 def run_ppxf( templates, log_bin_data, log_bin_error, velscale, start, goodpixels, error_limit, nmoments, adeg, mdeg,\
-        offset, velscale_ratio, nsims, nbins, lam, lam_template, i, bias=None, join=None, redshift=0.0):
+        offset, velscale_ratio, nsims, nbins, lam, lam_template, i, bias=None, join=None, redshift=0.0, helium=False):
     """
     Calls the penalised Pixel-Fitting routine from Cappellari & Emsellem 2004
     (ui.adsabs.harvard.edu/?#abs/2004PASP..116..138C;
@@ -120,7 +160,8 @@ def run_ppxf( templates, log_bin_data, log_bin_error, velscale, start, goodpixel
     simulations keep bias=0. ``join`` (arm_join): where two arms meet; a bin in which they do not is fitted again on
     one arm (one_arm_pixels). A bin whose dispersion ends at the limit of pPXF is fitted once more with a multiplicative
     polynomial of twice the degree, which follows a smooth residual of the sky; that fit is taken when its dispersion is
-    below the limit. All other bins have one fit, as before.
+    below the limit. ``helium``: He I 5876 is left out where it shows in emission (without_helium). Every fit, also of the simulations, is repeated from another start when h3 or h4 ends at its limit
+    (fit_moments). All other bins have one fit.
     """
     ExGalutil.printProgress( i, nbins, barLength=50 )
 
@@ -137,10 +178,12 @@ def run_ppxf( templates, log_bin_data, log_bin_error, velscale, start, goodpixel
         goodpixels = goodpixels[goodpix_idx]
 
         # Call PPXF
-        def fit(pixels, mdegree):
-            return ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels=pixels, plot=False, \
-                        quiet=True, moments=nmoments, degree=adeg, mdegree=mdegree, velscale_ratio=velscale_ratio, lam=lam, lam_temp=lam_template,
-                        bias=bias)
+        def fit(pixels, mdegree, spectrum=log_bin_data, penalty=bias):
+            def once(begin, moments):
+                return ppxf(templates, spectrum, log_bin_error, velscale, begin, goodpixels=pixels, plot=False, \
+                            quiet=True, moments=moments, degree=adeg, mdegree=mdegree, velscale_ratio=velscale_ratio, lam=lam, lam_temp=lam_template,
+                            bias=penalty)
+            return fit_moments(once, start, nmoments)
 
         pp = fit(goodpixels, mdeg)
         if join is not None:
@@ -148,6 +191,10 @@ def run_ppxf( templates, log_bin_data, log_bin_error, velscale, start, goodpixel
             if arm is not None and len(arm) > 0:
                 goodpixels = arm
                 pp = fit(goodpixels, mdeg)
+        clean = without_helium(lam, log_bin_data, log_bin_error, pp.bestfit, goodpixels, pp.sol[0]) if helium else None
+        if clean is not None and len(clean) > 0:
+            goodpixels = clean
+            pp = fit(goodpixels, mdeg)
         if pp.sol[1] > SIGMA_LIMIT and mdeg > 0:
             again = fit(goodpixels, 2 * mdeg)
             if again.sol[1] < SIGMA_LIMIT:
@@ -172,8 +219,7 @@ def run_ppxf( templates, log_bin_data, log_bin_error, velscale, start, goodpixel
             #   - standard deviation( (galaxy spectrum - bestfit)[goodpix] )
             noisy_bestfit = pp.bestfit  +  np.random.normal(0, 1, len(log_bin_data)) * np.std( log_bin_data[goodpixels] - pp.bestfit[goodpixels] )
 
-            mc = ppxf(templates, noisy_bestfit, log_bin_error, velscale, start, goodpixels=goodpixels, plot=False, \
-                    quiet=True, moments=nmoments, degree=adeg, mdegree=mdeg, velscale_ratio=velscale_ratio, lam=lam, lam_temp=lam_template, bias=0.0)
+            mc = fit(goodpixels, mdeg, noisy_bestfit, 0.0)
             sol_MC[o,:] = mc.sol[:]
 
         if nsims != 0:
@@ -520,6 +566,7 @@ def runModule_PPXF(nthreads, configs, velscale, LSF_Data, LSF_Templates, outdir,
 
     # Where the two arms meet, in the rest frame of the spectra
     join = arm_join(configs.get('orig_wlranges'), Z_IN) if configs.get('stitched') else None
+    helium = aps_line_flux.switch_on(configs, 'PPXF_MASK_EMISSION', 1)
 
     # Initial guesses
     start = np.zeros((nbins,2))
@@ -574,7 +621,7 @@ def runModule_PPXF(nthreads, configs, velscale, LSF_Data, LSF_Templates, outdir,
         for i in range(nbins):
             inQueue.put( ( templates_lookup[i], bin_data[:,i], noise[:,i], velscale, start[i,:], goodpixels_ppxf,\
                             configs['MOM'], configs['ADEG'], configs['MDEG'], offset, velscale_ratio,\
-                            error_limit, nsims, nbins, np.exp(logLam),np.exp(logLam_template), i, bias, join, Z_IN) )
+                            error_limit, nsims, nbins, np.exp(logLam),np.exp(logLam_template), i, bias, join, Z_IN, helium) )
 
         # now get the results with indices
         ppxf_tmp = [outQueue.get() for _ in range(nbins)]
@@ -620,7 +667,7 @@ def runModule_PPXF(nthreads, configs, velscale, LSF_Data, LSF_Templates, outdir,
               mc_results[i,:configs['MOM']], formal_error[i,:configs['MOM']],goodpixels_bin = run_ppxf\
                 (templates_lookup[i], bin_data[:,i], noise[:,i], velscale, start[i,:], goodpixels_ppxf,\
                 error_limit, configs['MOM'], configs['ADEG'], configs['MDEG'], offset, velscale_ratio,\
-                nsims, nbins,np.exp(logLam), np.exp(logLam_template), i, bias=bias, join=join, redshift=Z_IN)
+                nsims, nbins,np.exp(logLam), np.exp(logLam_template), i, bias=bias, join=join, redshift=Z_IN, helium=helium)
 
             # given that size of ppxf_goodpixels could be different than other arrays here
             ppxf_goodpixels[i,0:len(goodpixels_bin)] = goodpixels_bin

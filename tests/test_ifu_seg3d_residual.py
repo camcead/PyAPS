@@ -33,7 +33,7 @@ def made_up(sources=(), seed=1, only_exposure=None, only_fibre=False):
             line = np.exp(-0.5 * ((WAVE - wave) / (sigma * 0.5)) ** 2)
             flux += (sn * np.outer(share, line) / np.sqrt((share ** 2).sum() * (line ** 2).sum())).astype("f4")
     F.arms = [(WAVE, flux, np.ones(flux.shape, bool))]
-    F.v = np.ones(len(F.x))
+    F.sky_arms, F.v = [], np.ones(len(F.x))
     return F
 
 

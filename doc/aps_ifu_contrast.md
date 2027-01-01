@@ -68,11 +68,11 @@ exposures is several times the formal error, because calibration, sky residuals 
    have no patches of their own, and their spaxels are all in it. Overlapping extended light of the two images is one object. Linked by
    position: a source in the light of the object, or a source of the line image within half a beam of its outline. Linked by its light: a source of
    the line image in the ellipse round the object or within three beams of it, when the object shows one of its lines
-   within 500 km/s (two lines, or all it has, when the source is also seen in white light). What is linked to a part is linked to the object, so
+   within 200 km/s, above what the sky fibres show there (`shows_line`; two lines, or all it has, when the source is also seen in white light). What is linked to a part is linked to the object, so
    an arm or a filament is followed from knot to knot. A line source and a white one closer than one beam are the same source.
    Patches of their own keep:
    - catalogued moving stars;
-   - a source of the line image alone with two lines or more of which the object shows none within 500 km/s: something behind it;
+   - a source of the line image alone with two lines or more of which the object shows none within 200 km/s: something behind it;
    - galaxies that share their light (`galaxies_of`): a second peak with at least 0.3 of the height of the nucleus over the sky and 3 times the light at the
      highest pass between them. In the fields tried the three pairs had 14 to 35 times, the brightest knots 1.9. A pixel goes to the galaxy its steepest way up in light leads to.
    A source in white light alone, inside the object, cannot be told from a knot without its spectrum: it belongs to the object.

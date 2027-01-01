@@ -549,6 +549,34 @@ def test_the_lines_that_a_source_shares_with_an_object(waves, seen):
     assert aps_ifu_linesearch.lines_shared(F, info, inside & False, source) == (1, None)
 
 
+@pytest.mark.parametrize("case, seen", [("line", True), ("line behind a sky line", True), ("rest of a sky line", False), ("masked", False),
+                                        ("320 km/s away", False), ("turns", True), ("nothing", False)])
+def test_what_counts_as_a_line_of_an_object(case, seen):
+    """300 fibres: their mean has so little noise that the rest of a sky line stands far above it, and the sky fibres show the same"""
+    rng, channel = np.random.default_rng(8), np.arange(3000)
+    wave, at = 6000.0 + 0.5 * channel, 1500
+    shape = np.exp(-0.5 * ((channel - at) / 2.5) ** 2)
+    bundles = np.repeat(np.arange(8), 12)
+    rest, dark, ok = rng.normal(0, 1, (300, 3000)), rng.normal(0, 1, (96, 3000)), np.ones(3000, bool)
+    if "sky line" in case:
+        rest += 1.0 * shape
+        dark += (1.0 + 0.2 * rng.normal(0, 1, 8))[bundles][:, None] * shape
+    if case.startswith("line"):
+        rest += 2.0 * shape
+    if case == "turns":
+        rest += 1.0 * np.exp(-0.5 * ((channel - at - 9 * np.linspace(-1, 1, 300)[:, None]) / 2.5) ** 2)
+    if case == "320 km/s away":
+        rest += 2.0 * np.exp(-0.5 * ((channel - at - 320 / 299792.458 * wave[at] / 0.5) / 2.5) ** 2)
+    if case == "masked":
+        rest[:, at - 8:at + 9] += 5.0
+        ok[at - 8:at + 9] = False
+    sky = aps_ifu_linesearch.sky_lines(dark, bundles)
+    assert aps_ifu_linesearch.shows_line(rest, ok, wave, at, np.arange(300), sky) == seen
+    if case == "rest of a sky line":
+        assert aps_ifu_linesearch.shows_line(rest, ok, wave, at, np.arange(300))       # without the sky fibres nobody can tell
+    assert aps_ifu_linesearch.sky_lines(dark[:10], bundles[:10]) == (0.0, 0.0)
+
+
 @pytest.mark.parametrize("x, shared, own", [(84, (1, 0), False), (90, (3, 1), False), (90, (3, 0), True), (86, (3, 0), True)])
 def test_light_of_the_lines_beside_a_galaxy_is_part_of_it(x, shared, own):
     F = field()

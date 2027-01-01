@@ -15,7 +15,8 @@ C_KMS = 299792.458
 STRONG_LINES = (3727.4, 3868.8, 4101.7, 4340.5, 4363.2, 4685.7, 4861.3, 4958.9, 5006.8, 5875.6, 6300.3, 6363.8,
                 6548.0, 6562.8, 6583.5, 6716.4, 6730.8)
 # He I 5876 is 730 km/s from Na D: its mask is narrower, and it is left in the fit that gives the stellar kinematics. Hiding
-# part of Na D moved V by 23 km/s and SIGMA by 11 km/s in a massive galaxy without emission; a very strong He I line moves V by less
+# part of Na D moved V by 23 km/s and SIGMA by 11 km/s in a massive galaxy without emission. A very strong He I line can move SIGMA by more: the
+# stellar fit of IFU bins leaves it out where the bin shows it (IFUExGalPPXF.without_helium)
 MAX_HALF_WIDTH = {5875.6: 400.0}
 KINEMATIC_LINES = tuple(line for line in STRONG_LINES if line not in MAX_HALF_WIDTH)
 

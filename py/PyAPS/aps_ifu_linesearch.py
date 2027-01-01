@@ -27,7 +27,7 @@ NOISE_PEAKS = 1000          # highest peaks of a noise search that are tested: t
 NEAR, FAR = 1.5, 4.0        # beams: round a knot, outside its own light, where the object moves as it does at the knot
 FOLLOWS = 0.95              # correlation of a line with the white light (lines of galaxies: 0.92 and less)
 LINES_OWN = 5.0             # sigma: a line that a source shows by itself
-PART_KMS = 500.0            # a source belongs to an object that shows light at one of its lines within this velocity,
+PART_KMS = 200.0            # a source belongs to an object that shows light at one of its lines within this velocity,
 PART_SNR = 4.5              # this many times the scatter
 PART_BESIDE = 300.0         # of the spectrum within this many A
 SHARED = 3                  # places that shine at one wavelength: a line of the field, not a chance
@@ -223,10 +223,7 @@ def search(F, nnull=2):
         live = good[use].mean(0) > 0.5
         live[:block // 4] = live[-(block // 4):] = False
         arms.append(dict(rest=rest, wave=wave, live=live))
-        _w, dark, dark_good = F.sky_arms[arm] if len(F.sky_arms) > arm else (None, np.zeros((0, len(wave))), None)
-        if len(dark) >= 20:
-            dark = np.where(dark_good, dark - continuum(np.where(dark_good, dark, 0), dark_good, step)[0], 0)
-        arms[-1]["dark"] = dark[F.sky_rows] if len(dark) == len(F.sky_rows) else dark       # the fibres of F.sky, without dead ones
+        dark = arms[-1]["dark"] = dark_fibres(F, arm)
         for width in WIDTHS:
             stride = max(width // 3, 1)
             ch = np.arange(stride // 2, len(wave), stride)
@@ -591,9 +588,14 @@ def lines_shared(F, info, mask, q):
     sn = q["sn"] * light / max(light.sum(), 1e-30) * np.sqrt((noise ** 2).sum()) / noise
     own = [l for l, s in zip(info["lines"], sn) if s > LINES_OWN] or [info["lines"][int(np.argmax(sn))]]
     fibres = fibres_of(F, mask, q["x"], q["y"])
-    return len(own), None if len(fibres) < 10 else sum(
-        shows_line(info["arms"][l["arm"]]["rest"], info["arms"][l["arm"]]["live"], info["arms"][l["arm"]]["wave"],
-                   (l["start"] + l["stop"]) // 2, fibres) for l in own)
+    if len(fibres) < 10:
+        return len(own), None
+    arms = [info["arms"][l["arm"]] for l in own]
+    for arm in arms:
+        if "sky" not in arm:
+            arm["sky"] = sky_lines(arm.get("dark"), src.sky_bundles(F) if arm.get("dark") is not None else None)
+    return len(own), sum(shows_line(arm["rest"], arm["live"], arm["wave"], (l["start"] + l["stop"]) // 2, fibres, arm["sky"])
+                         for arm, l in zip(arms, own))
 
 
 def fibres_of(F, region, x, y):
@@ -602,20 +604,55 @@ def fibres_of(F, region, x, y):
     return np.flatnonzero(F.use & region[at] & (np.hypot(F.x - x, F.y - y) > F.fwhm))
 
 
-def shows_line(rest, ok, wave, channel, fibres):
+def dark_fibres(F, arm):
+    """spectra of the dedicated sky fibres in one arm, continuum off (fibre x channel): those of F.sky, without dead ones"""
+    if len(F.sky_arms) <= arm:
+        return np.zeros((0, len(F.arms[arm][0])))
+    wave, dark, good = F.sky_arms[arm]
+    if len(dark) >= 20:
+        dark = np.where(good, dark - continuum(np.where(good, dark, 0), good, abs(wave[1] - wave[0]))[0], 0)
+    return dark[F.sky_rows] if len(dark) == len(F.sky_rows) else dark
+
+
+def sky_lines(dark, bundles):
+    """(light, error) per channel that the dedicated sky fibres `dark` (fibre x channel, continuum off) still show after the sky
+    subtraction: the median over the bundles, and the scatter between them. (0, 0) without enough sky fibres"""
+    if dark is None or len(dark) < 20:
+        return 0.0, 0.0
+    each = np.array([dark[bundles == b].mean(0) for b in np.unique(bundles)])
+    light = np.median(each, 0)
+    return light, 1.4826 * np.median(np.abs(each - light), 0)
+
+
+def shows_line(rest, ok, wave, channel, fibres, sky=(0.0, 0.0)):
     """whether the light of `fibres` (rows of `rest`, continuum off) has an emission line within PART_KMS of this channel: a peak
-    of their mean spectrum, or light in the whole range (an object that turns spreads its line over it), PART_SNR times the scatter of
-    the same measure in the channels beside it"""
+    of their mean spectrum, or light in the whole range (an object that turns spreads its line over it), PART_SNR times the error.
+    The error: the scatter of the same measure in the channels beside it, and for a peak what the sky lines leave at that channel.
+    `sky`: `sky_lines`, whose light is taken off. The mean of many fibres has so little noise that the rest of a sky line would
+    count as a line. Channels that are not `ok` are left out"""
     step = abs(float(wave[1] - wave[0]))
     reach = max(int(np.ceil(wave[channel] * PART_KMS / 299792.458 / step)), 2)
-    mean, channels = rest[fibres].mean(0), np.arange(len(wave))
+    channels = np.arange(len(wave))
+    near = slice(max(channel - reach, 0), channel + reach + 1)
     away = ok & (np.abs(channels - channel) > 3 * reach) & (np.abs(channels - channel) <= PART_BESIDE / step)
-    if away.sum() < 50:
+    if away.sum() < 50 or not ok[near].any():
         return False
-    peak, wide = ndimage.gaussian_filter1d(mean, WIDTHS[0] / src.SIGMA), ndimage.uniform_filter1d(mean, 2 * reach + 1)
-    for level, value in ((peak, peak[max(channel - reach, 0):channel + reach + 1].max()), (wide, wide[channel])):
+
+    def peak(values):
+        return ndimage.gaussian_filter1d(values, WIDTHS[0] / src.SIGMA)
+
+    def wide(values):
+        return ndimage.uniform_filter1d(values, 2 * reach + 1)
+    live = ok.astype(float)
+    mean, error = np.where(ok, rest[fibres].mean(0) - sky[0], 0.0), np.where(ok, sky[1], 0.0)
+    for smooth, window in ((peak, near), (wide, slice(channel, channel + 1))):
+        share = smooth(live)
+        seen = share > 0.3                      # of the filter lies on channels in use
+        level = np.where(seen, smooth(mean) / np.maximum(share, 0.3), 0.0)
+        left = np.sqrt(np.maximum(smooth(error ** 2) / np.maximum(share, 0.3), 0.0)) if smooth is peak else np.zeros(len(wave))
         middle = np.median(level[away])
-        if value - middle > PART_SNR * 1.4826 * np.median(np.abs(level[away] - middle)):
+        noise = np.hypot(1.4826 * np.median(np.abs(level[away] - middle)), left)
+        if (seen & (level - middle > PART_SNR * noise))[window].any():
             return True
     return False
 
