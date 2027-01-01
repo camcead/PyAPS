@@ -19,6 +19,7 @@ import PyAPS
 from PyAPS import ExGalutil
 from PyAPS import ExGalPrepare
 from PyAPS import MOSExGalPrepare    as MOSExGalPrepare
+from PyAPS.IFUExGalPPXF import fit_moments, without_helium
 from PyAPS.aps_utils import APSOB, makeR, print_args, none_or_str, str2bool, aps_ids_class, apply_redshift_to_fwhm_corrected
 from PyAPS import aps_constants
 from PyAPS import aps_seed
@@ -322,10 +323,10 @@ def workerPPXF_serial(outdir,config_dir, templates_dir, logLam, bin_data, bin_er
     ppxf_meta, LSF_Data,  templates, offset, goodpixels_ppxf, optimal_template,logLam_template, velscale_ratio = \
     preparePPXF(i , info_tab, configs, outdir , config_dir, templates_dir, bin_data, bin_error, logLam, velscale ,LSF_Templates, error_limit, debug)
 
-    sol, bestfit, optimal_template, mc_results, formal_error = \
+    sol, bestfit, optimal_template, mc_results, formal_error, goodpixels_ppxf = \
     run_ppxf(templates, bin_data, bin_error, velscale, start, goodpixels_ppxf, configs['MOM'],\
         configs['ADEG'], configs['MDEG'], offset, velscale_ratio, nsims, nbins, logLam, logLam_template, debug, i,
-        bias=ExGalutil.ppxf_bias(configs))
+        bias=ExGalutil.ppxf_bias(configs), helium=aps_line_flux.switch_on(configs, 'PPXF_MASK_EMISSION', 1))
 
     return i, sol, bestfit, optimal_template, mc_results, formal_error, goodpixels_ppxf, ppxf_meta
 ############################################################################################################################
@@ -347,12 +348,16 @@ def workerPPXF(inQueue, outQueue):
 ############################################################################################################################
 
 def run_ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels, nmoments,
-             adeg, mdeg, offset, velscale_ratio, nsims, nbins, logLam, logLam_template, debug, i, bias=None):
+             adeg, mdeg, offset, velscale_ratio, nsims, nbins, logLam, logLam_template, debug, i, bias=None,
+             helium=False):
     """
     Calls the penalised Pixel-Fitting routine from Cappellari & Emsellem 2004
     to determine the stellar kinematics. ``bias`` is the penalisation of the main fit
     (config key BIAS_PPXF, see ExGalutil.ppxf_bias); None = pPXF's own default.
     The Monte-Carlo simulations keep bias=0.
+    As in the IFU module, every fit, also of the simulations, is repeated from another start when h3 or h4 ends at
+    its limit (fit_moments), and ``helium`` leaves out He I 5876 where it shows in emission (without_helium).
+    The last value returned is the pixels of the fit.
     """
     ExGalutil.printProgress(i, nbins, barLength=50)
 
@@ -362,11 +367,20 @@ def run_ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels
         lam_stellar_template = np.exp(logLam_template)
 
         # Run pPXF
-        pp = ppxf(templates, log_bin_data, log_bin_error, velscale, start,
-                  goodpixels=goodpixels, plot=False, quiet=True,
-                  moments=nmoments, degree=adeg, mdegree=mdeg,
-                  velscale_ratio=velscale_ratio,
-                  lam=lam_stellar, lam_temp=lam_stellar_template, bias=bias)
+        def fit(pixels, spectrum, penalty):
+            def once(begin, moments):
+                return ppxf(templates, spectrum, log_bin_error, velscale, begin,
+                            goodpixels=pixels, plot=False, quiet=True,
+                            moments=moments, degree=adeg, mdegree=mdeg,
+                            velscale_ratio=velscale_ratio,
+                            lam=lam_stellar, lam_temp=lam_stellar_template, bias=penalty)
+            return fit_moments(once, start, nmoments)
+
+        pp = fit(goodpixels, log_bin_data, bias)
+        clean = without_helium(lam_stellar, log_bin_data, log_bin_error, pp.bestfit, goodpixels, pp.sol[0]) if helium else None
+        if clean is not None and len(clean) > 0:
+            goodpixels = clean
+            pp = fit(goodpixels, log_bin_data, bias)
 
         # Make the unconvolved optimal stellar template
         # normalized_weights = pp.weights / np.sum(pp.weights)
@@ -394,11 +408,7 @@ def run_ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels
             stddev = np.std(log_bin_data[goodpixels] - pp.bestfit[goodpixels])
             noisy_bestfit = pp.bestfit + noise * stddev
 
-            mc = ppxf(templates, noisy_bestfit, log_bin_error, velscale, start,
-                      goodpixels=goodpixels, plot=False, quiet=True,
-                      moments=nmoments, degree=adeg, mdegree=mdeg,
-                      velscale_ratio=velscale_ratio, bias=0.0,
-                      lam=lam_stellar, lam_temp=lam_stellar_template)
+            mc = fit(goodpixels, noisy_bestfit, 0.0)
 
             sol_MC[o, :] = mc.sol[:]
 
@@ -408,7 +418,7 @@ def run_ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels
         # Set bestfit to zero outside goodpixels
         pp.bestfit[np.setdiff1d(np.arange(len(pp.bestfit)), goodpixels)] = 0.0
 
-        return pp.sol[:], pp.bestfit, optimal_template, mc_results, formal_error
+        return pp.sol[:], pp.bestfit, optimal_template, mc_results, formal_error, goodpixels
 
     except Exception as e:
         print(f"[WARN] pPXF failed for bin {i}: {e}")
@@ -420,7 +430,7 @@ def run_ppxf(templates, log_bin_data, log_bin_error, velscale, start, goodpixels
         mc_results = np.full(nmoments, np.nan)
         formal_error = np.full(nmoments, np.nan)
 
-        return sol, bestfit, optimal_template, mc_results, formal_error
+        return sol, bestfit, optimal_template, mc_results, formal_error, goodpixels
 
 
 

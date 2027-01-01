@@ -57,7 +57,7 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
   one ran on for hours after the others had ended. The real numbers are used now (`aps_ifu_patch_pool.WidthBroker`). The products do not change.
 - Tests: `tests/test_ifu_patch_pool.py`.
 
-### Fixed (IFU: stellar kinematics that stopped at a wrong solution, and their errors, 2027-01-01; doc/aps_ifu_ExGal.md)
+### Fixed (IFU and MOS: stellar kinematics that stopped at a wrong solution, and their errors, 2027-01-01; doc/aps_ifu_ExGal.md)
 
 - **Cause:** with a narrow line profile the search of pPXF, which starts at 200 km/s, could stop with h3 or h4 at its limit of 0.3 although another solution fits far better. In synthetic low-resolution galaxies with
   a dispersion of 80 km/s most bins gave 53 km/s. The Monte Carlo fits of good bins stopped there too now and then, so the quoted error of `SIGMA` was up to ten times too large (11 instead of 1.2 km/s).
@@ -65,8 +65,9 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
   Where many fits end at the limit (low S/N, or a dispersion far below the resolution) the pPXF step takes up to three times longer.
 - **He I 5876** in emission is left out of the stellar fit in the bins that show it (5 sigma and 5 % of the continuum). It is next to Na D and was always in the fit. With an H-beta equivalent width of 60 A it moved the velocity of a synthetic high-resolution galaxy by
   13 km/s and its dispersion from 150 to 105 km/s. Spectra without the line keep all their pixels. `PPXF_MASK_EMISSION: 0` switches this off as well.
-- The stellar fit of MOS has the same two properties and is not changed here.
-- Tests: `tests/test_ifu_arm_join_fit.py`.
+- **MOS** had the same two faults and has the same two changes. Of 108 synthetic low-resolution fibres, 2 had stopped at the limit (54 and 55 instead of 80 km/s, now 81), and at 80 km/s the median quoted error of `SIGMA` was 10 km/s and is now 2.5, with
+  a median true error of 0.8. The median line fluxes do not change. With an H-beta equivalent width of 60 A at z = 0.08, He I had made a dispersion of 150 km/s at high resolution 6 km/s too low, now 2.
+- Tests: `tests/test_ifu_arm_join_fit.py`, `tests/test_mos_ppxf_second_start.py`.
 
 ### Fixed (LIFU: sources behind a galaxy counted as part of it, 2027-01-01; doc/aps_ifu_seg3d_residual.md)
 
