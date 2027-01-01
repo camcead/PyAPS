@@ -59,7 +59,7 @@ html5lib==1.1
 identify==2.6.20
 idna==3.20
 ImageIO==2.38.0
-imagesize==2.0.1
+imagesize==2.0.2
 importlib_metadata==9.0.1
 iniconfig==2.3.0
 isort==9.0.2
