@@ -169,6 +169,14 @@ def test_dynamic_widths_giant_gets_the_budget_and_the_total_never_exceeds_it():
     assert peak <= 12
 
 
+def test_dynamic_widths_follow_the_bins_when_every_patch_has_more_bins_than_workers():
+    costs = [3600, 300, 100, 80, 70]
+    tasks = [{"id": i + 1, "cost": c} for i, c in enumerate(costs)]
+    plan = pool.plan_workers(costs, 20, 5, min_inner=2, dynamic=True)
+    res = pool.run_patches(tasks, _dyn_work({i + 1: c for i, c in enumerate(costs)}), plan)
+    assert [r["inner"] for r in res] == [12, 2, 2, 2, 2]
+
+
 def test_dynamic_widths_a_skipped_patch_does_not_block_the_first_wave():
     costs = [50, 40, 30, 2, 2]
     bins = {1: 50, 2: 0, 3: 30, 4: 2, 5: 2}                                                   # patch 2 has no valid spaxels: it never acquires

@@ -371,7 +371,7 @@ class WidthBroker(object):
         self._held = ctx.Array("i", [0] * n_tasks, lock=False)
 
     def acquire(self, pos, n_bins):
-        demand = max(self.min_inner, min(int(n_bins), self.budget))
+        demand = max(self.min_inner, int(n_bins))      # not cut at the budget: 3600 bins and 50 bins must not look alike to fill_widths
         with self._cond:
             if pos in self.first_wave:
                 self._demand[pos] = demand

@@ -51,6 +51,12 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
 **To do when updating:** products of LIFU fields, and all products with emission lines, made before must not be mixed with new ones. Bring the new keys into
 `configs/script_params.yaml` (`doc/CONFIGURATION.md`); an old file works too.
 
+### Fixed (IFU_ExGal: the largest galaxy of a field got too few workers, 2027-01-01)
+
+- The patches that start first share the workers by their number of bins. That number was cut at the number of workers before it was used, so with 40 workers a galaxy of 3600 bins and one of 50 bins got the same share, and the large
+  one ran on for hours after the others had ended. The real numbers are used now (`aps_ifu_patch_pool.WidthBroker`). The products do not change.
+- Tests: `tests/test_ifu_patch_pool.py`.
+
 ### Fixed (IFU: stellar kinematics that stopped at a wrong solution, and their errors, 2027-01-01; doc/aps_ifu_ExGal.md)
 
 - **Cause:** with a narrow line profile the search of pPXF, which starts at 200 km/s, could stop with h3 or h4 at its limit of 0.3 although another solution fits far better. In synthetic low-resolution galaxies with
