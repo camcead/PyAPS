@@ -62,6 +62,7 @@ The release candidate runs in the WEAVE production pipeline since 2026-12-31, wi
 - **Cause:** with a narrow line profile the search of pPXF, which starts at 200 km/s, could stop with h3 or h4 at its limit of 0.3 although another solution fits far better. In synthetic low-resolution galaxies with
   a dispersion of 80 km/s most bins gave 53 km/s. The Monte Carlo fits of good bins stopped there too now and then, so the quoted error of `SIGMA` was up to ten times too large (11 instead of 1.2 km/s).
 - **Now:** a fit, also of the simulations, that ends with h3 or h4 above 0.295 is repeated from the velocity and dispersion of a fit without h3 and h4, and the one with the lower chi^2 is taken. Other fits do not change.
+  Where many fits end at the limit (low S/N, or a dispersion far below the resolution) the pPXF step takes up to three times longer.
 - **He I 5876** in emission is left out of the stellar fit in the bins that show it (5 sigma and 5 % of the continuum). It is next to Na D and was always in the fit. With an H-beta equivalent width of 60 A it moved the velocity of a synthetic high-resolution galaxy by
   13 km/s and its dispersion from 150 to 105 km/s. Spectra without the line keep all their pixels. `PPXF_MASK_EMISSION: 0` switches this off as well.
 - The stellar fit of MOS has the same two properties and is not changed here.
